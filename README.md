@@ -1,0 +1,142 @@
+# Agent harness
+
+A curated, skills-first setup for Codex, OpenCode, Pi, and Claude Code. The focus is coding, research, recorded and generated video, web app design, and knowledge in Obsidian and Google Drive.
+
+Start with upstream skills and observe what earns its place. This repository has no custom skills, workflow directory, orchestration framework, or account service.
+
+## What is selected
+
+| Area | Upstream selection |
+| --- | --- |
+| Engineering | Superpowers' development, debugging, review, and verification skills |
+| Requirements and research | Matt Pocock's setup, interview, specification, tickets, architecture, research, and handoff skills, including their prerequisite skills |
+| Scope and communication | Ponytail and Caveman, base skills only |
+| Web apps | Anthropic frontend-design; Vercel web-design-guidelines; agent-browser |
+| Current documentation | Context7 find-docs |
+| Video | Remotion best practices with its bundled references; Auto-Editor |
+| Knowledge | Obsidian Markdown; QMD; Google Workspace Drive/Docs skills with shared reference and linked helpers |
+| Memory and web search | Supermemory and Exa remote MCP servers |
+
+The exact 41 selected skills and their upstream commit SHAs are in [sources.json](sources.json). This includes prerequisites and Auto-Editor's effects, export, and transcription helpers. React-specific skills, BMAD, additional Obsidian features, and desktop video-editor integrations can be added when needed.
+
+Upstream skills are downloaded into `.agents/skills/` and are **not committed** here. Git tracks the selection and revisions, rather than redistributing entire third-party collections. Each upstream retains its own terms. Existing cached skill files are left alone; the installer does not update them automatically.
+
+## Install
+
+Requirements: macOS or Linux, Bash, Node.js 24+, npm, and Git. Use your existing runtime manager. The optional tool installation uses an existing Homebrew installation on either platform; it does not install Homebrew or replace your Node runtime. Windows is not a supported installer target in v0.
+
+Clone the repository and keep the checkout at a stable path: installed skills are symlinks back to it.
+
+```bash
+# Preview only: no downloads, links, package installs, or account changes.
+./install.sh
+
+# Download missing upstream skills, then link for these agents.
+./install.sh --apply --skills --agent codex --agent opencode
+
+# Link for all four agents (even if an agent will be installed later).
+./install.sh --apply --skills
+
+# Optional: install the selected CLIs and the browser runtime.
+./install.sh --apply --tools
+
+# Optional: register the two MCP servers using native agent commands.
+./install.sh --apply --mcp --agent codex --agent opencode
+```
+
+The actions are independent. For example, `--tools` installs tools only; combine `--skills --tools --mcp` to request all three actions. With no action flags, `--skills` is selected. MCP setup skips missing agent executables and reports them. It fails if none of the selected agent CLIs is installed.
+
+Re-running the installer preserves existing skill files. Matching symlinks are left in place. A conflicting file, directory, or different symlink stops link installation before any links are changed. The installer never moves or replaces existing user files.
+
+### Instructions and discovery
+
+Codex, OpenCode, and current Pi discover skills under `~/.agents/skills/<name>/SKILL.md`. Claude Code gets links under `~/.claude/skills/<name>/SKILL.md`.
+
+The checked-in `AGENTS.md` applies when working in this repository. To use the same concise guidance globally:
+
+```bash
+./install.sh --apply --skills --instructions --agent codex --agent opencode
+```
+
+This additionally links to `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, `~/.pi/agent/AGENTS.md`, or `~/.claude/CLAUDE.md` for the selected agents. Existing instruction files are preserved; merge guidance manually if you already have one. The Claude destination also works with releases that do not discover `AGENTS.md` directly.
+
+`--prefix /some/directory` changes skill and instruction link destinations, which is useful for inspecting an installation in a temporary directory. It cannot redirect native MCP account configuration and cannot be combined with `--mcp`.
+
+```bash
+# Offline link test after the upstream files have been downloaded.
+./install.sh --apply --offline --prefix /tmp/my-harness-preview
+```
+
+Restart active agents after adding skills. Use the host's skill loader or read a skill's `SKILL.md` by its listed path. Host-specific frontmatter and slash-command behavior differ; the same file is not a promise of identical invocation policy.
+
+### Skill files versus plugins
+
+This installation supplies upstream skill files, including their local supporting files. It does not install Superpowers' native bootstrap hooks, Caveman's proxy/model routing, Ponytail's UI extensions, or Supermemory's automatic conversation capture.
+
+Full native plugins remain an upstream option. Avoid installing the same skills through both routes. Some skills request subagents or interactive browser capabilities; use a documented sequential fallback when one exists, and report unsupported capabilities rather than pretending they ran. Matt's engineering skills also need `setup-matt-pocock-skills` once in each project where you use them.
+
+## Tools
+
+`--tools` runs the following upstream installers:
+
+| Installer | Packages |
+| --- | --- |
+| Homebrew | git, gh, ripgrep, fd, jq, uv, ffmpeg, yt-dlp, whisper.cpp |
+| npm | agent-browser 0.39.1, ctx7 0.8.1, @tobilu/qmd 2.8.3, @googleworkspace/cli 0.22.5 |
+| uv tool | auto-editor 29.3.1 using Python 3.12 |
+
+It then runs `agent-browser install` to download the browser. Linux may additionally need browser system libraries; follow the upstream browser install instructions if its check reports missing libraries.
+
+Without Homebrew, install the equivalent system packages using your platform's package manager, and install the pinned npm and uv packages above. The script does not guess distro-specific package names or use sudo.
+
+Skill revisions and direct npm/Python package versions are fixed here. Homebrew packages, transitive dependencies, and upstream instructions that invoke `@latest` are not fully locked. This is a curated setup, not a hermetic environment.
+
+Remotion dependencies belong in each video project's package file. Whisper model files are not bundled or downloaded by this installer. Choose a model from [whisper.cpp](https://github.com/ggml-org/whisper.cpp/tree/master/models) before transcription. QMD can download its own local models when semantic search is first used.
+
+## Accounts and environment variables
+
+Use each agent's native model-provider login. Use `gh auth login` for GitHub. Those credentials remain in the tools' own user-level stores; the installer neither reads nor exports them.
+
+For Google Drive and Docs, start with `gws auth setup`, or follow its manual OAuth-client setup if you do not use gcloud. Then run `gws auth login` and authorize only the services and scopes you need. Authenticate the Google account you intend to use; do not copy a browser token into an environment file. See [Google Workspace CLI authentication](https://github.com/googleworkspace/cli#authentication). The project is in the googleworkspace organization but is not an officially supported Google product.
+
+MCP registration uses the names `harness-supermemory` and `harness-exa`, so unrelated server entries keep their names and configuration. Re-registering intentionally manages those two names using the native CLI. Claude rejects duplicate additions, so existing Claude entries are preserved; inspect or remove them with its native commands if you want to change their URLs. Complete OAuth where the client requests it:
+
+| Agent | Supermemory login |
+| --- | --- |
+| Codex | `codex mcp login harness-supermemory` |
+| OpenCode | `opencode mcp auth harness-supermemory` |
+| Pi | `pi mcp login harness-supermemory` |
+| Claude Code | Open `/mcp` in the agent and authenticate the connection |
+
+Exa's public endpoint supports rate-limited anonymous use; authenticate through the client if you need additional access. Do not assume a remote MCP grant in one agent is available in another. Both servers are registered through Streamable HTTP; legacy SSE setup instructions are not needed.
+
+Context7 can start without a key. For additional access, use `ctx7 login` or an optional `CONTEXT7_API_KEY`. [.env.example](.env.example) documents that optional variable; it is not loaded automatically. Keep real values in your existing secret manager or an ignored local file, and expose them only to the process that needs them. Do not globally export every account key in shell startup files. In particular, `GH_TOKEN` overrides GitHub CLI's saved login.
+
+The choice of secret manager, personal/work account separation, and unattended automation remains user configuration. Environment injection is not a security sandbox. No account is authenticated, vault indexed, Drive folder synchronized, or memory written by this installer.
+
+## Obsidian and Google Drive
+
+Point QMD at the vault you choose:
+
+```bash
+qmd collection add /path/to/your/vault --name obsidian
+qmd update
+qmd search "your question"
+```
+
+Use `qmd embed` when you want semantic search. QMD searches selected local collections. Access Drive through `gws` and export particular documents locally when useful; there is no automatic Drive-to-Obsidian sync. Original documents remain the source of truth; Supermemory provides remembered context.
+
+## Updating and removal
+
+To update a source, review its upstream changes, change its SHA in `sources.json`, move aside only its associated directories under this checkout's `.agents/skills/`, and rerun skill installation. Global links continue pointing at the checkout. Cached files are intentionally not overwritten automatically.
+
+To remove a skill, remove only its symlinks from the selected user skill directories, then remove its local cached directory and its entry in `sources.json`. Remove MCP entries with the native client's `mcp remove` command using the two managed names. Package removal is left to the original package manager, since those tools may be used outside this harness.
+
+## Verification
+
+```bash
+node --test tests/install.test.mjs
+bash -n install.sh
+```
+
+Tests use temporary destinations and mock external commands to check dry runs, conflict preservation, repeat installs, download failure, package commands, and all four native MCP command shapes. They do not authenticate accounts or claim end-to-end behavior in all four agents. Before calling a version supported, test skill discovery, a real CLI task, and an authenticated MCP call in that agent.

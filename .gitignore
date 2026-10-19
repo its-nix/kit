@@ -1,0 +1,13 @@
+.DS_Store
+.agents/skills/*
+!.agents/skills/.gitkeep
+skills-lock.json
+.env
+.env.*
+!.env.example
+node_modules/
+output/
+tmp/
+credentials*.json
+auth.json
+__pycache__/

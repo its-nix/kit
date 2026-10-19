@@ -1,0 +1,13 @@
+# Shared agent instructions
+
+- Keep changes small and complete. Reuse the project's existing code, tools, and conventions.
+- Use the installed upstream skills that fit the task. Read a skill before following it, including its referenced prerequisites.
+- Respect explicit-invocation flags even when the host does not enforce them. A reference such as `superpowers:systematic-debugging` means the installed skill with that basename; use the current harness's skill loader or read its file.
+- Keep the current project owner's instructions and the user's request authoritative.
+- Do not invent extra skills, workflow frameworks, or abstractions in anticipation of future needs. Let repeated work reveal gaps.
+- Caveman controls conversational brevity when invoked; keep code, documents, comments, and messages written for others clear and complete.
+- Verify the result using the project's existing checks and inspect visual outputs when layout matters.
+- Prefer an installed CLI when it already covers the task. Add an MCP or another dependency only for a demonstrated gap.
+- Obsidian and Google Drive hold source documents. QMD searches selected local collections; it does not automatically search Drive. Supermemory supplies remembered context, not a replacement for original sources.
+- Keep credentials in native login stores or the user's selected secret manager. Do not put secrets in Git, chat, logs, notes, or memory.
+- This harness installs skill files. Do not assume native plugin hooks, automatic memory capture, subagents, or an application UI are present. Check the current harness's actual capabilities.
