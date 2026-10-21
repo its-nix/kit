@@ -1,4 +1,6 @@
-# Agent harness
+# NixKit
+
+The shared agent toolkit for [its-nix](https://github.com/its-nix).
 
 A curated, skills-first setup for Codex, OpenCode, Pi, and Claude Code. The focus is coding, research, recorded and generated video, web app design, and knowledge in Obsidian and Google Drive.
 
@@ -28,6 +30,10 @@ Requirements: macOS or Linux, Bash, Node.js 24+, npm, and Git. Use your existing
 Clone the repository and keep the checkout at a stable path: installed skills are symlinks back to it.
 
 ```bash
+# Clone the private repository using your GitHub login.
+gh repo clone its-nix/kit
+cd kit
+
 # Preview only: no downloads, links, package installs, or account changes.
 ./install.sh
 
