@@ -1,6 +1,14 @@
 import argparse, json, os, signal, subprocess, sys, tempfile, textwrap, time, unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
+
+
+@contextmanager
+def resolved_temporary_directory():
+    """Yield a canonical temp path (macOS exposes /var via a symlink)."""
+    with tempfile.TemporaryDirectory() as directory:
+        yield Path(directory).resolve()
 
 SCRIPTS = Path(__file__).parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -513,13 +521,13 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(local_whisper.normalize(value), [{"start": 0.0, "end": 1.235, "text": "hi"}])
 
     def test_whisper_rejects_unsupported_model_before_cli(self):
-        with tempfile.TemporaryDirectory() as directory, patch.object(local_whisper, "run") as called:
+        with resolved_temporary_directory() as directory, patch.object(local_whisper, "run") as called:
             with self.assertRaisesRegex(ValueError, "unsupported local Whisper model"):
                 local_whisper.transcribe(Path(directory) / "media.mp4", Path(directory), model="custom")
         called.assert_not_called()
 
     def test_whisper_rejects_missing_checkpoint_before_cli(self):
-        with tempfile.TemporaryDirectory() as directory, \
+        with resolved_temporary_directory() as directory, \
              patch.object(local_whisper.Path, "home", return_value=Path(directory)), \
              patch.object(local_whisper, "run") as called:
             with self.assertRaisesRegex(RuntimeError, "not cached"):
@@ -527,7 +535,7 @@ class TranscriptTests(unittest.TestCase):
         called.assert_not_called()
 
     def test_whisper_rejects_symlink_above_home_before_hash_or_cli(self):
-        with tempfile.TemporaryDirectory() as directory, \
+        with resolved_temporary_directory() as directory, \
              patch.object(
                  local_whisper,
                  "file_sha256",
@@ -554,7 +562,7 @@ class TranscriptTests(unittest.TestCase):
         called.assert_not_called()
 
     def test_whisper_rejects_symlinked_checkpoint_before_hash_or_cli(self):
-        with tempfile.TemporaryDirectory() as directory, \
+        with resolved_temporary_directory() as directory, \
              patch.object(local_whisper.Path, "home", return_value=Path(directory)), \
              patch.object(
                  local_whisper,
@@ -573,7 +581,7 @@ class TranscriptTests(unittest.TestCase):
         called.assert_not_called()
 
     def test_whisper_rejects_non_regular_checkpoint_before_hash_or_cli(self):
-        with tempfile.TemporaryDirectory() as directory, \
+        with resolved_temporary_directory() as directory, \
              patch.object(local_whisper.Path, "home", return_value=Path(directory)), \
              patch.object(local_whisper, "file_sha256") as hashed, \
              patch.object(local_whisper, "run") as called:
@@ -585,7 +593,7 @@ class TranscriptTests(unittest.TestCase):
         called.assert_not_called()
 
     def test_whisper_rejects_symlinked_whisper_directory_before_hash_or_cli(self):
-        with tempfile.TemporaryDirectory() as directory, \
+        with resolved_temporary_directory() as directory, \
              patch.object(local_whisper.Path, "home", return_value=Path(directory)), \
              patch.object(local_whisper, "file_sha256") as hashed, \
              patch.object(local_whisper, "run") as called:
@@ -601,7 +609,7 @@ class TranscriptTests(unittest.TestCase):
         called.assert_not_called()
 
     def test_whisper_rejects_symlinked_cache_directory_before_hash_or_cli(self):
-        with tempfile.TemporaryDirectory() as directory, \
+        with resolved_temporary_directory() as directory, \
              patch.object(local_whisper.Path, "home", return_value=Path(directory)), \
              patch.object(local_whisper, "file_sha256") as hashed, \
              patch.object(local_whisper, "run") as called:
@@ -616,7 +624,7 @@ class TranscriptTests(unittest.TestCase):
         called.assert_not_called()
 
     def test_whisper_rejects_bad_checkpoint_hash_before_cli(self):
-        with tempfile.TemporaryDirectory() as directory, \
+        with resolved_temporary_directory() as directory, \
              patch.object(local_whisper.Path, "home", return_value=Path(directory)), \
              patch.object(local_whisper, "run") as called:
             cache = Path(directory) / ".cache/whisper"
@@ -632,7 +640,7 @@ class TranscriptTests(unittest.TestCase):
             "turbo": ("large-v3-turbo.pt", "aff26ae408abcba5fbf8813c21e62b0941638c5f6eebfb145be0c9839262a19a"),
             "large-v3-turbo": ("large-v3-turbo.pt", "aff26ae408abcba5fbf8813c21e62b0941638c5f6eebfb145be0c9839262a19a"),
         }
-        with tempfile.TemporaryDirectory() as directory, patch.object(local_whisper.Path, "home", return_value=Path(directory)):
+        with resolved_temporary_directory() as directory, patch.object(local_whisper.Path, "home", return_value=Path(directory)):
             cache = Path(directory) / ".cache/whisper"
             cache.mkdir(parents=True)
             for model, (filename, expected) in aliases.items():
@@ -655,7 +663,7 @@ class TranscriptTests(unittest.TestCase):
                 ])
 
     def test_whisper_success_without_json_is_clear_runtime_error(self):
-        with tempfile.TemporaryDirectory() as directory, \
+        with resolved_temporary_directory() as directory, \
              patch.object(local_whisper.Path, "home", return_value=Path(directory)), \
              patch.object(local_whisper, "file_sha256", return_value=local_whisper.MODEL_CHECKPOINTS["base"][1]), \
              patch.object(local_whisper, "run") as called:
