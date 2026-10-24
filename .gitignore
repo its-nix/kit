@@ -6,6 +6,8 @@
 skills-lock.json
 skills-lock.json.lock
 skills-lock.json.tmp-*
+.nixkit-transaction.json
+.nixkit-transaction.json.tmp-*
 .env
 .env.*
 !.env.example

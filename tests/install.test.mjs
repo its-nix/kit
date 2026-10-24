@@ -9,20 +9,34 @@ import { createHash } from 'node:crypto';
 
 const repository = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
+function hashField(hash, value) {
+  const bytes = Buffer.isBuffer(value) ? value : Buffer.from(value);
+  const length = Buffer.alloc(8); length.writeBigUInt64BE(BigInt(bytes.length));
+  hash.update(length); hash.update(bytes);
+}
+
 function directoryHash(directory) {
   const hash = createHash('sha256');
+  hash.update('nixkit-directory-hash-v2\0');
+  const record = (type, relative, entry, payload = null) => {
+    hash.update(Buffer.from([type])); hashField(hash, relative);
+    const mode = Buffer.alloc(4); mode.writeUInt32BE(entry.mode & 0o777); hash.update(mode);
+    if (payload !== null) hashField(hash, payload);
+  };
   function visit(current, relative = '') {
     for (const name of fs.readdirSync(current).sort()) {
       const absolute = path.join(current, name);
       const child = relative ? `${relative}/${name}` : name;
       const entry = fs.lstatSync(absolute);
-      const executable = (entry.mode & 0o111).toString(8);
-      if (entry.isDirectory()) { hash.update(`directory\0${child}\0${executable}\0`); visit(absolute, child); }
-      else if (entry.isFile()) { hash.update(`file\0${child}\0${executable}\0`); hash.update(fs.readFileSync(absolute)); hash.update('\0'); }
-      else if (entry.isSymbolicLink()) hash.update(`symlink\0${child}\0${fs.readlinkSync(absolute)}\0`);
+      if (entry.isDirectory()) { record(1, child, entry); visit(absolute, child); }
+      else if (entry.isFile()) {
+        const bytes = fs.readFileSync(absolute); const length = Buffer.alloc(8); length.writeBigUInt64BE(BigInt(bytes.length));
+        record(2, child, entry, Buffer.concat([length, createHash('sha256').update(bytes).digest()]));
+      } else if (entry.isSymbolicLink()) record(3, child, entry, fs.readlinkSync(absolute));
       else throw new Error(`unsupported fixture entry: ${absolute}`);
     }
   }
+  record(1, '', fs.lstatSync(directory));
   visit(directory);
   return hash.digest('hex');
 }
@@ -55,7 +69,7 @@ function fixture(t, { cached = true, skills = ['sample-skill'], locked = cached 
       repo: 'example/skills', ref: '1'.repeat(40),
       sha256: directoryHash(path.join(root, '.agents/skills', name)),
     }]));
-    fs.writeFileSync(path.join(root, 'skills-lock.json'), `${JSON.stringify({ version: 1, skills: entries }, null, 2)}\n`);
+    fs.writeFileSync(path.join(root, 'skills-lock.json'), `${JSON.stringify({ version: 2, skills: entries }, null, 2)}\n`);
   }
   function mock(name, { fail = false, fetch = false, exists = false, body = '' } = {}) {
     const program = `#!${process.execPath}\n` +
@@ -525,4 +539,94 @@ test('preview with an existing prefix creates no destination ancestors', (t) => 
   const result = f.run(['--agent', 'hermes', '--prefix', f.prefix]);
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(fs.readdirSync(f.prefix), []);
+});
+
+function legacyAmbiguousHash(directory) {
+  const hash = createHash('sha256');
+  for (const name of fs.readdirSync(directory).sort()) {
+    const absolute = path.join(directory, name); const entry = fs.lstatSync(absolute);
+    hash.update(`file\0${name}\0${(entry.mode & 0o111).toString(8)}\0`);
+    hash.update(fs.readFileSync(absolute)); hash.update('\0');
+  }
+  return hash.digest('hex');
+}
+
+test('length-delimited directory hash separates a legacy ambiguous content vector', (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'nixkit-hash-vector-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const one = path.join(base, 'one'); const two = path.join(base, 'two');
+  fs.mkdirSync(one); fs.mkdirSync(two);
+  fs.writeFileSync(path.join(one, 'a'), Buffer.concat([Buffer.from('x\0file\0b\0'), Buffer.from('0\0y')]));
+  fs.writeFileSync(path.join(two, 'a'), 'x'); fs.writeFileSync(path.join(two, 'b'), 'y');
+  assert.equal(legacyAmbiguousHash(one), legacyAmbiguousHash(two));
+  assert.notEqual(directoryHash(one), directoryHash(two));
+});
+
+test('symlinked cache ancestors are rejected without writes outside the checkout', (t) => {
+  const f = fixture(t, { cached: false }); f.mock('npx', { fetch: true });
+  const outside = path.join(f.base, 'outside-cache'); fs.mkdirSync(outside);
+  fs.symlinkSync(outside, path.join(f.root, '.agents'));
+  const result = f.run(['--apply', '--agent', 'hermes', '--prefix', f.prefix]);
+  assert.notEqual(result.status, 0); assert.match(result.stderr, /cache ancestor|symlink/i);
+  assert.deepEqual(fs.readdirSync(outside), []); assert.deepEqual(f.commands(), []);
+});
+
+test('guard recovery handles PID reuse identity and bounded stale PID 1 records', (t) => {
+  for (const staleBy of ['identity', 'age']) {
+    const f = fixture(t); const guard = path.join(f.root, 'skills-lock.json.lock');
+    fs.writeFileSync(guard, `${JSON.stringify({
+      pid: 1, processStart: staleBy === 'identity' ? 'not-the-current-process-start' : null,
+      token: 'a'.repeat(32), createdAt: Date.now() - (staleBy === 'age' ? 700_000 : 0),
+    })}\n`);
+    if (staleBy === 'age') fs.utimesSync(guard, new Date(Date.now() - 700_000), new Date(Date.now() - 700_000));
+    const result = f.run(['--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix]);
+    assert.equal(result.status, 0, `${staleBy}: ${result.stderr}`);
+    assert.equal(fs.existsSync(guard), false);
+  }
+});
+
+test('cache and lock publication recover after forced interruption', (t) => {
+  const f = fixture(t, { cached: false }); f.mock('npx', { fetch: true });
+  const args = ['--apply', '--agent', 'hermes', '--prefix', f.prefix];
+  const interrupted = f.run(args, { NIXKIT_TEST_CRASH: 'after-lock-publish' });
+  assert.notEqual(interrupted.status, 0);
+  assert.equal(fs.existsSync(path.join(f.root, '.nixkit-transaction.json')), true);
+  const recovered = f.run(args);
+  assert.equal(recovered.status, 0, recovered.stderr);
+  assert.equal(fs.existsSync(path.join(f.root, '.nixkit-transaction.json')), false);
+  assert.equal(fs.existsSync(path.join(f.root, 'skills-lock.json.lock')), false);
+  assert.equal(fs.existsSync(path.join(f.prefix, 'skills/sample-skill/SKILL.md')), true);
+});
+
+test('Hermes selected-set commit recovers after forced interruption', (t) => {
+  const f = fixture(t);
+  const args = ['--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix];
+  const interrupted = f.run(args, { NIXKIT_TEST_CRASH: 'after-destination-commit' });
+  assert.notEqual(interrupted.status, 0);
+  assert.equal(fs.existsSync(path.join(f.prefix, 'skills/sample-skill')), true);
+  const recovered = f.run(args);
+  assert.equal(recovered.status, 0, recovered.stderr);
+  assert.equal(directoryHash(path.join(f.prefix, 'skills/sample-skill')), directoryHash(f.skill));
+  assert.equal(fs.existsSync(path.join(f.root, '.nixkit-transaction.json')), false);
+});
+
+test('recovery never recursively deletes a replacement with a different identity', (t) => {
+  const f = fixture(t); const destination = path.join(f.prefix, 'skills/sample-skill');
+  const args = ['--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix];
+  assert.notEqual(f.run(args, { NIXKIT_TEST_CRASH: 'after-destination-commit' }).status, 0);
+  fs.rmSync(destination, { recursive: true }); fs.mkdirSync(destination); fs.writeFileSync(path.join(destination, 'mine'), 'keep');
+  const recovered = f.run(args);
+  assert.notEqual(recovered.status, 0); assert.match(recovered.stderr, /Refusing to replace/);
+  assert.equal(fs.readFileSync(path.join(destination, 'mine'), 'utf8'), 'keep');
+});
+
+test('uncached destination conflict leaves canonical cache and lock unchanged', (t) => {
+  const f = fixture(t, { cached: false }); f.mock('npx', { fetch: true });
+  const conflict = path.join(f.prefix, 'skills/sample-skill');
+  fs.mkdirSync(conflict, { recursive: true }); fs.writeFileSync(path.join(conflict, 'mine'), 'keep');
+  const result = f.run(['--apply', '--agent', 'hermes', '--prefix', f.prefix]);
+  assert.notEqual(result.status, 0); assert.match(result.stderr, /Refusing to replace/);
+  assert.equal(fs.existsSync(path.join(f.root, '.agents')), false);
+  assert.equal(fs.existsSync(path.join(f.root, 'skills-lock.json')), false);
+  assert.equal(fs.readFileSync(path.join(conflict, 'mine'), 'utf8'), 'keep');
 });
