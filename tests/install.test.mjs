@@ -5,10 +5,28 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 
 const repository = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
-function fixture(t, { cached = true } = {}) {
+function directoryHash(directory) {
+  const hash = createHash('sha256');
+  function visit(current, relative = '') {
+    for (const name of fs.readdirSync(current).sort()) {
+      const absolute = path.join(current, name);
+      const child = relative ? `${relative}/${name}` : name;
+      const entry = fs.lstatSync(absolute);
+      if (entry.isDirectory()) { hash.update(`directory\0${child}\0`); visit(absolute, child); }
+      else if (entry.isFile()) { hash.update(`file\0${child}\0`); hash.update(fs.readFileSync(absolute)); hash.update('\0'); }
+      else if (entry.isSymbolicLink()) hash.update(`symlink\0${child}\0${fs.readlinkSync(absolute)}\0`);
+      else throw new Error(`unsupported fixture entry: ${absolute}`);
+    }
+  }
+  visit(directory);
+  return hash.digest('hex');
+}
+
+function fixture(t, { cached = true, skills = ['sample-skill'], locked = cached } = {}) {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-harness-test-')));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const root = path.join(base, 'checkout with spaces');
@@ -19,12 +37,23 @@ function fixture(t, { cached = true } = {}) {
   fs.copyFileSync(path.join(repository, 'install.mjs'), path.join(root, 'install.mjs'));
   fs.writeFileSync(path.join(root, 'AGENTS.md'), 'Shared fixture instructions.\n');
   fs.writeFileSync(path.join(root, 'sources.json'), JSON.stringify([
-    { repo: 'example/skills', ref: '1'.repeat(40), skills: ['sample-skill'] },
+    { repo: 'example/skills', ref: '1'.repeat(40), skills },
   ]));
   const skill = path.join(root, '.agents/skills/sample-skill');
   if (cached) {
-    fs.mkdirSync(skill, { recursive: true });
-    fs.writeFileSync(path.join(skill, 'SKILL.md'), '---\nname: sample-skill\ndescription: Test fixture.\n---\n');
+    for (const name of skills) {
+      const directory = path.join(root, '.agents/skills', name);
+      fs.mkdirSync(path.join(directory, 'references'), { recursive: true });
+      fs.writeFileSync(path.join(directory, 'SKILL.md'), `---\nname: ${name}\ndescription: Test fixture.\n---\n`);
+      fs.writeFileSync(path.join(directory, 'references', 'detail.txt'), `${name} detail\n`);
+    }
+  }
+  if (locked) {
+    const entries = Object.fromEntries(skills.map((name) => [name, {
+      repo: 'example/skills', ref: '1'.repeat(40),
+      sha256: directoryHash(path.join(root, '.agents/skills', name)),
+    }]));
+    fs.writeFileSync(path.join(root, 'skills-lock.json'), `${JSON.stringify({ version: 1, skills: entries }, null, 2)}\n`);
   }
   function mock(name, { fail = false, fetch = false, exists = false } = {}) {
     const program = `#!${process.execPath}\n` +
@@ -178,4 +207,89 @@ test('tool installation invokes pinned package versions without linking skills',
   assert.ok(commands[1].args.includes('@googleworkspace/cli@0.22.5'));
   assert.ok(commands[2].args.includes('auto-editor==29.3.1'));
   assert.deepEqual(commands[3].args, ['install']);
+});
+
+test('Hermes subset preview is read-only and reports count, immutable source, and destination', (t) => {
+  const f = fixture(t, { cached: false, skills: ['sample-skill', 'other-skill'] });
+  f.mock('npx', { fail: true });
+  const result = f.run(['--agent', 'hermes', '--skill', 'other-skill', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Selected 1 skill/);
+  assert.match(result.stdout, new RegExp(`example/skills@${'1'.repeat(40)}`));
+  assert.match(result.stdout, new RegExp(path.join(f.prefix, 'skills').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.equal(fs.existsSync(f.prefix), false);
+  assert.equal(fs.existsSync(path.join(f.root, 'skills-lock.json')), false);
+  assert.deepEqual(f.commands(), []);
+});
+
+test('unknown, duplicate, and malformed skill selectors fail before mutation', (t) => {
+  for (const selection of [
+    ['--skill', 'unknown-skill'],
+    ['--skill', 'sample-skill', '--skill', 'sample-skill'],
+    ['--skill', '../sample-skill'],
+  ]) {
+    const f = fixture(t);
+    const result = f.run(['--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix, ...selection]);
+    assert.notEqual(result.status, 0);
+    assert.equal(fs.existsSync(f.prefix), false);
+  }
+});
+
+test('Hermes installs isolated full-directory copies and repeat application is idempotent', (t) => {
+  const f = fixture(t, { skills: ['sample-skill', 'other-skill'] });
+  const args = ['--apply', '--offline', '--agent', 'hermes', '--skill', 'sample-skill', '--prefix', f.prefix];
+  assert.equal(f.run(args).status, 0);
+  assert.equal(f.run(args).status, 0);
+  const destination = path.join(f.prefix, 'skills/sample-skill');
+  assert.equal(fs.lstatSync(destination).isDirectory(), true);
+  assert.equal(fs.lstatSync(destination).isSymbolicLink(), false);
+  assert.equal(directoryHash(destination), directoryHash(f.skill));
+  assert.equal(fs.existsSync(path.join(f.prefix, 'skills/other-skill')), false);
+  fs.writeFileSync(path.join(f.skill, 'references/detail.txt'), 'cache changed later\n');
+  assert.notEqual(fs.readFileSync(path.join(destination, 'references/detail.txt'), 'utf8'), 'cache changed later\n');
+});
+
+test('Hermes rejects every conflicting destination shape without partial installs', (t) => {
+  for (const shape of ['file', 'directory', 'symlink', 'dangling']) {
+    const f = fixture(t, { skills: ['sample-skill', 'other-skill'] });
+    const conflict = path.join(f.prefix, 'skills/other-skill');
+    fs.mkdirSync(path.dirname(conflict), { recursive: true });
+    if (shape === 'file') fs.writeFileSync(conflict, 'mine');
+    if (shape === 'directory') { fs.mkdirSync(conflict); fs.writeFileSync(path.join(conflict, 'mine'), 'different'); }
+    if (shape === 'symlink') fs.symlinkSync(f.skill, conflict);
+    if (shape === 'dangling') fs.symlinkSync('/nonexistent/user-choice', conflict);
+    const result = f.run(['--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix]);
+    assert.notEqual(result.status, 0, `${shape} should conflict`);
+    assert.match(result.stderr, /Refusing to replace/);
+    assert.equal(fs.existsSync(path.join(f.prefix, 'skills/sample-skill')), false);
+  }
+});
+
+test('Hermes preserves an existing byte-identical copied directory', (t) => {
+  const f = fixture(t);
+  const destination = path.join(f.prefix, 'skills/sample-skill');
+  fs.cpSync(f.skill, destination, { recursive: true });
+  const before = fs.statSync(path.join(destination, 'SKILL.md')).mtimeMs;
+  const result = f.run(['--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.statSync(path.join(destination, 'SKILL.md')).mtimeMs, before);
+});
+
+test('application rejects missing and mismatched provenance before destinations change', (t) => {
+  for (const mismatch of ['missing', 'repo', 'ref', 'hash']) {
+    const f = fixture(t);
+    const lockPath = path.join(f.root, 'skills-lock.json');
+    if (mismatch === 'missing') fs.rmSync(lockPath);
+    else {
+      const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+      if (mismatch === 'repo') lock.skills['sample-skill'].repo = 'someone/else';
+      if (mismatch === 'ref') lock.skills['sample-skill'].ref = '2'.repeat(40);
+      if (mismatch === 'hash') lock.skills['sample-skill'].sha256 = '0'.repeat(64);
+      fs.writeFileSync(lockPath, JSON.stringify(lock));
+    }
+    const result = f.run(['--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix]);
+    assert.notEqual(result.status, 0, `${mismatch} lock should fail`);
+    assert.match(result.stderr, /provenance|hash/i);
+    assert.equal(fs.existsSync(f.prefix), false);
+  }
 });
