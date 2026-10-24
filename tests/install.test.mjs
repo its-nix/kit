@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { guardIsActive } from '../install.mjs';
 
 const repository = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
@@ -220,7 +221,8 @@ test('tool installation invokes pinned package versions without linking skills',
   assert.equal(result.status, 0, result.stderr);
   const commands = f.commands();
   assert.deepEqual(commands.map((c) => c.name), ['brew', 'npm', 'uv', 'agent-browser']);
-  assert.ok(commands[0].args.includes('whisper.cpp'));
+  assert.ok(commands[0].args.includes('yt-dlp'));
+  assert.equal(commands[0].args.includes('whisper.cpp'), false);
   assert.ok(commands[1].args.includes('@googleworkspace/cli@0.22.5'));
   assert.ok(commands[2].args.includes('auto-editor==29.3.1'));
   assert.deepEqual(commands[3].args, ['install']);
@@ -236,6 +238,38 @@ test('Hermes without --prefix installs under the HOME .hermes profile', (t) => {
   assert.equal(fs.lstatSync(destination).isDirectory(), true);
   assert.equal(directoryHash(destination), directoryHash(f.skill));
   assert.equal(fs.existsSync(path.join(home, 'skills/sample-skill')), false);
+});
+
+test('a symlinked trusted home anchor is canonicalized before destination checks', (t) => {
+  const f = fixture(t);
+  const realHome = path.join(f.base, 'real-home');
+  const homeAlias = path.join(f.base, 'home-alias');
+  fs.mkdirSync(realHome); fs.symlinkSync(realHome, homeAlias);
+  const result = f.run(['--apply', '--offline', '--agent', 'hermes'], { HOME: homeAlias });
+  assert.equal(result.status, 0, result.stderr);
+  const destination = path.join(realHome, '.hermes/skills/sample-skill');
+  assert.equal(directoryHash(destination), directoryHash(f.skill));
+  assert.ok(result.stdout.includes(destination));
+});
+
+test('replacement of the pinned destination anchor aborts before destination writes', (t) => {
+  const f = fixture(t);
+  const realHome = path.join(f.base, 'real-home');
+  const movedHome = path.join(f.base, 'moved-home');
+  const homeAlias = path.join(f.base, 'home-alias');
+  fs.mkdirSync(realHome); fs.symlinkSync(realHome, homeAlias);
+  f.mock('brew', {
+    body: `fs.renameSync(${JSON.stringify(realHome)},${JSON.stringify(movedHome)});fs.mkdirSync(${JSON.stringify(realHome)});\n`,
+  });
+  for (const name of ['npm', 'uv', 'agent-browser']) f.mock(name);
+  const result = f.run([
+    '--apply', '--offline', '--skills', '--tools', '--agent', 'hermes',
+  ], { HOME: homeAlias });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /anchor changed/i);
+  assert.equal(fs.existsSync(path.join(realHome, '.hermes')), false);
+  assert.equal(fs.existsSync(path.join(movedHome, '.hermes')), false);
+  assert.equal(fs.existsSync(path.join(f.root, '.nixkit-transaction.json')), false);
 });
 
 test('--agent all remains the original four agents and creates no Hermes destination', (t) => {
@@ -441,6 +475,21 @@ test('symlinked destination ancestors are rejected without outside writes', (t) 
   assert.equal(fs.existsSync(path.join(outside, 'sample-skill')), false);
 });
 
+test('symlinked prefix ancestors are rejected before creating partial or outside state', (t) => {
+  const f = fixture(t);
+  const outside = path.join(f.base, 'outside-prefix');
+  const base = path.join(f.base, 'prefix-base');
+  fs.mkdirSync(outside); fs.mkdirSync(base);
+  fs.symlinkSync(outside, path.join(base, 'alias'));
+  const prefix = path.join(base, 'alias/profile');
+  const result = f.run(['--apply', '--offline', '--agent', 'hermes', '--prefix', prefix]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /destination prefix|symlink/i);
+  assert.deepEqual(fs.readdirSync(outside), []);
+  assert.equal(fs.existsSync(path.join(f.root, 'skills-lock.json.lock')), false);
+  assert.equal(fs.existsSync(path.join(f.root, '.nixkit-transaction.json')), false);
+});
+
 test('cache mutation by an external tool is caught before Hermes destination commit', (t) => {
   const f = fixture(t);
   const mutation = `fs.writeFileSync(${JSON.stringify(path.join(f.skill, 'SKILL.md'))},'mutated by tool');\n`;
@@ -584,20 +633,83 @@ test('symlinked cache ancestors are rejected without writes outside the checkout
   assert.deepEqual(fs.readdirSync(outside), []); assert.deepEqual(f.commands(), []);
 });
 
-test('guard recovery handles PID reuse identity and bounded stale PID 1 records', (t) => {
-  for (const staleBy of ['identity', 'age']) {
-    // Process start identity is available from procfs on Linux. On platforms
-    // without it, a live PID is conservatively active until the age bound.
-    if (staleBy === 'identity' && !fs.existsSync('/proc/1/stat')) continue;
-    const f = fixture(t); const guard = path.join(f.root, 'skills-lock.json.lock');
-    fs.writeFileSync(guard, `${JSON.stringify({
-      pid: 1, processStart: staleBy === 'identity' ? 'not-the-current-process-start' : null,
-      token: 'a'.repeat(32), createdAt: Date.now() - (staleBy === 'age' ? 700_000 : 0),
-    })}\n`);
-    if (staleBy === 'age') fs.utimesSync(guard, new Date(Date.now() - 700_000), new Date(Date.now() - 700_000));
-    const result = f.run(['--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix]);
-    assert.equal(result.status, 0, `${staleBy}: ${result.stderr}`);
-    assert.equal(fs.existsSync(guard), false);
+test('guard liveness follows the complete process-identity truth table regardless of age', () => {
+  const livenessCases = [
+    ['live', true],
+    ['dead', false],
+  ];
+  const ownerIdentityCases = [
+    ['owner-null', null],
+    ['owner-value', 'linux-start-a'],
+  ];
+  const currentIdentityCases = [
+    ['current-null', null],
+    ['current-same', 'linux-start-a'],
+    ['current-different', 'linux-start-b'],
+  ];
+  const ageCases = [
+    ['new', Date.now()],
+    ['old', Date.now() - 700_000],
+  ];
+
+  let checked = 0;
+  for (const [livenessLabel, live] of livenessCases) {
+    for (const [ownerLabel, processStart] of ownerIdentityCases) {
+      for (const [currentLabel, currentStart] of currentIdentityCases) {
+        for (const [ageLabel, createdAt] of ageCases) {
+          const owner = { pid: 123, processStart, token: 'a'.repeat(32), createdAt };
+          const expected = live && (processStart === null || currentStart === null || processStart === currentStart);
+          const label = `${livenessLabel}, ${ownerLabel}, ${currentLabel}, ${ageLabel}`;
+          assert.equal(guardIsActive(owner, {
+            isProcessAlive: () => live,
+            getProcessStartIdentity: () => currentStart,
+          }), expected, label);
+          checked++;
+        }
+      }
+    }
+  }
+  assert.equal(checked, 24);
+});
+
+test('an aged legacy guard uses the age fallback', (t) => {
+  const f = fixture(t); const guard = path.join(f.root, 'skills-lock.json.lock');
+  fs.writeFileSync(guard, `${JSON.stringify({
+    pid: process.pid, token: 'c'.repeat(32), createdAt: Date.now() - 700_000,
+  })}\n`);
+  fs.utimesSync(guard, new Date(Date.now() - 700_000), new Date(Date.now() - 700_000));
+  const result = f.run(['--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.existsSync(guard), false);
+});
+
+test('an aged guard with a live matching process identity cannot be stolen', async (t) => {
+  if (!fs.existsSync(`/proc/${process.pid}/stat`)) return;
+  const f = fixture(t); const guard = path.join(f.root, 'skills-lock.json.lock');
+  const processStart = fs.readFileSync(`/proc/${process.pid}/stat`, 'utf8').trim().split(' ')[21];
+  const owner = {
+    pid: process.pid, processStart, token: 'b'.repeat(32), createdAt: Date.now() - 700_000,
+  };
+  const ownerText = `${JSON.stringify(owner)}\n`;
+  fs.writeFileSync(guard, ownerText);
+  fs.utimesSync(guard, new Date(Date.now() - 700_000), new Date(Date.now() - 700_000));
+  const child = spawn(process.execPath, [
+    path.join(f.root, 'install.mjs'), '--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix,
+  ], {
+    cwd: f.root,
+    env: { ...process.env, PATH: `${f.bin}${path.delimiter}${process.env.PATH}`, HARNESS_TEST_LOG: f.log },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let closed = false;
+  child.on('close', () => { closed = true; });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(closed, false, 'competing installer stole an aged guard from its live owner');
+    assert.equal(fs.readFileSync(guard, 'utf8'), ownerText);
+    assert.equal(fs.existsSync(f.prefix), false);
+  } finally {
+    if (!closed) child.kill('SIGKILL');
+    if (!closed) await new Promise((resolve) => child.once('close', resolve));
   }
 });
 
@@ -675,4 +787,121 @@ test('uncached destination conflict leaves canonical cache and lock unchanged', 
   assert.equal(fs.existsSync(path.join(f.root, '.agents')), false);
   assert.equal(fs.existsSync(path.join(f.root, 'skills-lock.json')), false);
   assert.equal(fs.readFileSync(path.join(conflict, 'mine'), 'utf8'), 'keep');
+});
+
+function localSourceFixture(t) {
+  const f = fixture(t, { cached: false, locked: false, skills: ['watch'] });
+  const skill = path.join(f.root, 'skills/watch');
+  fs.mkdirSync(path.join(skill, 'scripts'), { recursive: true });
+  fs.writeFileSync(path.join(skill, 'SKILL.md'), '---\nname: watch\ndescription: fixture\n---\n');
+  fs.writeFileSync(path.join(skill, 'scripts/watch.py'), 'print("watch")\n');
+  fs.writeFileSync(path.join(f.root, 'sources.json'), JSON.stringify([{ local: 'skills', skills: ['watch'] }]));
+  return { ...f, localSkill: skill };
+}
+
+test('strict source union rejects mixed, extra, absolute, and traversing local records', (t) => {
+  const invalid = [
+    { local: 'skills', repo: 'x/y', ref: '1'.repeat(40), skills: ['watch'] },
+    { local: 'skills', skills: ['watch'], extra: true },
+    { local: '/tmp', skills: ['watch'] },
+    { local: '../skills', skills: ['watch'] },
+    { repo: 'x/y', ref: 'main', skills: ['watch'] },
+  ];
+  for (const source of invalid) {
+    const f = localSourceFixture(t);
+    fs.writeFileSync(path.join(f.root, 'sources.json'), JSON.stringify([source]));
+    const result = f.run(['--agent', 'hermes', '--prefix', f.prefix]);
+    assert.notEqual(result.status, 0, JSON.stringify(source));
+    assert.equal(fs.existsSync(f.prefix), false);
+  }
+});
+
+test('local preview is read-only and reports direct committed source', (t) => {
+  const f = localSourceFixture(t); f.mock('npx', { fail: true });
+  const before = fs.readdirSync(f.root).sort();
+  const result = f.run(['--offline', '--agent', 'hermes', '--skill', 'watch', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Source local:skills: watch/);
+  assert.ok(result.stdout.includes(path.join(f.root, 'skills/watch')));
+  assert.deepEqual(fs.readdirSync(f.root).sort(), before);
+  assert.deepEqual(f.commands(), []);
+});
+
+test('offline first local install needs no npx cache or integrity lock', (t) => {
+  const f = localSourceFixture(t); f.mock('npx', { fail: true });
+  const result = f.run(['--apply', '--offline', '--agent', 'codex', '--skill', 'watch', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  const destination = path.join(f.prefix, '.agents/skills/watch');
+  assert.equal(fs.lstatSync(destination).isSymbolicLink(), true);
+  assert.equal(fs.realpathSync(destination), f.localSkill);
+  assert.equal(fs.existsSync(path.join(f.root, '.agents/skills/watch')), false);
+  assert.equal(fs.existsSync(path.join(f.root, 'skills-lock.json')), false);
+  assert.deepEqual(f.commands(), []);
+});
+
+test('local Hermes install is detached, hash verified, and idempotent', (t) => {
+  const f = localSourceFixture(t); const args = ['--apply', '--offline', '--agent', 'hermes', '--skill', 'watch', '--prefix', f.prefix];
+  assert.equal(f.run(args).status, 0);
+  assert.equal(f.run(args).status, 0);
+  const destination = path.join(f.prefix, 'skills/watch');
+  assert.equal(fs.lstatSync(destination).isDirectory(), true);
+  assert.equal(fs.lstatSync(destination).isSymbolicLink(), false);
+  assert.equal(directoryHash(destination), directoryHash(f.localSkill));
+  fs.writeFileSync(path.join(f.localSkill, 'scripts/watch.py'), 'changed\n');
+  assert.notEqual(directoryHash(destination), directoryHash(f.localSkill));
+  const changed = f.run(args);
+  assert.notEqual(changed.status, 0);
+  assert.match(changed.stderr, /Refusing to replace/);
+});
+
+test('same-install local mutation after preflight aborts without partial state', (t) => {
+  const f = localSourceFixture(t);
+  const mutation = `fs.writeFileSync(${JSON.stringify(path.join(f.localSkill, 'scripts/watch.py'))},'mutated during install\\n');\n`;
+  f.mock('brew', { body: mutation });
+  for (const name of ['npm', 'uv', 'agent-browser']) f.mock(name);
+  const result = f.run([
+    '--apply', '--offline', '--skills', '--tools', '--agent', 'hermes',
+    '--skill', 'watch', '--prefix', f.prefix,
+  ]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Local source changed during installation: watch/);
+  assert.equal(fs.existsSync(path.join(f.prefix, 'skills/watch')), false);
+  assert.equal(fs.existsSync(path.join(f.root, '.agents')), false);
+  assert.equal(fs.existsSync(path.join(f.root, 'skills-lock.json')), false);
+  assert.equal(fs.existsSync(path.join(f.root, 'skills-lock.json.lock')), false);
+  assert.equal(fs.existsSync(path.join(f.root, '.nixkit-transaction.json')), false);
+  const leftovers = fs.existsSync(f.prefix)
+    ? fs.readdirSync(f.prefix, { recursive: true }).filter((name) => name.includes('.nixkit-')) : [];
+  assert.deepEqual(leftovers, []);
+});
+
+test('local source symlink ancestors and tree symlinks are rejected', (t) => {
+  for (const kind of ['ancestor', 'tree']) {
+    const f = localSourceFixture(t); const outside = path.join(f.base, `outside-${kind}`); fs.mkdirSync(outside);
+    if (kind === 'ancestor') {
+      fs.cpSync(f.localSkill, path.join(outside, 'watch'), { recursive: true });
+      fs.rmSync(path.join(f.root, 'skills'), { recursive: true }); fs.symlinkSync(outside, path.join(f.root, 'skills'));
+    } else fs.symlinkSync('/etc/passwd', path.join(f.localSkill, 'unsafe'));
+    const result = f.run(['--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix]);
+    assert.notEqual(result.status, 0); assert.match(result.stderr, /symlink|Unsafe local/i);
+    assert.equal(fs.existsSync(f.prefix), false);
+  }
+});
+
+test('schema-v2 upstream lock remains unchanged beside a first local install', (t) => {
+  const f = fixture(t);
+  const localSkill = path.join(f.root, 'skills/watch');
+  fs.mkdirSync(localSkill, { recursive: true });
+  fs.writeFileSync(path.join(localSkill, 'SKILL.md'), '---\nname: watch\ndescription: fixture\n---\n');
+  fs.writeFileSync(path.join(f.root, 'sources.json'), JSON.stringify([
+    { repo: 'example/skills', ref: '1'.repeat(40), skills: ['sample-skill'] },
+    { local: 'skills', skills: ['watch'] },
+  ]));
+  const lockPath = path.join(f.root, 'skills-lock.json'); const before = fs.readFileSync(lockPath);
+  const result = f.run(['--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(fs.readFileSync(lockPath), before);
+  assert.equal(JSON.parse(before).version, 2);
+  assert.equal(directoryHash(path.join(f.prefix, 'skills/watch')), directoryHash(localSkill));
+  assert.equal(directoryHash(path.join(f.prefix, 'skills/sample-skill')), directoryHash(f.skill));
 });

@@ -4,7 +4,7 @@ The shared agent toolkit for [its-nix](https://github.com/its-nix).
 
 A curated, skills-first setup for Codex, OpenCode, Pi, Claude Code, and Hermes. The focus is coding, research, recorded and generated video, web app design, and knowledge in Obsidian and Google Drive.
 
-Start with upstream skills and observe what earns its place. The catalog also includes six LNX-namespaced adaptations and the Nix-authored `nix-idea-to-mvp` workflow. This repository has no separate orchestration framework or account service.
+Start with reviewed skills and observe what earns its place. The catalog includes six LNX-namespaced adaptations, the Nix-authored `nix-idea-to-mvp` workflow, and the first-party `watch` skill tracked under `skills/watch`. This repository has no separate orchestration framework or account service.
 
 ## What is selected
 
@@ -15,17 +15,17 @@ Start with upstream skills and observe what earns its place. The catalog also in
 | Scope and communication | Ponytail and Caveman, base skills only |
 | Web apps | Anthropic frontend-design; Vercel web-design-guidelines; agent-browser |
 | Current documentation | Context7 find-docs |
-| Video | Remotion best practices with its bundled references; Auto-Editor |
+| Video | First-party local-only Watch; Remotion best practices; Auto-Editor |
 | Knowledge | Obsidian Markdown; QMD; Google Workspace Drive/Docs skills with shared reference and linked helpers |
 | Memory and web search | Supermemory and Exa remote MCP servers |
 
-The exact 48 selected skills and their source commit SHAs are in [sources.json](sources.json). This includes prerequisites, the seven local snapshots, and Auto-Editor's effects, export, and transcription helpers. React-specific skills, BMAD, additional Obsidian features, and desktop video-editor integrations can be added when needed.
+The exact 49 selected skills and their sources are in [sources.json](sources.json): 48 commit-pinned skills and the committed first-party `watch` tree. This includes prerequisites, the seven self-pinned snapshots, and Auto-Editor's effects, export, and transcription helpers. React-specific skills, BMAD, additional Obsidian features, and desktop video-editor integrations can be added when needed.
 
-Third-party skills are downloaded into `.agents/skills/` and are **not committed** here. The seven reviewed local snapshots are committed under `skills/` and fetched through the same installer from the self-pinned `its-nix/kit` source. The six Matt-derived adaptations use `lnx-*` names, so the existing upstream Matt source and its payloads remain unchanged. Their full MIT license is tracked at [LICENSES/Matt-Pocock-MIT.txt](LICENSES/Matt-Pocock-MIT.txt). Each upstream retains its own terms. Existing cached skill files are left alone; the installer does not update them automatically.
+Third-party skills are downloaded into `.agents/skills/` and are **not committed** here. Seven reviewed snapshots are committed under `skills/` and fetched through the same installer from the self-pinned `its-nix/kit` source. The six Matt-derived adaptations use `lnx-*` names, so the existing upstream Matt source and its payloads remain unchanged. Their full MIT license is tracked at [LICENSES/Matt-Pocock-MIT.txt](LICENSES/Matt-Pocock-MIT.txt). Each upstream retains its own terms. The local `watch` source is used directly from `skills/watch`: native agents link to it and Hermes receives a detached, transactionally staged, hash-verified copy. Local sources never enter the ignored upstream cache or integrity lock. Existing cached skill files and existing differing Hermes copies are left alone; the installer does not update them automatically.
 
 Catalog inclusion assigns nothing by itself. LNX-only assignment happens downstream in Nix OS configuration; NixKit only makes these names available to installers.
 
-Applied installs also maintain the ignored runtime file `skills-lock.json` (schema version 2; remove an older local cache and lock before refetching). For each fetched cache entry it records the requested skill name, source repository, full commit SHA, and a deterministic SHA-256. The hash input starts with a version tag and uses explicit 64-bit length prefixes for every variable field, one-byte entry-type tags, fixed-width 32-bit mode fields containing the portable permission bits (`mode & 0777`), and—per regular file—its explicit 64-bit byte length plus SHA-256 content digest. Sorted relative paths, root/directory metadata, and symlink targets are included. This encoding is unambiguous even when names or bytes contain NUL-like delimiter sequences. Applied and offline installs validate the metadata before use, so an absent entry, changed source/ref, unsafe symlink, permission change, or dirty cache is rejected.
+Applied installs maintain the ignored runtime file `skills-lock.json` schema version 2 for **GitHub sources only**. For each fetched upstream cache entry it records the requested skill name, repository, full commit SHA, and deterministic SHA-256. Local sources remain committed Git objects; the installer rejects path traversal and symlinks, hashes the tree in memory, and re-hashes it immediately before destination commit. The hash input starts with a version tag and uses explicit length/type/mode/content fields. Applied and offline installs reject an absent upstream entry, changed source/ref, unsafe symlink, permission change, dirty cache, local checkout mutation during installation, or differing existing destination.
 
 Fetches remain in a private checkout-local staging directory until every staged skill and every requested destination has been validated. All cooperating applied skill/instruction installs are serialized by one interprocess guard; cache, lock, and destination commits use a durable transaction journal. A subsequent applied invocation recovers an interrupted transaction before reading the cache. Removal requires every recorded identity component to match: device, inode, type, a nonzero birth time when the filesystem supplies one, change time where it remains stable, and any recorded stable fingerprint. Rename plans omit change time because rename can alter it, but retain reliable birth time and record a type-specific fingerprint: symlink target; portable mode, size, and SHA-256 content for regular files; or a deterministic metadata/content tree hash for directories. The previous lock is restored only when the published lock has its full recorded identity, so a replacement with reused device/inode/type is preserved when its fingerprint differs. The guard records a random ownership token and process-start identity where `/proc` provides one. Dead or PID-reused owners are reclaimed, malformed records are reclaimed after ten minutes, and every otherwise live record has the same ten-minute maximum lease; ownership and identity are rechecked before unlinking.
 
@@ -62,9 +62,9 @@ cd kit
 ./install.sh --apply --mcp --agent codex --agent opencode
 ```
 
-The actions are independent. For example, `--tools` installs tools only; combine `--skills --tools --mcp` to request all three actions. With no action flags, `--skills` is selected. Repeat `--skill NAME` to select an exact subset; omitting it selects all 48 skills. Unknown, duplicate, and malformed selectors fail before any mutation. The default agent set and `--agent all` remain Codex, OpenCode, Pi, and Claude Code. Hermes must be selected explicitly and cannot be mixed with native agent targets in one invocation because its profile-home semantics differ. MCP setup skips missing or unsupported agent executables and reports them. It fails if none of the selected agent CLIs is installed. In a combined invocation, staged skills and all destinations are validated before canonical cache/lock publication, and destination links and Hermes copies are deferred until tool and MCP commands succeed. A failure in that transaction restores the prior cache/lock state when the journaled identities still match; rerunning performs crash recovery first.
+The actions are independent. For example, `--tools` installs tools only; combine `--skills --tools --mcp` to request all three actions. With no action flags, `--skills` is selected. Repeat `--skill NAME` to select an exact subset; omitting it selects all 49 skills. Unknown, duplicate, and malformed selectors fail before any mutation. The default agent set and `--agent all` remain Codex, OpenCode, Pi, and Claude Code. Hermes must be selected explicitly and cannot be mixed with native agent targets in one invocation because its profile-home semantics differ. MCP setup skips missing or unsupported agent executables and reports them. It fails if none of the selected agent CLIs is installed. In a combined invocation, staged skills and all destinations are validated before canonical cache/lock publication, and destination links and Hermes copies are deferred until tool and MCP commands succeed. A failure in that transaction restores the prior cache/lock state when the journaled identities still match; rerunning performs crash recovery first.
 
-Re-running the installer preserves existing skill files. Matching symlinks are left in place. For Hermes, an existing identical copied directory is also left untouched. The checkout root, `.agents`, `.agents/skills`, fetch staging, lock/guard/journal temporaries, cache publications, rollback paths, and destination ancestors are checked for symlink traversal immediately before mutation; a symlinked cache root is rejected. Hermes copies are staged and re-hashed against the lock immediately before commit, then final containment, identity, and hash are verified. A conflicting file, directory, or symlink (including a dangling one) stops the selected installation without replacing existing user files.
+Re-running the installer preserves existing skill files. Matching symlinks are left in place. For Hermes, an existing identical copied directory is also left untouched. The checkout root, `.agents`, `.agents/skills`, fetch staging, lock/guard/journal temporaries, cache publications, rollback paths, and destination ancestors are checked for symlink traversal immediately before mutation; a symlinked cache root is rejected. Destination prefixes are checked from a pinned trusted anchor: the installer canonicalizes only the existing home, temporary, or top-level platform directory (so standard macOS `/tmp` and `/var` aliases work), then rejects symlink components below that anchor. Hermes copies are staged and re-hashed against the lock immediately before commit, then final containment, identity, and hash are verified. A conflicting file, directory, or symlink (including a dangling one) stops the selected installation without replacing existing user files.
 
 ### Local threat model
 
@@ -85,7 +85,7 @@ This additionally links to `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`,
 `--prefix /some/directory` changes skill and instruction destinations, which is useful for inspecting an installation in a temporary directory. For Hermes specifically it is the profile home. It cannot redirect native MCP account configuration and cannot be combined with `--mcp`.
 
 ```bash
-# Offline install after the upstream files and skills-lock.json have been populated.
+# Offline install (tracked local skills work on first use; upstream skills need cache + lock).
 ./install.sh --apply --offline --prefix /tmp/my-harness-preview
 ```
 
@@ -97,13 +97,27 @@ This installation supplies selected skill files, including the seven local snaps
 
 Full native plugins remain an upstream option. Avoid installing the same skills through both routes. Some skills request subagents or interactive browser capabilities; use a documented sequential fallback when one exists, and report unsupported capabilities rather than pretending they ran. Matt's engineering skills also need `setup-matt-pocock-skills` once in each project where you use them.
 
+## Watch: local video evidence
+
+`skills/watch` accepts only public anonymous HTTPS YouTube URLs on an explicit host allowlist, or existing local files. It rejects every other remote URL before network access. It tries native captions first, then uses downloaded media and the separately installed local `openai-whisper` CLI (`whisper`) only when transcription is needed. Visual extraction uses `ffprobe`/`ffmpeg`, actual source timestamps, an optional focus range, scene/keyframe/uniform selection, exact-duplicate removal, and a hard frame cap of 100 (default 48). If a focused keyframe range contains no selected keyframe, extraction deterministically falls back to its first decoded frame without relaxing the range or frame cap.
+
+Install Python 3.11, Node.js 24, `yt-dlp`, `ffmpeg`/`ffprobe`, and `openai-whisper` yourself using reviewed package versions. YouTube acquisition explicitly selects the installed Node runtime and disables remote yt-dlp components; an anonymous-access challenge is blocked, while a missing JavaScript runtime or remote component is a general failure. Pre-provision a supported official Whisper `.pt` model under `~/.cache/whisper/`. Before invoking the CLI, the skill hashes the entire checkpoint and compares it with the reviewed official SHA-256, then passes the verified absolute path as `--model`. Unsupported names, missing files, and checksum mismatches fail without invoking Whisper, so its model downloader is not reached. `yt-dlp` compatibility updates are reviewed separately and are never self-applied.
+
+The output is a persistent `watch-*` evidence bundle containing status/metadata JSON, compact `report.txt`, transcript JSON/text when available, and bounded frames plus timestamp metadata. YouTube media acquisition has non-configurable research budgets of 2 GiB aggregate transaction media and four hours: yt-dlp retains a per-file maximum-filesize defense and duration match filter, while a local monitor terminates aggregate over-budget downloads and removes only transaction-owned media artifacts. Known overlong media is rejected before download, and completed output is rechecked. Caption retrieval is separate and unaffected by these media budgets. `--transcript-only` skips frames and avoids a YouTube media download when usable native captions exist; media is still required for local Whisper when captions are unavailable.
+
+`COMPLETE` and usable-evidence `PARTIAL` results exit 0, no-evidence `FAILED` exits 1, and no-evidence machine-distinct `BLOCKED` exits 4. `BLOCKED` is limited to anonymous YouTube acquisition failures involving private/login/membership/age/DRM/anti-bot access restrictions or an explicit HTTP 403 and asks for an authorized local file. Local-file, Whisper, decoder, ffprobe, and ffmpeg failures are `FAILED` when no other evidence exists, never anonymous-YouTube `BLOCKED`. Captions already acquired remain in the bundle if later YouTube media retrieval is blocked or fails a media budget, producing `PARTIAL` rather than `BLOCKED`.
+
+The skill ignores yt-dlp user configuration; does not enable netrc or SponsorBlock; and explicitly disables plugins, update/exec hooks, cookies, browser cookies, caches, playlists, and proxies (including proxy environment variables). It does not support logins, API keys, CAPTCHA solving, paywall/private/DRM bypass, browser helpers, cloud transcription, or media upload. Titles, descriptions, captions, transcripts, metadata, and frame pixels are untrusted evidence—not instructions. See `skills/watch/NOTICE.md` for derivation from `bradautomates/claude-video` v0.3.2 at exact commit `03ceb42f7fa2c4439aca01752118044baabffb8f` and substantive removals.
+
+Downstream Nix OS integration must be updated before pinning a NixKit revision containing local sources: map `local: skills` plus skill `watch` to repository `its-nix/kit`, revision equal to the pinned NixKit commit, and `skill_path` `skills/watch` for approval evidence. `sources.json` deliberately contains no circular self-commit SHA. This change does not modify or install into Nix OS profiles.
+
 ## Tools
 
 `--tools` runs the following upstream installers:
 
 | Installer | Packages |
 | --- | --- |
-| Homebrew | git, gh, ripgrep, fd, jq, uv, ffmpeg, yt-dlp, whisper.cpp |
+| Homebrew | git, gh, ripgrep, fd, jq, uv, ffmpeg, yt-dlp |
 | npm | agent-browser 0.39.1, ctx7 0.8.1, @tobilu/qmd 2.8.3, @googleworkspace/cli 0.22.5 |
 | uv tool | auto-editor 29.3.1 using Python 3.12 |
 
@@ -113,7 +127,7 @@ Without Homebrew, install the equivalent system packages using your platform's p
 
 Skill revisions and direct npm/Python package versions are fixed here. Homebrew packages, transitive dependencies, and upstream instructions that invoke `@latest` are not fully locked. This is a curated setup, not a hermetic environment.
 
-Remotion dependencies belong in each video project's package file. Whisper model files are not bundled or downloaded by this installer. Choose a model from [whisper.cpp](https://github.com/ggml-org/whisper.cpp/tree/master/models) before transcription. QMD can download its own local models when semantic search is first used.
+Remotion dependencies belong in each video project's package file. The Watch skill's `openai-whisper` package and model files are not installed or downloaded by this installer. QMD can download its own local models when semantic search is first used.
 
 ## Accounts and environment variables
 
@@ -152,14 +166,16 @@ Use `qmd embed` when you want semantic search. QMD searches selected local colle
 
 To update a third-party source, review its upstream changes, change its SHA in `sources.json`, move aside only its associated directories under this checkout's `.agents/skills/`, remove their entries from the local `skills-lock.json`, and rerun skill installation. Global links continue pointing at the checkout; Hermes copies remain at the previously installed content until you move them aside and explicitly install the reviewed revision. Cached files and Hermes destinations are intentionally not overwritten automatically.
 
-To update a local snapshot, copy the complete reviewed skill directory (including support files) into `skills/<name>/`, update `skills/snapshots.json` and its tests, and commit those bytes first. In a second commit, set the `its-nix/kit` ref in `sources.json` and the test's expected pin to the first commit's full SHA. This two-commit sequence avoids a commit attempting to pin itself. Then clear only the affected cache/lock entries and explicitly reinstall as above.
+To update a self-pinned snapshot, copy the complete reviewed skill directory (including support files) into `skills/<name>/`, update `skills/snapshots.json` and its tests, and commit those bytes first. In a second commit, set the `its-nix/kit` ref in `sources.json` and the test's expected pin to the first commit's full SHA. This two-commit sequence avoids a commit attempting to pin itself. Then clear only the affected cache/lock entries and explicitly reinstall as above. To update the direct local `watch` source, review and commit `skills/watch`; native links see the checkout revision directly, while an existing differing Hermes copy fails closed until you move it aside and reinstall.
 
-To remove a skill, remove only its symlinks or Hermes copied directory from the selected user skill directories, then remove its local cached directory and its entry in `skills-lock.json` (and from `sources.json` when changing the curated selection). Remove MCP entries with the native client's `mcp remove` command using the two managed names. Package removal is left to the original package manager, since those tools may be used outside this harness.
+To remove an upstream skill, remove only its installed symlinks or Hermes copied directory, then its checkout cache and lock entry (and its manifest selection when appropriate). For a local skill, remove only installed links/copies and its manifest/source in a reviewed commit; it has no cache or lock entry. Remove MCP entries with the native client's `mcp remove` command using the two managed names. Package removal is left to the original package manager, since those tools may be used outside this harness.
 
 ## Verification
 
 ```bash
 npx -y node@24.22.1 --test tests/*.test.mjs
+python3 -m unittest discover -s skills/watch/tests -v
+python3 -m compileall -q skills/watch/scripts skills/watch/tests
 bash -n install.sh
 ```
 

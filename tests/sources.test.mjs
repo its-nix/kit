@@ -91,6 +91,7 @@ test('exactly seven reviewed skill snapshots and every support file are tracked'
   const directories = fs.readdirSync(skillsDirectory, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)
+    .filter((name) => expectedSkills.includes(name))
     .sort();
   assert.deepEqual(directories, expectedSkills);
 
@@ -163,7 +164,7 @@ test('reviewed files and modes equal the immutable snapshot commit tree', () => 
 
 test('all origin/main source records and skill payload mappings remain unchanged', () => {
   assert.equal(sha256(baselineBytes), '8c465cac697c5dc90a37e3a75242bac2f178c8768d7181883a3b9d673670b656');
-  const preExisting = sources.filter((source) => source.repo !== 'its-nix/kit');
+  const preExisting = sources.filter((source) => source.repo && source.repo !== 'its-nix/kit');
   assert.deepEqual(preExisting, baselineSources);
   assert.deepEqual(payloadMap(preExisting), payloadMap(baselineSources));
   assert.equal(Object.keys(payloadMap(baselineSources)).length, 41);
@@ -228,6 +229,6 @@ test('one self source pins commit 1 and selects seven globally unique names', ()
   assert.notEqual(localSources[0].ref, head, 'self source must pin snapshot commit 1, not commit 2/HEAD');
 
   const selected = sources.flatMap((source) => source.skills);
-  assert.equal(selected.length, 48);
-  assert.equal(new Set(selected).size, 48, 'all 48 selected skill names must be globally unique');
+  assert.equal(selected.length, 49);
+  assert.equal(new Set(selected).size, 49, 'all 49 selected skill names must be globally unique');
 });

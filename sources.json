@@ -80,5 +80,9 @@
     "repo": "upstash/context7",
     "ref": "c7f80ce5af1ff1403d167579b76784482cf7f3e2",
     "skills": ["find-docs"]
+  },
+  {
+    "local": "skills",
+    "skills": ["watch"]
   }
 ]
