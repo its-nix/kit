@@ -133,7 +133,9 @@ function copyHermesSkill(source, destination) {
   checkHermesCopy(source, destination);
   if (lstat(destination)) return;
   fs.mkdirSync(path.dirname(destination), { recursive: true });
-  fs.cpSync(source, destination, { recursive: true, errorOnExist: true, force: false });
+  fs.cpSync(source, destination, {
+    recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true,
+  });
 }
 
 function instructionPath(agent) {
@@ -206,15 +208,22 @@ function main() {
   const hermesDestination = options.agents.includes('hermes') ? path.join(options.prefix, 'skills') : null;
   const links = [];
   const copies = [];
+  const skillMappings = [];
   if (options.skills) {
     for (const directory of nativeDestinations) for (const name of names) {
       const source = path.join(skillsRoot, name);
       const destination = path.join(directory, name);
-      if (source !== destination) links.push([source, destination]);
+      if (source !== destination) {
+        links.push([source, destination]);
+        skillMappings.push(['Link', name, source, destination]);
+      }
     }
-    if (hermesDestination) for (const name of names) copies.push([
-      path.join(skillsRoot, name), path.join(hermesDestination, name),
-    ]);
+    if (hermesDestination) for (const name of names) {
+      const source = path.join(skillsRoot, name);
+      const destination = path.join(hermesDestination, name);
+      copies.push([source, destination]);
+      skillMappings.push(['Copy', name, source, destination]);
+    }
   }
   if (options.instructions) for (const agent of nativeAgents) {
     const destination = instructionPath(agent);
@@ -240,6 +249,10 @@ function main() {
     for (const source of selectedSources) console.log(`  Source ${source.repo}@${source.ref}: ${source.skills.join(', ')}`);
     const destinations = [...nativeDestinations, ...(hermesDestination ? [hermesDestination] : [])];
     console.log(`${hermesDestination && nativeDestinations.length === 0 ? 'Copy' : 'Install'} into: ${destinations.join(', ')}`);
+    for (const [action, name, sourcePath, destination] of skillMappings) {
+      const source = sourceBySkill.get(name);
+      console.log(`  ${action} ${source.repo}@${source.ref} ${sourcePath} -> ${destination}`);
+    }
   }
   if (options.tools) {
     run('brew', ['install', 'git', 'gh', 'ripgrep', 'fd', 'jq', 'uv', 'ffmpeg', 'yt-dlp', 'whisper.cpp']);

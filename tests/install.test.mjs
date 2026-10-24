@@ -46,6 +46,7 @@ function fixture(t, { cached = true, skills = ['sample-skill'], locked = cached 
       fs.mkdirSync(path.join(directory, 'references'), { recursive: true });
       fs.writeFileSync(path.join(directory, 'SKILL.md'), `---\nname: ${name}\ndescription: Test fixture.\n---\n`);
       fs.writeFileSync(path.join(directory, 'references', 'detail.txt'), `${name} detail\n`);
+      if (name === 'sample-skill') fs.symlinkSync('detail.txt', path.join(directory, 'references', 'detail-link.txt'));
     }
   }
   if (locked) {
@@ -209,14 +210,19 @@ test('tool installation invokes pinned package versions without linking skills',
   assert.deepEqual(commands[3].args, ['install']);
 });
 
-test('Hermes subset preview is read-only and reports count, immutable source, and destination', (t) => {
+test('Hermes subset preview is read-only and reports every exact immutable source-to-destination mapping', (t) => {
   const f = fixture(t, { cached: false, skills: ['sample-skill', 'other-skill'] });
   f.mock('npx', { fail: true });
-  const result = f.run(['--agent', 'hermes', '--skill', 'other-skill', '--prefix', f.prefix]);
+  const result = f.run([
+    '--agent', 'hermes', '--skill', 'other-skill', '--skill', 'sample-skill', '--prefix', f.prefix,
+  ]);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /Selected 1 skill/);
-  assert.match(result.stdout, new RegExp(`example/skills@${'1'.repeat(40)}`));
-  assert.match(result.stdout, new RegExp(path.join(f.prefix, 'skills').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.match(result.stdout, /Selected 2 skills/);
+  for (const name of ['other-skill', 'sample-skill']) {
+    const expected = `  Copy example/skills@${'1'.repeat(40)} ` +
+      `${path.join(f.root, '.agents/skills', name)} -> ${path.join(f.prefix, 'skills', name)}`;
+    assert.ok(result.stdout.split('\n').includes(expected), `missing exact preview mapping: ${expected}`);
+  }
   assert.equal(fs.existsSync(f.prefix), false);
   assert.equal(fs.existsSync(path.join(f.root, 'skills-lock.json')), false);
   assert.deepEqual(f.commands(), []);
@@ -244,9 +250,13 @@ test('Hermes installs isolated full-directory copies and repeat application is i
   assert.equal(fs.lstatSync(destination).isDirectory(), true);
   assert.equal(fs.lstatSync(destination).isSymbolicLink(), false);
   assert.equal(directoryHash(destination), directoryHash(f.skill));
+  const copiedLink = path.join(destination, 'references/detail-link.txt');
+  assert.equal(fs.readlinkSync(copiedLink), 'detail.txt');
   assert.equal(fs.existsSync(path.join(f.prefix, 'skills/other-skill')), false);
   fs.writeFileSync(path.join(f.skill, 'references/detail.txt'), 'cache changed later\n');
   assert.notEqual(fs.readFileSync(path.join(destination, 'references/detail.txt'), 'utf8'), 'cache changed later\n');
+  fs.rmSync(f.skill, { recursive: true, force: true });
+  assert.equal(fs.readFileSync(copiedLink, 'utf8'), 'sample-skill detail\n');
 });
 
 test('Hermes rejects every conflicting destination shape without partial installs', (t) => {
@@ -268,7 +278,7 @@ test('Hermes rejects every conflicting destination shape without partial install
 test('Hermes preserves an existing byte-identical copied directory', (t) => {
   const f = fixture(t);
   const destination = path.join(f.prefix, 'skills/sample-skill');
-  fs.cpSync(f.skill, destination, { recursive: true });
+  fs.cpSync(f.skill, destination, { recursive: true, verbatimSymlinks: true });
   const before = fs.statSync(path.join(destination, 'SKILL.md')).mtimeMs;
   const result = f.run(['--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix]);
   assert.equal(result.status, 0, result.stderr);
