@@ -30,9 +30,27 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual(download.select_caption(info, "fr"), {"kind": "manual", "language": "fr"})
 
     def test_blocked_classification(self):
-        for text in ("Private video", "Sign in to confirm you’re not a bot", "DRM protected", "HTTP Error 403"):
-            self.assertTrue(download.blocked(text))
-        self.assertFalse(download.blocked("connection reset"))
+        for text in (
+            "Private video",
+            "This video is only available to members of this channel",
+            "Sign in to confirm you’re not a bot",
+            "This video may be inappropriate for some users. Sign in to confirm your age",
+            "DRM protected",
+            "HTTP Error 403: Forbidden",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(download.blocked(text))
+
+    def test_ordinary_ytdlp_failures_are_not_blocked(self):
+        for text in (
+            "Requested format is not available",
+            "No supported JavaScript runtime could be found",
+            "Video unavailable",
+            "Remote component is unavailable",
+            "connection reset",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(download.blocked(text))
 
     def test_media_download_has_exact_size_and_duration_budgets(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -323,10 +341,18 @@ class ControlsTests(unittest.TestCase):
             self.assertIn("Provide an existing local video file", (bundle / "report.txt").read_text())
 
     def test_general_failure_without_evidence_exits_one(self):
-        with tempfile.TemporaryDirectory() as directory, \
-             patch.object(watch, "metadata", side_effect=RuntimeError("connection reset")):
-            status, code = watch.execute(self.args("https://youtu.be/x", directory))
-        self.assertEqual((status["status"], code), ("FAILED", watch.EXIT_FAILED))
+        for message in (
+            "connection reset",
+            "Requested format is not available",
+            "No supported JavaScript runtime could be found",
+        ):
+            with self.subTest(message=message), tempfile.TemporaryDirectory() as directory, \
+                 patch.object(watch, "metadata", side_effect=RuntimeError(message)):
+                status, code = watch.execute(self.args("https://youtu.be/x", directory))
+                persisted = json.loads((Path(status["run_dir"]) / "status.json").read_text())
+            self.assertEqual((status["status"], code), ("FAILED", watch.EXIT_FAILED))
+            self.assertEqual((persisted["status"], persisted["message"]), ("FAILED", message))
+            self.assertEqual(status["frames"]["state"], "error")
 
     def test_local_decoder_unavailable_is_failed_not_youtube_blocked(self):
         with tempfile.TemporaryDirectory() as directory:

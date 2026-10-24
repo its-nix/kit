@@ -6,7 +6,28 @@ from urllib.parse import urlsplit
 from runtime import run
 
 HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be", "www.youtube-nocookie.com", "youtube-nocookie.com"}
-BLOCKED_WORDS = ("private video", "sign in", "login", "age-restricted", "age restricted", "drm", "not available", "unavailable", "confirm you", "not a bot", "captcha", "members-only", "members only", "remote component", "challenge solver", "javascript runtime")
+BLOCKED_PHRASES = (
+    "private video",
+    "sign in",
+    "sign-in required",
+    "log in",
+    "login required",
+    "authentication required",
+    "authorization required",
+    "requires authentication",
+    "age-restricted",
+    "age restricted",
+    "confirm your age",
+    "age verification",
+    "drm protected",
+    "not a bot",
+    "captcha",
+    "members-only",
+    "members only",
+    "only available to members",
+    "bot challenge",
+    "access challenge",
+)
 
 # Hard YouTube media acquisition budgets. Captions are fetched separately and
 # are not subject to these media-only limits.
@@ -31,7 +52,9 @@ def common_args() -> list[str]:
 
 def blocked(message: str) -> bool:
     lower = message.lower()
-    return any(word in lower for word in BLOCKED_WORDS) or "http error 403" in lower
+    return any(phrase in lower for phrase in BLOCKED_PHRASES) or bool(
+        re.search(r"(?:http error|status(?: code)?)\s*403\b", lower)
+    )
 
 
 def select_caption(info: dict, language: str = "auto") -> dict | None:
