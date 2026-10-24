@@ -45,9 +45,9 @@ cd kit
 # Link for all four agents (even if an agent will be installed later).
 ./install.sh --apply --skills
 
-# Copy one exact skill into a Hermes profile home.
+# Copy one exact skill into the default Hermes home (~/.hermes).
 ./install.sh --apply --skills --agent hermes \
-  --skill writing-plans --prefix ~/.hermes
+  --skill writing-plans
 
 # Optional: install the selected CLIs and the browser runtime.
 ./install.sh --apply --tools
@@ -56,13 +56,13 @@ cd kit
 ./install.sh --apply --mcp --agent codex --agent opencode
 ```
 
-The actions are independent. For example, `--tools` installs tools only; combine `--skills --tools --mcp` to request all three actions. With no action flags, `--skills` is selected. Repeat `--skill NAME` to select an exact subset; omitting it retains the backward-compatible default of all 41 skills. Unknown, duplicate, and malformed selectors fail before any mutation. The default agent set remains Codex, OpenCode, Pi, and Claude Code; select Hermes explicitly (or use `--agent all`). MCP setup skips missing or unsupported agent executables and reports them. It fails if none of the selected agent CLIs is installed.
+The actions are independent. For example, `--tools` installs tools only; combine `--skills --tools --mcp` to request all three actions. With no action flags, `--skills` is selected. Repeat `--skill NAME` to select an exact subset; omitting it retains the backward-compatible default of all 41 skills. Unknown, duplicate, and malformed selectors fail before any mutation. The default agent set and `--agent all` remain Codex, OpenCode, Pi, and Claude Code. Hermes must be selected explicitly and cannot be mixed with native agent targets in one invocation because its profile-home semantics differ. MCP setup skips missing or unsupported agent executables and reports them. It fails if none of the selected agent CLIs is installed.
 
 Re-running the installer preserves existing skill files. Matching symlinks are left in place. For Hermes, an existing byte-identical copied directory is also left untouched. A conflicting file, directory, or symlink (including a dangling one) stops the entire selected installation before any destination is changed. The installer never moves or replaces existing user files.
 
 ### Instructions and discovery
 
-Codex, OpenCode, and current Pi discover skills under `~/.agents/skills/<name>/SKILL.md`. Claude Code gets links under `~/.claude/skills/<name>/SKILL.md`. For `--agent hermes`, `--prefix DIR` means the Hermes profile home and each full skill directory is copied to `DIR/skills/<name>`; no symlink back to this checkout is created.
+Codex, OpenCode, and current Pi discover skills under `~/.agents/skills/<name>/SKILL.md`. Claude Code gets links under `~/.claude/skills/<name>/SKILL.md`. For `--agent hermes`, the default profile home is `~/.hermes`; an explicit `--prefix DIR` overrides that profile home. Each full skill directory is copied to the profile's `skills/<name>`; no symlink back to this checkout is created.
 
 The checked-in `AGENTS.md` applies when working in this repository. To use the same concise guidance globally:
 

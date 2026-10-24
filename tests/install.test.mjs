@@ -72,7 +72,7 @@ function fixture(t, { cached = true, skills = ['sample-skill'], locked = cached 
     });
   }
   const commands = () => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse) : [];
-  return { root, prefix, skill, log, mock, run, commands };
+  return { base, root, prefix, skill, log, mock, run, commands };
 }
 
 test('preview does not fetch, create destinations, or expose environment values', (t) => {
@@ -208,6 +208,70 @@ test('tool installation invokes pinned package versions without linking skills',
   assert.ok(commands[1].args.includes('@googleworkspace/cli@0.22.5'));
   assert.ok(commands[2].args.includes('auto-editor==29.3.1'));
   assert.deepEqual(commands[3].args, ['install']);
+});
+
+test('Hermes without --prefix installs under the isolated HOME .hermes profile', (t) => {
+  const f = fixture(t);
+  const home = path.join(f.base, 'isolated-home');
+  fs.mkdirSync(home);
+  const result = f.run(['--apply', '--offline', '--agent', 'hermes'], { HOME: home });
+  assert.equal(result.status, 0, result.stderr);
+  const destination = path.join(home, '.hermes/skills/sample-skill');
+  assert.equal(fs.lstatSync(destination).isDirectory(), true);
+  assert.equal(directoryHash(destination), directoryHash(f.skill));
+  assert.equal(fs.existsSync(path.join(home, 'skills/sample-skill')), false);
+});
+
+test('--agent all remains the original four agents and creates no Hermes destination', (t) => {
+  const f = fixture(t);
+  const result = f.run(['--apply', '--offline', '--agent', 'all', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.existsSync(path.join(f.prefix, 'skills/sample-skill')), false);
+  assert.equal(fs.lstatSync(path.join(f.prefix, '.agents/skills/sample-skill')).isSymbolicLink(), true);
+  assert.equal(fs.lstatSync(path.join(f.prefix, '.claude/skills/sample-skill')).isSymbolicLink(), true);
+});
+
+test('Hermes and native agent targets cannot be mixed', (t) => {
+  for (const agents of [
+    ['--agent', 'hermes', '--agent', 'codex'],
+    ['--agent', 'all', '--agent', 'hermes'],
+  ]) {
+    const f = fixture(t);
+    const result = f.run(['--apply', '--offline', '--prefix', f.prefix, ...agents]);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Hermes.*native|native.*Hermes/i);
+    assert.equal(fs.existsSync(f.prefix), false);
+    assert.deepEqual(f.commands(), []);
+  }
+});
+
+test('invalid skill provenance blocks combined tool installation before any command or destination change', (t) => {
+  const f = fixture(t);
+  for (const name of ['brew', 'npm', 'uv', 'agent-browser']) f.mock(name);
+  const lockPath = path.join(f.root, 'skills-lock.json');
+  const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+  lock.skills['sample-skill'].sha256 = '0'.repeat(64);
+  fs.writeFileSync(lockPath, JSON.stringify(lock));
+  const result = f.run(['--apply', '--offline', '--skills', '--tools', '--prefix', f.prefix]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /hash/i);
+  assert.deepEqual(f.commands(), []);
+  assert.equal(fs.existsSync(f.prefix), false);
+});
+
+test('invalid skill provenance blocks combined MCP setup before any command or destination change', (t) => {
+  const f = fixture(t);
+  f.mock('codex');
+  const home = path.join(f.base, 'isolated-home');
+  const lockPath = path.join(f.root, 'skills-lock.json');
+  const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+  lock.skills['sample-skill'].sha256 = '0'.repeat(64);
+  fs.writeFileSync(lockPath, JSON.stringify(lock));
+  const result = f.run(['--apply', '--offline', '--skills', '--mcp', '--agent', 'codex'], { HOME: home });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /hash/i);
+  assert.deepEqual(f.commands(), []);
+  assert.equal(fs.existsSync(home), false);
 });
 
 test('Hermes subset preview is read-only and reports every exact immutable source-to-destination mapping', (t) => {

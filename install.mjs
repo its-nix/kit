@@ -13,7 +13,8 @@ const binary = { codex: 'codex', opencode: 'opencode', pi: 'pi', 'claude-code': 
 const lockPath = path.join(root, 'skills-lock.json');
 const options = {
   apply: false, skills: false, tools: false, mcp: false,
-  instructions: false, offline: false, prefix: os.homedir(), agents: [], selectedSkills: [],
+  instructions: false, offline: false, prefix: os.homedir(), prefixExplicit: false,
+  agents: [], selectedSkills: [],
 };
 const fail = (message) => { throw new Error(message); };
 
@@ -29,7 +30,7 @@ When no action is specified, --skills is selected.
   --mcp             Register Supermemory and Exa with installed agent CLIs
   --instructions    Also link AGENTS.md into supported agents' user instructions
   --agent NAME      codex, opencode, pi, claude-code, hermes, or all; repeat as needed
-  --prefix DIR      Destination home (for Hermes, the profile home; default: your home)
+  --prefix DIR      Destination home (default: your home; Hermes: ~/.hermes)
   --offline         Use provenance-validated cached skill files; do not invoke npx
   --apply           Execute the plan
   --help            Show this help
@@ -55,15 +56,19 @@ function parse(args) {
     } else if (arg === '--agent' || arg === '--prefix' || arg === '--skill') {
       const value = args[++index];
       if (!value || value.startsWith('--')) fail(`Missing value for ${arg}`);
-      if (arg === '--prefix') options.prefix = path.resolve(value);
+      if (arg === '--prefix') { options.prefix = path.resolve(value); options.prefixExplicit = true; }
       else if (arg === '--skill') options.selectedSkills.push(value);
-      else if (value === 'all') options.agents.push(...supportedAgents);
+      else if (value === 'all') options.agents.push(...defaultAgents);
       else if (supportedAgents.includes(value)) options.agents.push(value);
       else fail(`Unknown agent: ${value}`);
     } else fail(`Unknown option: ${arg}`);
   }
   if (!options.skills && !options.tools && !options.mcp) options.skills = true;
   options.agents = [...new Set(options.agents.length ? options.agents : defaultAgents)];
+  const hasHermes = options.agents.includes('hermes');
+  const hasNative = options.agents.some((agent) => agent !== 'hermes');
+  if (hasHermes && hasNative) fail('Hermes and native agent targets cannot be mixed; run separate commands because --prefix has different home semantics.');
+  if (hasHermes && !options.prefixExplicit) options.prefix = path.join(os.homedir(), '.hermes');
   if (options.mcp && options.prefix !== os.homedir()) fail('--mcp cannot be combined with a different --prefix');
   return true;
 }
@@ -242,6 +247,10 @@ function main() {
     if (!mcpAgents.length) fail('No selected agent CLI is installed for MCP registration.');
   }
   if (options.apply && options.tools && !available('brew')) fail('--tools requires Homebrew on macOS or Linux. See README.md for manual alternatives.');
+  if (options.apply && options.skills && !options.offline
+      && names.some((name) => !skillExists(name)) && !available('npx')) {
+    fail('Fetching missing skills requires npx. Install npm, or populate and validate the cache before using --offline.');
+  }
 
   console.log(options.apply ? 'Applying installation.' : 'Preview only. Add --apply to execute.');
   if (options.skills) {
@@ -253,12 +262,6 @@ function main() {
       const source = sourceBySkill.get(name);
       console.log(`  ${action} ${source.repo}@${source.ref} ${sourcePath} -> ${destination}`);
     }
-  }
-  if (options.tools) {
-    run('brew', ['install', 'git', 'gh', 'ripgrep', 'fd', 'jq', 'uv', 'ffmpeg', 'yt-dlp', 'whisper.cpp']);
-    run('npm', ['install', '--global', 'agent-browser@0.39.1', 'ctx7@0.8.1', '@tobilu/qmd@2.8.3', '@googleworkspace/cli@0.22.5']);
-    run('uv', ['tool', 'install', '--python', '3.12', 'auto-editor==29.3.1']);
-    run('agent-browser', ['install']);
   }
   if (options.apply && options.skills) {
     const existing = names.filter(skillExists);
@@ -287,6 +290,12 @@ function main() {
       writeLock(lock);
     }
     validateProvenance(names, sourceBySkill, skillsRoot, lock);
+  }
+  if (options.tools) {
+    run('brew', ['install', 'git', 'gh', 'ripgrep', 'fd', 'jq', 'uv', 'ffmpeg', 'yt-dlp', 'whisper.cpp']);
+    run('npm', ['install', '--global', 'agent-browser@0.39.1', 'ctx7@0.8.1', '@tobilu/qmd@2.8.3', '@googleworkspace/cli@0.22.5']);
+    run('uv', ['tool', 'install', '--python', '3.12', 'auto-editor==29.3.1']);
+    run('agent-browser', ['install']);
   }
   if (options.instructions) console.log(`Link shared instructions for: ${nativeAgents.join(', ') || 'no supported instruction target'}`);
   if (options.apply) {
