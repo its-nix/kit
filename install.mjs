@@ -19,6 +19,7 @@ const options = {
   instructions: false, offline: false, prefix: os.homedir(), prefixExplicit: false,
   agents: [], selectedSkills: [],
 };
+let destinationAnchor = null;
 const fail = (message) => { throw new Error(message); };
 const sleepBuffer = new Int32Array(new SharedArrayBuffer(4));
 
@@ -139,39 +140,62 @@ function assertRepositoryMutationPath(target, label, options = {}) {
   assertNoSymlinkPath(root, target, label, options);
 }
 
-// Creates only at/below the user-selected prefix, then checks every such component.
+// Canonicalize only a trusted platform/user anchor. This accommodates standard
+// macOS aliases such as /tmp -> /private/tmp while rejecting symlinks in the
+// caller-controlled portion of a destination prefix.
+function initializeDestinationPrefix() {
+  const requested = path.resolve(options.prefix);
+  const filesystemRoot = path.parse(requested).root;
+  const candidates = [filesystemRoot];
+  for (const candidate of [path.resolve(os.homedir()), path.resolve(os.tmpdir())]) {
+    if (lstat(candidate) && isContained(candidate, requested)) candidates.push(candidate);
+  }
+  const [firstComponent] = path.relative(filesystemRoot, requested).split(path.sep).filter(Boolean);
+  if (firstComponent) {
+    const platformRoot = path.join(filesystemRoot, firstComponent);
+    if (lstat(platformRoot)) candidates.push(platformRoot);
+  }
+  const lexicalAnchor = candidates.sort((left, right) => right.length - left.length)[0];
+  const canonicalAnchor = fs.realpathSync(lexicalAnchor);
+  const resolvedPrefix = path.join(canonicalAnchor, path.relative(lexicalAnchor, requested));
+  const identity = pathIdentity(canonicalAnchor);
+  if (!identity || identity.type !== 'directory') fail(`Unsafe destination prefix anchor: ${lexicalAnchor}`);
+  destinationAnchor = { path: canonicalAnchor, identity };
+  options.prefix = resolvedPrefix;
+  assertNoSymlinkPath(canonicalAnchor, resolvedPrefix, 'destination prefix');
+}
+
+function assertDestinationAnchor() {
+  if (!destinationAnchor || !sameIdentity(destinationAnchor.path, destinationAnchor.identity)) {
+    fail('Destination prefix anchor changed during installation.');
+  }
+}
+
+// Creates only at/below the user-selected prefix, checking from the pinned
+// trusted anchor so a symlink above a not-yet-created prefix cannot redirect it.
 function ensureSafeDirectory(directory) {
   const prefix = path.resolve(options.prefix);
   const target = path.resolve(directory);
   if (!isContained(prefix, target)) fail(`Refusing destination outside prefix: ${target}`);
-  if (!assertDirectoryNotLink(prefix, 'destination prefix')) fs.mkdirSync(prefix, { recursive: true });
-  assertDirectoryNotLink(prefix, 'destination prefix');
-  const realPrefix = fs.realpathSync(prefix);
-  const relative = path.relative(prefix, target);
-  let current = prefix;
+  assertDestinationAnchor();
+  assertNoSymlinkPath(destinationAnchor.path, target, 'destination ancestor');
+  const relative = path.relative(destinationAnchor.path, target);
+  let current = destinationAnchor.path;
   for (const component of relative.split(path.sep).filter(Boolean)) {
     current = path.join(current, component);
     if (!lstat(current)) fs.mkdirSync(current);
     assertDirectoryNotLink(current, 'destination ancestor');
-    if (!isContained(realPrefix, fs.realpathSync(current))) fail(`Destination escapes selected prefix: ${current}`);
+    if (!isContained(destinationAnchor.path, fs.realpathSync(current))) fail(`Destination escapes selected prefix: ${current}`);
   }
-  return realPrefix;
+  return destinationAnchor.path;
 }
 
 function checkSafeDestination(destination) {
   const prefix = path.resolve(options.prefix);
   const target = path.resolve(destination);
   if (!isContained(prefix, target)) fail(`Refusing destination outside prefix: ${target}`);
-  if (!lstat(prefix)) return;
-  assertDirectoryNotLink(prefix, 'destination prefix');
-  const realPrefix = fs.realpathSync(prefix);
-  let current = prefix;
-  for (const component of path.relative(prefix, path.dirname(target)).split(path.sep).filter(Boolean)) {
-    current = path.join(current, component);
-    if (!lstat(current)) break;
-    assertDirectoryNotLink(current, 'destination ancestor');
-    if (!isContained(realPrefix, fs.realpathSync(current))) fail(`Destination escapes selected prefix: ${destination}`);
-  }
+  assertDestinationAnchor();
+  assertNoSymlinkPath(destinationAnchor.path, target, 'destination ancestor', { includeTarget: false });
 }
 
 function checkLink(source, destination) {
@@ -457,9 +481,10 @@ function processAlive(pid) {
 
 function guardIsActive(owner, ageMs) {
   if (!owner || !Number.isSafeInteger(owner.pid) || typeof owner.token !== 'string' || typeof owner.createdAt !== 'number') return false;
-  if (ageMs > guardMaximumAgeMs || !processAlive(owner.pid)) return false;
+  if (!processAlive(owner.pid)) return false;
   const currentStart = processStartIdentity(owner.pid);
-  return owner.processStart === null || currentStart === null || owner.processStart === currentStart;
+  if (owner.processStart !== null && currentStart !== null) return owner.processStart === currentStart;
+  return ageMs <= guardMaximumAgeMs;
 }
 
 function safelyUnlinkGuard(observedText, observedIdentity) {
@@ -746,6 +771,7 @@ function instructionPath(agent) {
 function main() {
   if (!parse(process.argv.slice(2))) return;
   if (Number(process.versions.node.split('.')[0]) < 24) fail('Node.js 24 or newer is required.');
+  if (options.skills || options.instructions) initializeDestinationPrefix();
   const sources = JSON.parse(fs.readFileSync(path.join(root, 'sources.json'), 'utf8'));
   if (!Array.isArray(sources)) fail('sources.json must be an array.');
   const allNames = sources.flatMap((source) => source.skills);
@@ -808,10 +834,8 @@ function main() {
   }
 
   // Read-only preflight. Ancestors are checked again when writes occur.
-  if (lstat(options.prefix)) {
-    for (const pair of links) checkLink(...pair);
-    for (const [, destination] of copies) checkSafeDestination(destination);
-  }
+  for (const pair of links) checkLink(...pair);
+  for (const [, destination] of copies) checkSafeDestination(destination);
 
   let mcpAgents = [];
   if (options.mcp) {

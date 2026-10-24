@@ -239,6 +239,38 @@ test('Hermes without --prefix installs under the HOME .hermes profile', (t) => {
   assert.equal(fs.existsSync(path.join(home, 'skills/sample-skill')), false);
 });
 
+test('a symlinked trusted home anchor is canonicalized before destination checks', (t) => {
+  const f = fixture(t);
+  const realHome = path.join(f.base, 'real-home');
+  const homeAlias = path.join(f.base, 'home-alias');
+  fs.mkdirSync(realHome); fs.symlinkSync(realHome, homeAlias);
+  const result = f.run(['--apply', '--offline', '--agent', 'hermes'], { HOME: homeAlias });
+  assert.equal(result.status, 0, result.stderr);
+  const destination = path.join(realHome, '.hermes/skills/sample-skill');
+  assert.equal(directoryHash(destination), directoryHash(f.skill));
+  assert.ok(result.stdout.includes(destination));
+});
+
+test('replacement of the pinned destination anchor aborts before destination writes', (t) => {
+  const f = fixture(t);
+  const realHome = path.join(f.base, 'real-home');
+  const movedHome = path.join(f.base, 'moved-home');
+  const homeAlias = path.join(f.base, 'home-alias');
+  fs.mkdirSync(realHome); fs.symlinkSync(realHome, homeAlias);
+  f.mock('brew', {
+    body: `fs.renameSync(${JSON.stringify(realHome)},${JSON.stringify(movedHome)});fs.mkdirSync(${JSON.stringify(realHome)});\n`,
+  });
+  for (const name of ['npm', 'uv', 'agent-browser']) f.mock(name);
+  const result = f.run([
+    '--apply', '--offline', '--skills', '--tools', '--agent', 'hermes',
+  ], { HOME: homeAlias });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /anchor changed/i);
+  assert.equal(fs.existsSync(path.join(realHome, '.hermes')), false);
+  assert.equal(fs.existsSync(path.join(movedHome, '.hermes')), false);
+  assert.equal(fs.existsSync(path.join(f.root, '.nixkit-transaction.json')), false);
+});
+
 test('--agent all remains the original four agents and creates no Hermes destination', (t) => {
   const f = fixture(t);
   const result = f.run(['--apply', '--offline', '--agent', 'all', '--prefix', f.prefix]);
@@ -442,6 +474,21 @@ test('symlinked destination ancestors are rejected without outside writes', (t) 
   assert.equal(fs.existsSync(path.join(outside, 'sample-skill')), false);
 });
 
+test('symlinked prefix ancestors are rejected before creating partial or outside state', (t) => {
+  const f = fixture(t);
+  const outside = path.join(f.base, 'outside-prefix');
+  const base = path.join(f.base, 'prefix-base');
+  fs.mkdirSync(outside); fs.mkdirSync(base);
+  fs.symlinkSync(outside, path.join(base, 'alias'));
+  const prefix = path.join(base, 'alias/profile');
+  const result = f.run(['--apply', '--offline', '--agent', 'hermes', '--prefix', prefix]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /destination prefix|symlink/i);
+  assert.deepEqual(fs.readdirSync(outside), []);
+  assert.equal(fs.existsSync(path.join(f.root, 'skills-lock.json.lock')), false);
+  assert.equal(fs.existsSync(path.join(f.root, '.nixkit-transaction.json')), false);
+});
+
 test('cache mutation by an external tool is caught before Hermes destination commit', (t) => {
   const f = fixture(t);
   const mutation = `fs.writeFileSync(${JSON.stringify(path.join(f.skill, 'SKILL.md'))},'mutated by tool');\n`;
@@ -599,6 +646,36 @@ test('guard recovery handles PID reuse identity and bounded stale PID 1 records'
     const result = f.run(['--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix]);
     assert.equal(result.status, 0, `${staleBy}: ${result.stderr}`);
     assert.equal(fs.existsSync(guard), false);
+  }
+});
+
+test('an aged guard with a live matching process identity cannot be stolen', async (t) => {
+  if (!fs.existsSync(`/proc/${process.pid}/stat`)) return;
+  const f = fixture(t); const guard = path.join(f.root, 'skills-lock.json.lock');
+  const processStart = fs.readFileSync(`/proc/${process.pid}/stat`, 'utf8').trim().split(' ')[21];
+  const owner = {
+    pid: process.pid, processStart, token: 'b'.repeat(32), createdAt: Date.now() - 700_000,
+  };
+  const ownerText = `${JSON.stringify(owner)}\n`;
+  fs.writeFileSync(guard, ownerText);
+  fs.utimesSync(guard, new Date(Date.now() - 700_000), new Date(Date.now() - 700_000));
+  const child = spawn(process.execPath, [
+    path.join(f.root, 'install.mjs'), '--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix,
+  ], {
+    cwd: f.root,
+    env: { ...process.env, PATH: `${f.bin}${path.delimiter}${process.env.PATH}`, HARNESS_TEST_LOG: f.log },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let closed = false;
+  child.on('close', () => { closed = true; });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(closed, false, 'competing installer stole an aged guard from its live owner');
+    assert.equal(fs.readFileSync(guard, 'utf8'), ownerText);
+    assert.equal(fs.existsSync(f.prefix), false);
+  } finally {
+    if (!closed) child.kill('SIGKILL');
+    if (!closed) await new Promise((resolve) => child.once('close', resolve));
   }
 });
 
