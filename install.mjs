@@ -287,29 +287,47 @@ function syncDirectory(directory) {
   catch (error) { if (!['EINVAL', 'ENOTSUP', 'EISDIR'].includes(error.code)) throw error; }
 }
 
-function pathIdentity(target) {
-  const entry = lstat(target);
-  if (!entry) return null;
-  const stat = fs.lstatSync(target, { bigint: true });
-  const type = entry.isDirectory() ? 'directory' : entry.isSymbolicLink() ? 'symlink' : entry.isFile() ? 'file' : 'other';
+function pathIdentity(target, { fingerprint = false } = {}) {
+  let stat;
+  try { stat = fs.lstatSync(target, { bigint: true }); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  const type = stat.isDirectory() ? 'directory' : stat.isSymbolicLink() ? 'symlink' : stat.isFile() ? 'file' : 'other';
   const identity = { dev: stat.dev.toString(), ino: stat.ino.toString(), type };
-  // A directory's ctime changes when entries are added, removed, or renamed.
-  // Use birthtime (where supplied by the filesystem) as a stable generation
-  // discriminator; files and symlinks retain ctime as the stronger check.
-  if (type === 'directory') identity.birthtimeNs = stat.birthtimeNs.toString();
-  else identity.ctimeNs = stat.ctimeNs.toString();
+  // A nonzero birth time is stable across rename and distinguishes inode
+  // generations on filesystems that expose it. Directory ctime is omitted
+  // because populating the directory changes it before publication.
+  if (stat.birthtimeNs > 0n) identity.birthtimeNs = stat.birthtimeNs.toString();
+  if (type !== 'directory') identity.ctimeNs = stat.ctimeNs.toString();
+  if (fingerprint) {
+    if (type === 'symlink') identity.linkTarget = fs.readlinkSync(target);
+    else if (type === 'file') {
+      const bytes = fs.readFileSync(target);
+      identity.mode = Number(stat.mode & 0o777n);
+      identity.size = stat.size.toString();
+      identity.sha256 = createHash('sha256').update(bytes).digest('hex');
+    } else if (type === 'directory') identity.treeSha256 = directoryHash(target);
+  }
   return identity;
 }
 
-function sameIdentity(target, expected) {
-  const actual = pathIdentity(target);
-  return actual && expected && actual.dev === expected.dev && actual.ino === expected.ino
-    && actual.type === expected.type
-    && (!Object.hasOwn(expected, 'birthtimeNs') || actual.birthtimeNs === expected.birthtimeNs)
-    && (!Object.hasOwn(expected, 'ctimeNs') || actual.ctimeNs === expected.ctimeNs);
+function identityMatches(actual, expected) {
+  if (!actual || !expected || actual.dev !== expected.dev || actual.ino !== expected.ino || actual.type !== expected.type) return false;
+  for (const field of ['birthtimeNs', 'ctimeNs', 'linkTarget', 'mode', 'size', 'sha256', 'treeSha256']) {
+    if (Object.hasOwn(expected, field) && actual[field] !== expected[field]) return false;
+  }
+  return true;
 }
 
-function plannedRenameIdentity(identity) {
+function sameIdentity(target, expected) {
+  if (!expected) return false;
+  const fingerprint = ['linkTarget', 'mode', 'size', 'sha256', 'treeSha256'].some((field) => Object.hasOwn(expected, field));
+  try { return identityMatches(pathIdentity(target, { fingerprint }), expected); }
+  catch { return false; }
+}
+
+function plannedRenameIdentity(target) {
+  const identity = pathIdentity(target, { fingerprint: true });
+  if (!identity) fail(`Planned rename source disappeared: ${target}`);
   const { ctimeNs: _ctimeNs, ...stable } = identity;
   return stable;
 }
@@ -346,19 +364,27 @@ function recordPlannedObject(journal, base, target, identity) {
 }
 
 function createOwnedObject(journal, base, target, create) {
+  // Publish the intent first so recovery accepts a crash before creation. A
+  // null identity is deliberately non-removable until this process observes
+  // the created object and durably refreshes the journal.
+  const object = recordPlannedObject(journal, base, target, null);
   let identity = null;
   try {
     create();
     identity = pathIdentity(target);
     if (!identity) fail(`Created transaction object disappeared before it could be journaled: ${target}`);
-    recordPlannedObject(journal, base, target, identity);
+    object.identity = identity;
+    writeJournal(journal);
     return identity;
   } catch (error) {
-    // Creation and the durable journal update are deliberately adjacent. If
-    // identity capture or journal publication fails normally, remove only the
-    // exact object just created rather than leaving an unjournaled temporary.
-    if (identity && sameIdentity(target, identity)) {
-      fs.rmSync(target, { recursive: identity.type === 'directory', force: true });
+    // A write/fsync/close failure may happen after open('wx') created the
+    // object but before create() returned. Capture a strong current identity
+    // in that case and remove only that exact object on this normal unwind.
+    let cleanupIdentity = null;
+    try { cleanupIdentity = pathIdentity(target, { fingerprint: true }); } catch {}
+    if (cleanupIdentity && (!identity || identityMatches(cleanupIdentity, identity))
+        && sameIdentity(target, cleanupIdentity)) {
+      fs.rmSync(target, { recursive: cleanupIdentity.type === 'directory', force: true });
       syncDirectory(path.dirname(target));
     }
     throw error;
@@ -368,6 +394,7 @@ function createOwnedObject(journal, base, target, create) {
 function removeOwnedObject(object) {
   if (!isContained(object.base, object.path)) fail(`Unsafe recovery path outside recorded root: ${object.path}`);
   assertNoSymlinkPath(object.base, object.path, 'transaction recovery path', { includeTarget: false });
+  if (!object.identity) return false;
   if (!sameIdentity(object.path, object.identity)) return false;
   fs.rmSync(object.path, { recursive: object.identity.type === 'directory', force: true });
   syncDirectory(path.dirname(object.path));
@@ -384,7 +411,7 @@ function recoverTransaction() {
       || !/^[a-f0-9]{32}$/.test(journal.token) || !Array.isArray(journal.objects)
       || (journal.previousLock !== null && typeof journal.previousLock !== 'string')) fail('Invalid transaction journal format.');
   for (const object of [...journal.objects].reverse()) {
-    if (!exactKeys(object, ['base', 'path', 'identity']) || !object.identity) fail('Invalid transaction journal object.');
+    if (!exactKeys(object, ['base', 'path', 'identity']) || (object.identity !== null && typeof object.identity !== 'object')) fail('Invalid transaction journal object.');
     removeOwnedObject(object);
   }
   if (journal.lockIdentity && sameIdentity(lockPath, journal.lockIdentity)) {
@@ -473,6 +500,14 @@ function maybeCrash(point) {
   if (process.env.NIXKIT_TEST_CRASH === point) process.kill(process.pid, 'SIGKILL');
 }
 
+function maybeIoError(point) {
+  if (process.env.NIXKIT_TEST_ERROR === point) {
+    const error = new Error(`Injected I/O failure at ${point}`);
+    error.code = 'EIO';
+    throw error;
+  }
+}
+
 function ensureRepositoryDirectory(directory) {
   assertRepositoryMutationPath(directory, 'cache directory');
   const relative = path.relative(root, directory);
@@ -490,13 +525,17 @@ function publishLock(lock, journal) {
   let fd;
   createOwnedObject(journal, root, temporary, () => {
     fd = fs.openSync(temporary, 'wx', 0o600);
-    try { fs.writeFileSync(fd, `${JSON.stringify(lock, null, 2)}\n`); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    try {
+      maybeIoError('lock-temp-after-open');
+      fs.writeFileSync(fd, `${JSON.stringify(lock, null, 2)}\n`); fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
   });
-  journal.lockIdentity = plannedRenameIdentity(pathIdentity(temporary));
+  journal.lockIdentity = plannedRenameIdentity(temporary);
   writeJournal(journal);
   assertRepositoryMutationPath(lockPath, 'integrity lock', { includeTarget: false });
   fs.renameSync(temporary, lockPath); syncDirectory(root);
-  journal.lockIdentity = pathIdentity(lockPath); writeJournal(journal);
+  maybeCrash('after-lock-rename-before-journal-update');
+  journal.lockIdentity = pathIdentity(lockPath, { fingerprint: true }); writeJournal(journal);
 }
 
 function preflightDestinations(links, copies, sourceDirectories, lock) {
@@ -569,11 +608,10 @@ function fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, 
           const destination = path.join(skillsRoot, name);
           if (lstat(destination)) fail(`Cache destination appeared during serialized publication: ${name}`);
           const staged = sourceDirectories.get(name);
-          const identity = pathIdentity(staged);
-          const planned = recordPlannedObject(journal, root, destination, plannedRenameIdentity(identity));
+          const planned = recordPlannedObject(journal, root, destination, plannedRenameIdentity(staged));
           assertRepositoryMutationPath(destination, 'cache publication', { includeTarget: false });
           fs.renameSync(staged, destination); syncDirectory(skillsRoot);
-          planned.identity = pathIdentity(destination); writeJournal(journal);
+          planned.identity = pathIdentity(destination, { fingerprint: true }); writeJournal(journal);
           sourceDirectories.set(name, destination);
           maybeCrash('after-cache-publish');
         }
@@ -617,12 +655,12 @@ function commitDestinations(links, copies, lock, journal) {
       checkLink(source, destination);
       const temporary = path.join(parent, `.nixkit-link-${process.pid}-${randomBytes(6).toString('hex')}`);
       checkSafeDestination(temporary);
-      const identity = createOwnedObject(journal, options.prefix, temporary, () => fs.symlinkSync(source, temporary));
-      const planned = recordPlannedObject(journal, options.prefix, destination, plannedRenameIdentity(identity));
+      createOwnedObject(journal, options.prefix, temporary, () => fs.symlinkSync(source, temporary));
+      const planned = recordPlannedObject(journal, options.prefix, destination, plannedRenameIdentity(temporary));
       checkLink(source, destination);
       checkSafeDestination(destination);
       fs.renameSync(temporary, destination); syncDirectory(parent);
-      planned.identity = pathIdentity(destination); writeJournal(journal);
+      planned.identity = pathIdentity(destination, { fingerprint: true }); writeJournal(journal);
       if (!sameIdentity(destination, planned.identity)) fail(`Destination identity changed during link commit: ${destination}`);
     }
     for (const [source, destination, name] of copies) {
@@ -635,7 +673,7 @@ function commitDestinations(links, copies, lock, journal) {
       if (directoryHash(source) !== expectedHash) fail(`Content hash mismatch for ${name} before staging destination copy.`);
       const stage = path.join(parent, `.nixkit-stage-${name}-${process.pid}-${randomBytes(6).toString('hex')}`);
       checkSafeDestination(stage);
-      const identity = createOwnedObject(journal, options.prefix, stage, () => fs.mkdirSync(stage, { mode: 0o700 }));
+      createOwnedObject(journal, options.prefix, stage, () => fs.mkdirSync(stage, { mode: 0o700 }));
       fs.chmodSync(stage, portableMode(fs.lstatSync(source)));
       for (const entry of fs.readdirSync(source)) {
         fs.cpSync(path.join(source, entry), path.join(stage, entry), {
@@ -647,10 +685,10 @@ function commitDestinations(links, copies, lock, journal) {
       checkHermesCopy(source, destination, expectedHash);
       validateSkillTree(stage, name);
       if (directoryHash(stage) !== expectedHash) fail(`Staged copy hash mismatch for ${name} before commit.`);
-      const planned = recordPlannedObject(journal, options.prefix, destination, plannedRenameIdentity(identity));
+      const planned = recordPlannedObject(journal, options.prefix, destination, plannedRenameIdentity(stage));
       checkSafeDestination(destination);
       fs.renameSync(stage, destination); syncDirectory(parent);
-      planned.identity = pathIdentity(destination); writeJournal(journal);
+      planned.identity = pathIdentity(destination, { fingerprint: true }); writeJournal(journal);
       maybeCrash('after-destination-commit');
       checkSafeDestination(destination);
       if (!sameIdentity(destination, planned.identity)) fail(`Destination identity changed during Hermes commit: ${destination}`);

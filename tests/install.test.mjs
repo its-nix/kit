@@ -506,6 +506,19 @@ test('successful fetch removes transaction, guard, and temporary lock files', (t
   assert.deepEqual(leftovers, []);
 });
 
+test('lock temporary is removed after an injected EIO and the next run is clean', (t) => {
+  const f = fixture(t, { cached: false }); f.mock('npx', { fetch: true });
+  const args = ['--apply', '--agent', 'hermes', '--prefix', f.prefix];
+  const failed = f.run(args, { NIXKIT_TEST_ERROR: 'lock-temp-after-open' });
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stderr, /Injected I\/O failure/);
+  assert.equal(fs.readdirSync(f.root).some((name) => name.startsWith('skills-lock.json.tmp-')), false);
+  const recovered = f.run(args);
+  assert.equal(recovered.status, 0, recovered.stderr);
+  assert.equal(fs.readdirSync(f.root).some((name) => name.startsWith('skills-lock.json.tmp-')), false);
+  assert.equal(fs.existsSync(path.join(f.root, '.nixkit-transaction.json')), false);
+});
+
 
 test('concurrent subset fetches serialize lock updates without lost entries', async (t) => {
   const f = fixture(t, { cached: false, skills: ['sample-skill', 'other-skill'] });
@@ -599,6 +612,33 @@ test('cache and lock publication recover after forced interruption', (t) => {
   assert.equal(fs.existsSync(path.join(f.root, 'skills-lock.json.lock')), false);
   assert.equal(fs.readdirSync(f.root).some((name) => name.startsWith('.nixkit-fetch-')), false);
   assert.equal(fs.existsSync(path.join(f.prefix, 'skills/sample-skill/SKILL.md')), true);
+});
+
+test('pre-refresh rename recovery preserves a same-inode lock replacement with different bytes', (t) => {
+  const f = fixture(t, { cached: false }); f.mock('npx', { fetch: true });
+  const args = ['--apply', '--agent', 'hermes', '--prefix', f.prefix];
+  const interrupted = f.run(args, { NIXKIT_TEST_CRASH: 'after-lock-rename-before-journal-update' });
+  assert.notEqual(interrupted.status, 0);
+  const lock = path.join(f.root, 'skills-lock.json');
+  const journalPath = path.join(f.root, '.nixkit-transaction.json');
+  const journal = JSON.parse(fs.readFileSync(journalPath, 'utf8'));
+  assert.match(journal.lockIdentity.sha256, /^[a-f0-9]{64}$/);
+  const original = fs.readFileSync(lock);
+  const replacement = Buffer.from(original);
+  replacement[replacement.length - 2] = 'x'.charCodeAt(0);
+  const held = path.join(f.root, 'same-inode-user-replacement');
+  fs.linkSync(lock, held);
+  fs.unlinkSync(lock);
+  fs.writeFileSync(held, replacement);
+  fs.linkSync(held, lock);
+  fs.unlinkSync(held);
+  const stat = fs.lstatSync(lock, { bigint: true });
+  assert.equal(stat.dev.toString(), journal.lockIdentity.dev);
+  assert.equal(stat.ino.toString(), journal.lockIdentity.ino);
+  assert.equal(stat.size.toString(), journal.lockIdentity.size);
+  const recovered = f.run(args);
+  assert.notEqual(recovered.status, 0);
+  assert.deepEqual(fs.readFileSync(lock), replacement);
 });
 
 test('Hermes selected-set commit recovers after forced interruption', (t) => {
