@@ -487,7 +487,7 @@ export function guardIsActive(owner, {
       || (owner.processStart !== null && typeof owner.processStart !== 'string')) return false;
   if (!isProcessAlive(owner.pid)) return false;
   const currentStart = getProcessStartIdentity(owner.pid);
-  return currentStart === null || owner.processStart === currentStart;
+  return owner.processStart === null || currentStart === null || owner.processStart === currentStart;
 }
 
 function safelyUnlinkGuard(observedText, observedIdentity) {

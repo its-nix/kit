@@ -633,22 +633,43 @@ test('symlinked cache ancestors are rejected without writes outside the checkout
   assert.deepEqual(fs.readdirSync(outside), []); assert.deepEqual(f.commands(), []);
 });
 
-test('guard liveness does not let age override process evidence', () => {
-  const oldOwner = {
-    pid: 123, processStart: null, token: 'a'.repeat(32), createdAt: Date.now() - 700_000,
-  };
-  assert.equal(guardIsActive(oldOwner, {
-    isProcessAlive: () => true,
-    getProcessStartIdentity: () => null,
-  }), true, 'a live owner stays active when process-start identity is unavailable');
-  assert.equal(guardIsActive(oldOwner, {
-    isProcessAlive: () => false,
-    getProcessStartIdentity: () => null,
-  }), false, 'a dead owner is stale');
-  assert.equal(guardIsActive({ ...oldOwner, processStart: 'linux-start-a' }, {
-    isProcessAlive: () => true,
-    getProcessStartIdentity: () => 'linux-start-b',
-  }), false, 'a reused Linux PID with mismatched process-start identity is stale');
+test('guard liveness follows the complete process-identity truth table regardless of age', () => {
+  const livenessCases = [
+    ['live', true],
+    ['dead', false],
+  ];
+  const ownerIdentityCases = [
+    ['owner-null', null],
+    ['owner-value', 'linux-start-a'],
+  ];
+  const currentIdentityCases = [
+    ['current-null', null],
+    ['current-same', 'linux-start-a'],
+    ['current-different', 'linux-start-b'],
+  ];
+  const ageCases = [
+    ['new', Date.now()],
+    ['old', Date.now() - 700_000],
+  ];
+
+  let checked = 0;
+  for (const [livenessLabel, live] of livenessCases) {
+    for (const [ownerLabel, processStart] of ownerIdentityCases) {
+      for (const [currentLabel, currentStart] of currentIdentityCases) {
+        for (const [ageLabel, createdAt] of ageCases) {
+          const owner = { pid: 123, processStart, token: 'a'.repeat(32), createdAt };
+          const expected = live && (processStart === null || currentStart === null || processStart === currentStart);
+          const label = `${livenessLabel}, ${ownerLabel}, ${currentLabel}, ${ageLabel}`;
+          assert.equal(guardIsActive(owner, {
+            isProcessAlive: () => live,
+            getProcessStartIdentity: () => currentStart,
+          }), expected, label);
+          checked++;
+        }
+      }
+    }
+  }
+  assert.equal(checked, 24);
 });
 
 test('an aged legacy guard uses the age fallback', (t) => {
