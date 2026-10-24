@@ -45,6 +45,49 @@ class DownloadTests(unittest.TestCase):
             download._stop_process_group(process, 12346)
         killpg.assert_not_called()
 
+    def test_process_group_shutdown_reaps_leader_during_portable_grace_loop(self):
+        class ExitedLeader:
+            pid = 12345
+            returncode = None
+
+            def poll(self):
+                self.returncode = 0
+                return self.returncode
+
+            def wait(self, timeout):
+                return self.returncode
+
+        process = ExitedLeader()
+        group_probes = []
+
+        def group_exists(_pgid):
+            group_probes.append(process.returncode)
+            return process.returncode is None
+
+        with patch.object(download.os, "getpgrp", return_value=999), \
+             patch.object(download.os, "killpg") as killpg, \
+             patch.object(download, "_process_group_exists", side_effect=group_exists):
+            download._stop_process_group(process, process.pid)
+
+        self.assertEqual(group_probes, [0])
+        killpg.assert_called_once_with(process.pid, download.signal.SIGTERM)
+
+    def test_process_group_shutdown_reaps_actual_leader_only_group(self):
+        process = download.subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            start_new_session=True,
+        )
+        try:
+            download._stop_process_group(process, process.pid)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+
+        self.assertIsNotNone(process.returncode)
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(process.pid, 0)
+
     def test_blocked_classification(self):
         for text in (
             "Private video",
@@ -683,6 +726,35 @@ class ControlsTests(unittest.TestCase):
 
         self.assertEqual((status["status"], code), ("BLOCKED", watch.EXIT_BLOCKED))
         self.assertEqual(status["errors"], ["HTTP Error 403: Forbidden", "connection reset"])
+
+    def test_blocked_caption_then_acquired_media_processing_failure_is_failed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            media = Path(directory) / "download.mp4"
+            media.write_bytes(b"video")
+            with patch.object(watch, "metadata", return_value={
+                     "title": "Example", "subtitles": {"en": [{}]},
+                 }), \
+                 patch.object(watch, "fetch_caption", side_effect=RuntimeError("HTTP Error 403: Forbidden")), \
+                 patch.object(watch, "fetch_media", return_value=media), \
+                 patch.object(watch, "transcribe", side_effect=RuntimeError("decoder unavailable")), \
+                 patch.object(watch, "extract", side_effect=RuntimeError("decoder unavailable")):
+                status, code = watch.execute(self.args("https://youtu.be/x", directory))
+
+        self.assertEqual((status["status"], code), ("FAILED", watch.EXIT_FAILED))
+        self.assertEqual(status["frames"], {"state": "error", "count": 0})
+        self.assertEqual(status["errors"], [
+            "HTTP Error 403: Forbidden", "decoder unavailable", "decoder unavailable",
+        ])
+
+    def test_explicit_media_block_without_evidence_remains_blocked(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(watch, "metadata", return_value={"title": "Example"}), \
+             patch.object(watch, "fetch_caption", return_value=(None, None)), \
+             patch.object(watch, "fetch_media", side_effect=RuntimeError("HTTP Error 403: Forbidden")):
+            status, code = watch.execute(self.args("https://youtu.be/x", directory))
+
+        self.assertEqual((status["status"], code), ("BLOCKED", watch.EXIT_BLOCKED))
+        self.assertEqual(status["frames"], {"state": "blocked", "count": 0})
 
     def test_ordinary_caption_failure_does_not_override_transcription(self):
         cues = [{"start": 0.0, "end": 1.0, "text": "Local transcript"}]

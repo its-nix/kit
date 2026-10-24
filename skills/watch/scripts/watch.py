@@ -45,7 +45,8 @@ def execute(args: argparse.Namespace) -> tuple[dict, int]:
     cues = []
     frame_list = []
     info = {}
-    access_blocked = False
+    acquisition_blocked = False
+    media_acquired = False
 
     try:
         if is_url:
@@ -65,23 +66,24 @@ def execute(args: argparse.Namespace) -> tuple[dict, int]:
                 except (ValueError, RuntimeError, OSError, json.JSONDecodeError) as exc:
                     message = str(exc)
                     status["errors"].append(message)
-                    access_blocked = access_blocked or blocked(message)
+                    acquisition_blocked = acquisition_blocked or blocked(message)
 
                 if not (transcript_only and cues):
                     try:
                         media = fetch_media(args.source, run_dir, duration=raw.get("duration"))
+                        media_acquired = media is not None
                     except RuntimeError as exc:
                         message = str(exc)
                         status["errors"].append(message)
-                        access_blocked = access_blocked or blocked(message)
+                        acquisition_blocked = acquisition_blocked or blocked(message)
                         if not transcript_only:
-                            status["frames"]["state"] = "blocked" if access_blocked else "error"
+                            status["frames"]["state"] = "blocked" if acquisition_blocked else "error"
             except (ValueError, RuntimeError, OSError, json.JSONDecodeError) as exc:
                 message = str(exc)
                 status["errors"].append(message)
-                access_blocked = access_blocked or blocked(message)
+                acquisition_blocked = acquisition_blocked or blocked(message)
                 if not transcript_only:
-                    status["frames"]["state"] = "blocked" if access_blocked else "error"
+                    status["frames"]["state"] = "blocked" if acquisition_blocked else "error"
         else:
             source = Path(args.source).expanduser().resolve()
             if not source.is_file():
@@ -131,7 +133,7 @@ def execute(args: argparse.Namespace) -> tuple[dict, int]:
             status.update(status="COMPLETE", message="Evidence bundle created.")
         elif usable_evidence:
             status.update(status="PARTIAL", message="Partial evidence bundle created; inspect status.json for coverage and errors.")
-        elif access_blocked:
+        elif acquisition_blocked and not media_acquired:
             status.update(status="BLOCKED", message="Anonymous YouTube retrieval was blocked. Provide an existing local video file; authentication or bypass is not supported.")
         else:
             status.update(status="FAILED", message=status["errors"][-1] if status["errors"] else "No usable evidence was produced.")

@@ -94,13 +94,20 @@ def _process_group_exists(pgid: int) -> bool:
     return True
 
 
-def _wait_for_process_group_exit(pgid: int, timeout: float) -> bool:
+def _wait_for_process_group_exit(process: subprocess.Popen[bytes], pgid: int,
+                                 timeout: float) -> bool:
     deadline = time.monotonic() + timeout
-    while _process_group_exists(pgid):
+    while True:
+        # Reap the leader as soon as it exits. On systems without /proc, a
+        # terminated but unreaped leader still makes killpg(pgid, 0) succeed.
+        # Continue probing the group after polling because descendants may
+        # remain alive after their leader has gone.
+        process.poll()
+        if not _process_group_exists(pgid):
+            return True
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.01)
-    return True
 
 
 def _stop_process_group(process: subprocess.Popen[bytes], pgid: int) -> None:
@@ -115,12 +122,12 @@ def _stop_process_group(process: subprocess.Popen[bytes], pgid: int) -> None:
         except ProcessLookupError:
             pass
 
-        if not _wait_for_process_group_exit(pgid, 2):
+        if not _wait_for_process_group_exit(process, pgid, 2):
             try:
                 os.killpg(pgid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            if not _wait_for_process_group_exit(pgid, 2):
+            if not _wait_for_process_group_exit(process, pgid, 2):
                 shutdown_error = RuntimeError(
                     f"download process group {pgid} remained after SIGKILL; media outputs were not removed"
                 )
