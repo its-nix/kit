@@ -14,6 +14,12 @@ const lockPath = path.join(root, 'skills-lock.json');
 const lockGuardPath = `${lockPath}.lock`;
 const journalPath = path.join(root, '.nixkit-transaction.json');
 const guardMaximumAgeMs = 10 * 60 * 1000;
+const reviewedSnapshotRepo = 'its-nix/kit';
+const reviewedSnapshotRef = 'da5f36fc4c470fa28ffdcab1a6c6aaa3750bded3';
+const reviewedSnapshotNames = [
+  'lnx-domain-modeling', 'lnx-grill-me', 'lnx-grill-with-docs', 'lnx-grilling',
+  'lnx-to-spec', 'lnx-writing-for-agents', 'nix-idea-to-mvp',
+];
 const options = {
   apply: false, skills: false, tools: false, mcp: false,
   instructions: false, offline: false, prefix: os.homedir(), prefixExplicit: false,
@@ -244,6 +250,116 @@ function validateSkillTree(directory, name) {
 function exactKeys(value, expected) {
   return value && typeof value === 'object' && !Array.isArray(value)
     && Object.keys(value).sort().join('\0') === [...expected].sort().join('\0');
+}
+
+function readReviewedSnapshots(sources) {
+  const manifestPath = path.join(root, 'skills', 'snapshots.json');
+  assertNoSymlinkPath(root, manifestPath, 'reviewed snapshot manifest');
+  const manifestEntry = lstat(manifestPath);
+  if (!manifestEntry) fail('Reviewed snapshot manifest is required.');
+  if (manifestEntry.isSymbolicLink() || !manifestEntry.isFile() || (portableMode(manifestEntry) & 0o111) !== 0) {
+    fail('Reviewed snapshot manifest must be a regular non-executable file.');
+  }
+  let manifest;
+  try { manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')); }
+  catch (error) { fail(`Invalid reviewed snapshot manifest: ${error.message}`); }
+  if (!exactKeys(manifest, ['version', 'skills']) || manifest.version !== 1
+      || !manifest.skills || typeof manifest.skills !== 'object' || Array.isArray(manifest.skills)) {
+    fail('Invalid reviewed snapshot manifest.');
+  }
+  const names = Object.keys(manifest.skills).sort();
+  const expectedNames = [...reviewedSnapshotNames].sort();
+  if (names.join('\0') !== expectedNames.join('\0')) fail('Invalid reviewed snapshot manifest skill inventory.');
+  const selfSources = sources.filter((source) => source.repo === reviewedSnapshotRepo);
+  if (selfSources.length !== 1) fail('Reviewed snapshots require exactly one its-nix/kit source.');
+  const [candidate] = selfSources;
+  if (candidate.ref !== reviewedSnapshotRef) fail('Reviewed snapshot source uses the wrong immutable ref.');
+  if (candidate.skills.length !== expectedNames.length
+      || [...candidate.skills].sort().join('\0') !== expectedNames.join('\0')) {
+    fail('Reviewed snapshot source must contain exactly the approved skill inventory.');
+  }
+  const reviewedOwners = sources.filter((source) =>
+    source.skills.some((name) => reviewedSnapshotNames.includes(name)));
+  if (reviewedOwners.length !== 1 || reviewedOwners[0] !== candidate) {
+    fail('Reviewed skill names must belong only to the approved its-nix/kit source.');
+  }
+  for (const name of names) {
+    const skill = manifest.skills[name];
+    if (!exactKeys(skill, ['files']) || !skill.files || typeof skill.files !== 'object' || Array.isArray(skill.files)
+        || !Object.hasOwn(skill.files, 'SKILL.md')) fail(`Invalid reviewed snapshot manifest entry: ${name}.`);
+    for (const [relative, digest] of Object.entries(skill.files)) {
+      const parts = relative.split('/');
+      if (!relative || relative.includes('\\') || parts.some((part) => !part || part === '.' || part === '..')
+          || path.posix.normalize(relative) !== relative || relative.startsWith('/') || relative.startsWith('../')
+          || !/^[a-f0-9]{64}$/.test(digest)) fail(`Invalid reviewed snapshot manifest entry: ${name}.`);
+    }
+  }
+  return { manifest, names: new Set(names) };
+}
+
+function validateReviewedSnapshot(directory, name, reviewed, { published = false, pathRoot } = {}) {
+  const approved = reviewed?.manifest.skills[name];
+  if (!approved) fail(`Missing reviewed snapshot manifest entry: ${name}.`);
+  if (!pathRoot) fail(`Missing containment root for reviewed snapshot validation: ${name}.`);
+  assertNoSymlinkPath(pathRoot, directory, `reviewed snapshot path for ${name}`, { allowMissing: false });
+  const rootEntry = lstat(directory);
+  if (!rootEntry?.isDirectory() || rootEntry.isSymbolicLink()) fail(`Reviewed snapshot missing or unsafe: ${name}.`);
+  const expectedFiles = Object.keys(approved.files).sort();
+  const expectedDirectories = new Set();
+  for (const relative of expectedFiles) {
+    let parent = path.posix.dirname(relative);
+    while (parent !== '.') { expectedDirectories.add(parent); parent = path.posix.dirname(parent); }
+  }
+  const actualFiles = [];
+  function visit(current, relative = '') {
+    for (const entryName of fs.readdirSync(current).sort()) {
+      const absolute = path.join(current, entryName);
+      const child = relative ? `${relative}/${entryName}` : entryName;
+      const entry = fs.lstatSync(absolute);
+      if (entry.isDirectory() && !entry.isSymbolicLink()) {
+        if (!expectedDirectories.has(child)) fail(`Reviewed snapshot has unexpected directory: ${name}/${child}.`);
+        visit(absolute, child);
+      } else if (entry.isFile() && !entry.isSymbolicLink()) {
+        const mode = portableMode(entry);
+        if (published && mode !== 0o644) {
+          fail(`Published reviewed snapshot file must use portable mode 0644: ${name}/${child}.`);
+        }
+        if (!published && (mode & 0o111) !== 0) {
+          fail(`Reviewed snapshot source file must not be executable: ${name}/${child}.`);
+        }
+        actualFiles.push(child);
+        const expected = approved.files[child];
+        const actual = createHash('sha256').update(fs.readFileSync(absolute)).digest('hex');
+        if (!expected || actual !== expected) fail(`Reviewed snapshot hash mismatch: ${name}/${child}.`);
+      } else fail(`Reviewed snapshot must contain regular files only: ${name}/${child}.`);
+    }
+  }
+  visit(directory);
+  if (actualFiles.join('\0') !== expectedFiles.join('\0')) fail(`Reviewed snapshot file inventory mismatch: ${name}.`);
+  const document = fs.readFileSync(path.join(directory, 'SKILL.md'), 'utf8');
+  const lines = document.split(/\r?\n/);
+  const end = lines.indexOf('---', 1);
+  if (lines[0] !== '---' || end < 2 || !lines.slice(1, end).includes(`name: ${name}`)) {
+    fail(`Reviewed snapshot SKILL.md name mismatch: ${name}.`);
+  }
+}
+
+function normalizeReviewedFileModes(directory) {
+  for (const entryName of fs.readdirSync(directory)) {
+    const absolute = path.join(directory, entryName);
+    const entry = fs.lstatSync(absolute);
+    if (entry.isDirectory() && !entry.isSymbolicLink()) normalizeReviewedFileModes(absolute);
+    else if (entry.isFile() && !entry.isSymbolicLink()) fs.chmodSync(absolute, 0o644);
+    else fail(`Reviewed snapshot must contain regular files only: ${absolute}.`);
+  }
+}
+
+function validateReviewedCache(skillsRoot, reviewed) {
+  if (!reviewed) return;
+  for (const name of reviewed.names) {
+    const directory = path.join(skillsRoot, name);
+    if (lstat(directory)) validateReviewedSnapshot(directory, name, reviewed, { published: true, pathRoot: root });
+  }
 }
 
 function readLock() {
@@ -538,22 +654,30 @@ function publishLock(lock, journal) {
   journal.lockIdentity = pathIdentity(lockPath, { fingerprint: true }); writeJournal(journal);
 }
 
-function preflightDestinations(links, copies, sourceDirectories, lock) {
+function preflightDestinations(links, copies, sourceDirectories, lock, reviewed) {
   for (const [source, destination] of links) checkLink(source, destination);
   for (const [source, destination, name] of copies) {
     const candidate = sourceDirectories.get(name) ?? source;
-    checkHermesCopy(candidate, destination, lock.skills[name].sha256);
+    checkHermesCopy(candidate, destination, lock.skills[name].sha256, name, reviewed);
   }
 }
 
-function fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, copies) {
+function fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, copies, reviewed) {
   assertRepositoryMutationPath(path.join(root, '.agents'), 'cache ancestor');
   assertRepositoryMutationPath(skillsRoot, 'cache root');
+  const reviewedNames = names.filter((name) => reviewed?.names.has(name));
+  // Validate trusted checkout inputs and any existing reviewed cache before
+  // creating a transaction journal or changing cache, lock, or destinations.
+  for (const name of reviewedNames) {
+    validateReviewedSnapshot(path.join(root, 'skills', name), name, reviewed, { pathRoot: root });
+  }
   const existing = names.filter((name) => lstat(path.join(skillsRoot, name)));
+  validateReviewedCache(skillsRoot, reviewed);
   let lock = readLock();
   if (existing.length) validateIntegrity(existing, sourceBySkill, skillsRoot, lock);
   const missing = names.filter((name) => !lstat(path.join(skillsRoot, name)));
-  if (options.offline && missing.length) fail(`Offline skill files missing: ${missing.join(', ')}`);
+  const externalMissing = missing.filter((name) => !reviewed?.names.has(name));
+  if (options.offline && externalMissing.length) fail(`Offline skill files missing: ${externalMissing.join(', ')}`);
 
   const previousLock = lstat(lockPath) ? fs.readFileSync(lockPath, 'utf8') : null;
   const journal = newJournal(previousLock);
@@ -561,13 +685,23 @@ function fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, 
   const sourceDirectories = new Map(names.map((name) => [name, path.join(skillsRoot, name)]));
   try {
     if (missing.length) {
-      if (!available('npx')) fail('Fetching missing skills requires npx. Install npm, or populate and validate the cache before using --offline.');
+      if (externalMissing.length && !available('npx')) fail('Fetching missing skills requires npx. Install npm, or populate and validate the cache before using --offline.');
       assertRepositoryMutationPath(root, 'fetch staging root', { allowMissing: false });
       staging = path.join(root, `.nixkit-fetch-${randomBytes(8).toString('hex')}`);
       createOwnedObject(journal, root, staging, () => fs.mkdirSync(staging, { mode: 0o700 }));
       assertRepositoryMutationPath(staging, 'fetch staging directory', { allowMissing: false });
+      for (const name of missing.filter((entry) => reviewed?.names.has(entry))) {
+        const source = path.join(root, 'skills', name);
+        validateReviewedSnapshot(source, name, reviewed, { pathRoot: root });
+        const directory = path.join(staging, '.agents/skills', name);
+        fs.mkdirSync(path.dirname(directory), { recursive: true, mode: 0o700 });
+        fs.cpSync(source, directory, { recursive: true, errorOnExist: true, force: false });
+        normalizeReviewedFileModes(directory);
+        validateReviewedSnapshot(directory, name, reviewed, { published: true, pathRoot: root });
+        sourceDirectories.set(name, directory);
+      }
       for (const source of selectedSources) {
-        const sourceMissing = source.skills.filter((name) => missing.includes(name));
+        const sourceMissing = source.skills.filter((name) => externalMissing.includes(name));
         if (!sourceMissing.length) continue;
         run('npx', ['--yes', 'skills@1.7.2', 'add',
           `https://github.com/${source.repo}/tree/${source.ref}`, '--skill', ...sourceMissing,
@@ -581,25 +715,32 @@ function fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, 
           sourceDirectories.set(name, directory);
         }
       }
+      // An external fetcher shares only private staging, never canonical state;
+      // revalidate local copies in case it attempted to alter approved bytes.
+      for (const name of missing.filter((entry) => reviewed?.names.has(entry))) {
+        validateReviewedSnapshot(sourceDirectories.get(name), name, reviewed, { published: true, pathRoot: root });
+      }
     }
 
     const prospective = lock ? structuredClone(lock) : { version: 2, skills: {} };
     for (const name of missing) {
       const source = sourceBySkill.get(name);
       const staged = sourceDirectories.get(name);
-      validateSkillTree(staged, name);
+      if (reviewed?.names.has(name)) validateReviewedSnapshot(staged, name, reviewed, { published: true, pathRoot: root });
+      else validateSkillTree(staged, name);
       prospective.skills[name] = { repo: source.repo, ref: source.ref, sha256: directoryHash(staged) };
     }
     for (const name of names) {
       const source = sourceBySkill.get(name); const entry = prospective.skills[name];
       if (!entry || entry.repo !== source.repo || entry.ref !== source.ref) fail(`Integrity/provenance metadata mismatch for ${name}.`);
-      validateSkillTree(sourceDirectories.get(name), name);
+      if (reviewed?.names.has(name)) validateReviewedSnapshot(sourceDirectories.get(name), name, reviewed, { published: true, pathRoot: root });
+      else validateSkillTree(sourceDirectories.get(name), name);
       if (directoryHash(sourceDirectories.get(name)) !== entry.sha256) fail(`Content hash mismatch for ${name}.`);
     }
 
     // All known destination conflicts are rejected against the private staged
     // bytes before the canonical cache or integrity lock can change.
-    preflightDestinations(links, copies, sourceDirectories, prospective);
+    preflightDestinations(links, copies, sourceDirectories, prospective, reviewed);
 
     try {
       if (missing.length) {
@@ -613,6 +754,12 @@ function fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, 
           fs.renameSync(staged, destination); syncDirectory(skillsRoot);
           planned.identity = pathIdentity(destination, { fingerprint: true }); writeJournal(journal);
           sourceDirectories.set(name, destination);
+          if (reviewed?.names.has(name)) {
+            validateReviewedSnapshot(destination, name, reviewed, { published: true, pathRoot: root });
+            if (directoryHash(destination) !== prospective.skills[name].sha256) {
+              fail(`Published reviewed cache hash mismatch: ${name}.`);
+            }
+          }
           maybeCrash('after-cache-publish');
         }
         publishLock(prospective, journal);
@@ -629,24 +776,29 @@ function fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, 
   }
 }
 
-function checkHermesCopy(source, destination, expectedHash) {
+function checkHermesCopy(source, destination, expectedHash, name, reviewed) {
   checkSafeDestination(destination);
   const entry = lstat(destination);
   if (!entry) return;
   if (entry.isDirectory() && !entry.isSymbolicLink() && lstat(path.join(destination, 'SKILL.md'))?.isFile()) {
     try {
-      validateSkillTree(destination, path.basename(destination));
+      if (reviewed?.names.has(name)) {
+        validateReviewedSnapshot(destination, name, reviewed, { published: true, pathRoot: options.prefix });
+      }
+      else validateSkillTree(destination, name);
       if (directoryHash(destination) === expectedHash) return;
     } catch {}
   }
   fail(`Refusing to replace ${destination}. Hermes skill destinations must be absent or identical copied directories.`);
 }
 
-function commitDestinations(links, copies, lock, journal) {
+function commitDestinations(links, copies, lock, journal, reviewed) {
   try {
     // Validate the entire selected set immediately before the first mutation.
     for (const [source, destination] of links) checkLink(source, destination);
-    for (const [source, destination, name] of copies) checkHermesCopy(source, destination, lock.skills[name].sha256);
+    for (const [source, destination, name] of copies) {
+      checkHermesCopy(source, destination, lock.skills[name].sha256, name, reviewed);
+    }
 
     for (const [source, destination] of links) {
       if (lstat(destination)) continue;
@@ -665,11 +817,14 @@ function commitDestinations(links, copies, lock, journal) {
     }
     for (const [source, destination, name] of copies) {
       const expectedHash = lock.skills[name].sha256;
-      checkHermesCopy(source, destination, expectedHash);
+      checkHermesCopy(source, destination, expectedHash, name, reviewed);
       if (lstat(destination)) continue;
       const parent = path.dirname(destination);
       ensureSafeDirectory(parent);
-      validateSkillTree(source, name);
+      if (reviewed?.names.has(name)) {
+        validateReviewedSnapshot(source, name, reviewed, { published: true, pathRoot: root });
+      }
+      else validateSkillTree(source, name);
       if (directoryHash(source) !== expectedHash) fail(`Content hash mismatch for ${name} before staging destination copy.`);
       const stage = path.join(parent, `.nixkit-stage-${name}-${process.pid}-${randomBytes(6).toString('hex')}`);
       checkSafeDestination(stage);
@@ -680,10 +835,16 @@ function commitDestinations(links, copies, lock, journal) {
           recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true,
         });
       }
-      validateSkillTree(stage, name);
+      if (reviewed?.names.has(name)) {
+        normalizeReviewedFileModes(stage);
+        validateReviewedSnapshot(stage, name, reviewed, { published: true, pathRoot: options.prefix });
+      } else validateSkillTree(stage, name);
       if (directoryHash(stage) !== expectedHash) fail(`Staged copy hash mismatch for ${name}; cached bytes changed during copy.`);
-      checkHermesCopy(source, destination, expectedHash);
-      validateSkillTree(stage, name);
+      checkHermesCopy(source, destination, expectedHash, name, reviewed);
+      if (reviewed?.names.has(name)) {
+        validateReviewedSnapshot(stage, name, reviewed, { published: true, pathRoot: options.prefix });
+      }
+      else validateSkillTree(stage, name);
       if (directoryHash(stage) !== expectedHash) fail(`Staged copy hash mismatch for ${name} before commit.`);
       const planned = recordPlannedObject(journal, options.prefix, destination, plannedRenameIdentity(stage));
       checkSafeDestination(destination);
@@ -692,7 +853,10 @@ function commitDestinations(links, copies, lock, journal) {
       maybeCrash('after-destination-commit');
       checkSafeDestination(destination);
       if (!sameIdentity(destination, planned.identity)) fail(`Destination identity changed during Hermes commit: ${destination}`);
-      validateSkillTree(destination, name);
+      if (reviewed?.names.has(name)) {
+        validateReviewedSnapshot(destination, name, reviewed, { published: true, pathRoot: options.prefix });
+      }
+      else validateSkillTree(destination, name);
       if (directoryHash(destination) !== expectedHash) fail(`Final Hermes destination hash mismatch for ${name}.`);
     }
   } catch (error) {
@@ -721,13 +885,23 @@ function instructionPath(agent) {
 function main() {
   if (!parse(process.argv.slice(2))) return;
   if (Number(process.versions.node.split('.')[0]) < 24) fail('Node.js 24 or newer is required.');
-  const sources = JSON.parse(fs.readFileSync(path.join(root, 'sources.json'), 'utf8'));
-  const allNames = sources.flatMap((source) => source.skills);
-  if (allNames.length !== new Set(allNames).size) fail('Duplicate skill name in sources.json');
+  let sources;
+  try { sources = JSON.parse(fs.readFileSync(path.join(root, 'sources.json'), 'utf8')); }
+  catch (error) { fail(`Invalid sources.json: ${error.message}`); }
+  if (!Array.isArray(sources)) fail('sources.json must contain an array.');
   for (const source of sources) {
-    if (!/^[\w.-]+\/[\w.-]+$/.test(source.repo) || !/^[a-f0-9]{40}$/.test(source.ref)) fail('Each source needs a GitHub repository and a full commit SHA.');
+    if (!source || typeof source !== 'object' || Array.isArray(source) || !Array.isArray(source.skills)
+        || !/^[\w.-]+\/[\w.-]+$/.test(source.repo) || !/^[a-f0-9]{40}$/.test(source.ref)) {
+      fail('Each source needs a GitHub repository, a full commit SHA, and a skill array.');
+    }
     if (!source.skills.every((name) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name))) fail('Invalid skill name in sources.json');
   }
+  const reviewed = readReviewedSnapshots(sources);
+  for (const name of reviewed.names) {
+    validateReviewedSnapshot(path.join(root, 'skills', name), name, reviewed, { pathRoot: root });
+  }
+  const allNames = sources.flatMap((source) => source.skills);
+  if (allNames.length !== new Set(allNames).size) fail('Duplicate skill name in sources.json');
   for (const name of options.selectedSkills) if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) fail(`Malformed skill selector: ${name}`);
   if (options.selectedSkills.length !== new Set(options.selectedSkills).size) fail('Duplicate --skill selector.');
   const unknown = options.selectedSkills.filter((name) => !allNames.includes(name));
@@ -738,6 +912,11 @@ function main() {
   const sourceBySkill = new Map(sources.flatMap((source) => source.skills.map((name) => [name, source])));
 
   const skillsRoot = path.join(root, '.agents/skills');
+  if (options.apply && options.skills) {
+    assertRepositoryMutationPath(path.join(root, '.agents'), 'cache ancestor');
+    assertRepositoryMutationPath(skillsRoot, 'cache root');
+    validateReviewedCache(skillsRoot, reviewed);
+  }
   const skillExists = (name) => lstat(path.join(skillsRoot, name, 'SKILL.md'))?.isFile() ?? false;
   const nativeAgents = options.agents.filter((agent) => agent !== 'hermes');
   const nativeDestinations = [...new Set(nativeAgents.map((agent) => path.join(options.prefix,
@@ -818,11 +997,12 @@ function main() {
     withLockGuard(() => {
       let transaction;
       try {
-        transaction = fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, copies);
+        transaction = fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, copies, reviewed);
         performTools(); performMcp();
+        validateReviewedCache(skillsRoot, reviewed);
         validateIntegrity(names, sourceBySkill, skillsRoot, transaction.lock);
-        preflightDestinations(links, copies, new Map(), transaction.lock);
-        commitDestinations(links, copies, transaction.lock, transaction.journal);
+        preflightDestinations(links, copies, new Map(), transaction.lock, reviewed);
+        commitDestinations(links, copies, transaction.lock, transaction.journal, reviewed);
         finishTransaction(transaction.journal);
       } catch (error) {
         if (lstat(journalPath)) recoverTransaction();
@@ -833,7 +1013,7 @@ function main() {
     performTools(); performMcp();
     if (options.apply && options.instructions) withLockGuard(() => {
       const journal = newJournal(lstat(lockPath) ? fs.readFileSync(lockPath, 'utf8') : null);
-      try { commitDestinations(links, [], { skills: {} }, journal); finishTransaction(journal); }
+      try { commitDestinations(links, [], { skills: {} }, journal, reviewed); finishTransaction(journal); }
       catch (error) { if (lstat(journalPath)) recoverTransaction(); throw error; }
     });
   }
