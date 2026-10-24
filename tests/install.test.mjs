@@ -586,6 +586,9 @@ test('symlinked cache ancestors are rejected without writes outside the checkout
 
 test('guard recovery handles PID reuse identity and bounded stale PID 1 records', (t) => {
   for (const staleBy of ['identity', 'age']) {
+    // Process start identity is available from procfs on Linux. On platforms
+    // without it, a live PID is conservatively active until the age bound.
+    if (staleBy === 'identity' && !fs.existsSync('/proc/1/stat')) continue;
     const f = fixture(t); const guard = path.join(f.root, 'skills-lock.json.lock');
     fs.writeFileSync(guard, `${JSON.stringify({
       pid: 1, processStart: staleBy === 'identity' ? 'not-the-current-process-start' : null,
