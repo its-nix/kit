@@ -14,7 +14,7 @@
 
 - Inputs: anonymous public YouTube URL or existing local video file only.
 - Reject all non-YouTube remote URLs before network access.
-- YouTube retrieval ignores user yt-dlp configuration and explicitly disables cookies, browser cookies, netrc, and proxies.
+- YouTube retrieval ignores user yt-dlp configuration, does not enable netrc or SponsorBlock, and explicitly disables cookies, browser cookies, and proxies.
 - Native captions are preferred. Local Whisper CLI is the only transcription fallback.
 - Visual evidence is bounded by a positive frame cap and includes actual source timestamps.
 - Output is a timestamped evidence bundle with metadata, coverage/status, transcript, frame paths, and errors.
@@ -37,7 +37,7 @@
 1. Add failing fixtures/tests for a strict manifest union: GitHub source `{repo,ref,skills}` or local source `{local,skills}`, with no extra/mixed keys and contained normalized local paths.
 2. Prove the tests fail on the current installer.
 3. Implement local-source validation, provenance display, direct native links, in-memory deterministic hashing, and transactional detached Hermes copies without changing the strict schema-v2 GitHub lock or weakening pin validation.
-4. Add tests for preview read-only behavior, offline install, traversal/symlink rejection, source mutation/hash mismatch, idempotence, and detached Hermes copies.
+4. Add tests for preview read-only behavior, offline install, traversal/symlink rejection, same-install local source mutation/hash mismatch, idempotence, and detached Hermes copies.
 5. Run `node --test tests/install.test.mjs`.
 
 ### Task 2: Implement the narrow `watch` evidence pipeline

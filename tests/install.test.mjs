@@ -743,6 +743,27 @@ test('local Hermes install is detached, hash verified, and idempotent', (t) => {
   assert.match(changed.stderr, /Refusing to replace/);
 });
 
+test('same-install local mutation after preflight aborts without partial state', (t) => {
+  const f = localSourceFixture(t);
+  const mutation = `fs.writeFileSync(${JSON.stringify(path.join(f.localSkill, 'scripts/watch.py'))},'mutated during install\\n');\n`;
+  f.mock('brew', { body: mutation });
+  for (const name of ['npm', 'uv', 'agent-browser']) f.mock(name);
+  const result = f.run([
+    '--apply', '--offline', '--skills', '--tools', '--agent', 'hermes',
+    '--skill', 'watch', '--prefix', f.prefix,
+  ]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Local source changed during installation: watch/);
+  assert.equal(fs.existsSync(path.join(f.prefix, 'skills/watch')), false);
+  assert.equal(fs.existsSync(path.join(f.root, '.agents')), false);
+  assert.equal(fs.existsSync(path.join(f.root, 'skills-lock.json')), false);
+  assert.equal(fs.existsSync(path.join(f.root, 'skills-lock.json.lock')), false);
+  assert.equal(fs.existsSync(path.join(f.root, '.nixkit-transaction.json')), false);
+  const leftovers = fs.existsSync(f.prefix)
+    ? fs.readdirSync(f.prefix, { recursive: true }).filter((name) => name.includes('.nixkit-')) : [];
+  assert.deepEqual(leftovers, []);
+});
+
 test('local source symlink ancestors and tree symlinks are rejected', (t) => {
   for (const kind of ['ancestor', 'tree']) {
     const f = localSourceFixture(t); const outside = path.join(f.base, `outside-${kind}`); fs.mkdirSync(outside);

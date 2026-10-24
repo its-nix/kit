@@ -44,6 +44,71 @@ class TranscriptTests(unittest.TestCase):
         value = {"segments": [{"start": 0, "end": 1.23456, "text": " hi "}, {"bad": True}]}
         self.assertEqual(local_whisper.normalize(value), [{"start": 0.0, "end": 1.235, "text": "hi"}])
 
+    def test_whisper_rejects_unsupported_model_before_cli(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(local_whisper, "run") as called:
+            with self.assertRaisesRegex(ValueError, "unsupported local Whisper model"):
+                local_whisper.transcribe(Path(directory) / "media.mp4", Path(directory), model="custom")
+        called.assert_not_called()
+
+    def test_whisper_rejects_missing_checkpoint_before_cli(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(local_whisper.Path, "home", return_value=Path(directory)), \
+             patch.object(local_whisper, "run") as called:
+            with self.assertRaisesRegex(RuntimeError, "not cached"):
+                local_whisper.transcribe(Path(directory) / "media.mp4", Path(directory), model="base")
+        called.assert_not_called()
+
+    def test_whisper_rejects_bad_checkpoint_hash_before_cli(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(local_whisper.Path, "home", return_value=Path(directory)), \
+             patch.object(local_whisper, "run") as called:
+            cache = Path(directory) / ".cache/whisper"
+            cache.mkdir(parents=True)
+            (cache / "base.pt").write_bytes(b"not the official checkpoint")
+            with self.assertRaisesRegex(RuntimeError, "checksum mismatch"):
+                local_whisper.transcribe(Path(directory) / "media.mp4", Path(directory), model="base")
+        called.assert_not_called()
+
+    def test_whisper_aliases_pass_absolute_verified_checkpoint_to_cli(self):
+        aliases = {
+            "large": ("large-v3.pt", "e5b1a55b89c1367dacf97e3e19bfd829a01529dbfdeefa8caeb59b3f1b81dadb"),
+            "turbo": ("large-v3-turbo.pt", "aff26ae408abcba5fbf8813c21e62b0941638c5f6eebfb145be0c9839262a19a"),
+            "large-v3-turbo": ("large-v3-turbo.pt", "aff26ae408abcba5fbf8813c21e62b0941638c5f6eebfb145be0c9839262a19a"),
+        }
+        with tempfile.TemporaryDirectory() as directory, patch.object(local_whisper.Path, "home", return_value=Path(directory)):
+            cache = Path(directory) / ".cache/whisper"
+            cache.mkdir(parents=True)
+            for model, (filename, expected) in aliases.items():
+                checkpoint = cache / filename
+                checkpoint.write_bytes(model.encode())
+                with patch.object(local_whisper, "file_sha256", return_value=expected) as hashed, \
+                     patch.object(local_whisper, "run") as called:
+                    called.return_value.returncode = 1
+                    called.return_value.stderr = "stop after validation"
+                    with self.assertRaisesRegex(RuntimeError, "CLI failed"):
+                        local_whisper.transcribe(Path(directory) / "media.mp4", Path(directory), model=model)
+                hashed.assert_called_once_with(checkpoint)
+                cmd = called.call_args.args[0]
+                self.assertEqual(cmd, [
+                    "whisper", str(Path(directory) / "media.mp4"),
+                    "--model", str(checkpoint.resolve()),
+                    "--device", "cpu", "--fp16", "False",
+                    "--output_dir", str(Path(directory) / "whisper"),
+                    "--output_format", "json", "--verbose", "False",
+                ])
+
+    def test_whisper_success_without_json_is_clear_runtime_error(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(local_whisper.Path, "home", return_value=Path(directory)), \
+             patch.object(local_whisper, "file_sha256", return_value=local_whisper.MODEL_CHECKPOINTS["base"][1]), \
+             patch.object(local_whisper, "run") as called:
+            cache = Path(directory) / ".cache/whisper"
+            cache.mkdir(parents=True)
+            (cache / "base.pt").write_bytes(b"fixture")
+            called.return_value.returncode = 0
+            with self.assertRaisesRegex(RuntimeError, "did not produce JSON output"):
+                local_whisper.transcribe(Path(directory) / "media.mp4", Path(directory), model="base")
+
 
 class ControlsTests(unittest.TestCase):
     @staticmethod
@@ -116,6 +181,22 @@ class ControlsTests(unittest.TestCase):
         self.assertEqual(status["transcript"]["state"], "available")
         self.assertEqual(status["frames"]["state"], "blocked")
         self.assertIn("HTTP Error 403", status["errors"])
+
+    def test_caption_provenance_preserves_source_and_track_kind(self):
+        def caption(_url, _info, run_dir, _language):
+            path = run_dir / "caption.en.vtt"
+            path.write_text("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello\n", encoding="utf-8")
+            return path, {"kind": "automatic", "language": "en"}
+
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(watch, "metadata", return_value={"title": "Example"}), \
+             patch.object(watch, "fetch_caption", side_effect=caption):
+            status, code = watch.execute(self.args("https://youtu.be/x", directory, transcript_only=True))
+            transcript_data = json.loads((Path(status["run_dir"]) / "transcript.json").read_text())
+        self.assertEqual(code, 0)
+        self.assertEqual(transcript_data["provenance"], {
+            "kind": "youtube-caption", "track_kind": "automatic", "language": "en",
+        })
 
     def test_transcript_only_native_caption_skips_media_and_frames(self):
         def caption(_url, _info, run_dir, _language):

@@ -57,7 +57,10 @@ def execute(args: argparse.Namespace) -> tuple[dict, int]:
                     if caption:
                         cues = parse_vtt(caption.read_text(encoding="utf-8", errors="replace"))
                         if cues:
-                            save_transcript(run_dir, cues, {"kind": "youtube-caption", **(track or {})})
+                            track = track or {}
+                            provenance = {"kind": "youtube-caption", "track_kind": track.get("kind")}
+                            provenance.update({key: value for key, value in track.items() if key != "kind"})
+                            save_transcript(run_dir, cues, provenance)
                 except (ValueError, RuntimeError, OSError, json.JSONDecodeError) as exc:
                     status["errors"].append(str(exc))
 
