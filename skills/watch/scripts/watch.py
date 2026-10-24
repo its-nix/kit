@@ -31,7 +31,8 @@ def new_run(output: Path | None) -> Path:
 
 def execute(args: argparse.Namespace) -> tuple[dict, int]:
     run_dir = new_run(args.output_dir)
-    is_url = bool(urlsplit(args.source).scheme)
+    local_source = Path(args.source).expanduser()
+    is_url = not local_source.is_file() and bool(urlsplit(args.source).scheme)
     transcript_only = args.transcript_only
     status = {"schema_version": 1, "status": "FAILED", "run_dir": str(run_dir),
               "source_kind": "youtube" if is_url else "local", "message": "",

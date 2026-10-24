@@ -255,6 +255,38 @@ class ControlsTests(unittest.TestCase):
         self.assertEqual((status["status"], code), ("PARTIAL", 0))
         self.assertEqual(status["frames"], {"state": "available", "count": 1})
 
+    def test_existing_relative_colon_filename_uses_local_branch(self):
+        cues = [{"start": 0.0, "end": 1.0, "text": "Local transcript"}]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "video:clip.mp4"
+            source.write_bytes(b"video")
+            previous_cwd = Path.cwd()
+            try:
+                os.chdir(root)
+                with patch.object(watch, "metadata") as metadata, \
+                     patch.object(watch, "transcribe", return_value=cues) as transcribe_media, \
+                     patch.object(watch, "extract") as extract:
+                    status, code = watch.execute(
+                        self.args(source.name, root / "output", transcript_only=True)
+                    )
+            finally:
+                os.chdir(previous_cwd)
+        self.assertEqual((status["source_kind"], status["status"], code), ("local", "COMPLETE", 0))
+        self.assertEqual(status["metadata"]["local_path"], str(source.resolve()))
+        metadata.assert_not_called()
+        transcribe_media.assert_called_once_with(source.resolve(), Path(status["run_dir"]), model="base", language=None)
+        extract.assert_not_called()
+
+    def test_nonexistent_scheme_like_inputs_are_rejected_before_network(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for source in ("video:missing.mp4", "http://youtube.com/x", "https://evil.example/x"):
+                with self.subTest(source=source), patch.object(watch, "metadata") as metadata:
+                    status, code = watch.execute(self.args(source, directory))
+                self.assertEqual((status["source_kind"], status["status"], code), ("youtube", "FAILED", 1))
+                self.assertIn("only anonymous HTTPS YouTube URLs are accepted", status["errors"])
+                metadata.assert_not_called()
+
     def test_caption_is_preserved_when_media_is_blocked(self):
         def caption(_url, _info, run_dir, _language):
             path = run_dir / "caption.en.vtt"
