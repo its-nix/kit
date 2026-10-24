@@ -62,25 +62,83 @@ def _cleanup_owned_media(run_dir: Path) -> None:
                 pass
 
 
-def _stop_process_group(process: subprocess.Popen[bytes]) -> None:
-    """Terminate the isolated process group and always reap its leader."""
-    if process.poll() is not None:
-        process.wait()
-        return
+def _process_group_exists(pgid: int) -> bool:
     try:
-        os.killpg(process.pid, signal.SIGTERM)
+        os.killpg(pgid, 0)
     except ProcessLookupError:
-        pass
+        return False
+    except PermissionError:
+        return True
+
+    # Linux keeps an orphaned, already-dead child in its process group until
+    # PID 1 reaps it. Such a zombie cannot create output, and some container
+    # init processes do not reap promptly, so do not mistake zombies for a
+    # process that survived shutdown.
+    proc = Path("/proc")
+    if proc.is_dir():
+        try:
+            entries = list(os.scandir(proc))
+        except OSError:
+            return True
+        for entry in entries:
+            if not entry.name.isdigit():
+                continue
+            try:
+                fields = Path(entry.path, "stat").read_text(encoding="ascii").rsplit(")", 1)[1].split()
+                state, member_pgid = fields[0], int(fields[2])
+            except (OSError, IndexError, ValueError):
+                continue
+            if member_pgid == pgid and state not in {"Z", "X"}:
+                return True
+        return False
+    return True
+
+
+def _wait_for_process_group_exit(pgid: int, timeout: float) -> bool:
+    deadline = time.monotonic() + timeout
+    while _process_group_exists(pgid):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.01)
+    return True
+
+
+def _stop_process_group(process: subprocess.Popen[bytes], pgid: int) -> None:
+    """Terminate a captured isolated process group and always reap its leader."""
+    if pgid <= 1 or pgid == os.getpgrp() or pgid != process.pid:
+        raise RuntimeError("refusing to terminate an unverified process group")
+
+    shutdown_error = None
     try:
-        process.wait(timeout=2)
-        return
-    except subprocess.TimeoutExpired:
-        pass
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    process.wait()
+        try:
+            os.killpg(pgid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+        if not _wait_for_process_group_exit(pgid, 2):
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            if not _wait_for_process_group_exit(pgid, 2):
+                shutdown_error = RuntimeError(
+                    f"download process group {pgid} remained after SIGKILL; media outputs were not removed"
+                )
+    finally:
+        if process.poll() is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            shutdown_error = RuntimeError(
+                f"download process leader {process.pid} could not be reaped; media outputs were not removed"
+            )
+
+    if shutdown_error is not None:
+        raise shutdown_error
 
 
 def _budget_label(max_bytes: int) -> str:
@@ -99,6 +157,14 @@ def run_media_download(cmd: list[str], run_dir: Path, *, timeout: int,
                 cmd, shell=False, stdout=stdout_file, stderr=stderr_file,
                 env=command_environment(["yt-dlp"]), start_new_session=True,
             )
+            pgid = process.pid
+            try:
+                actual_pgid = os.getpgid(process.pid)
+            except ProcessLookupError:
+                actual_pgid = pgid
+            if actual_pgid != pgid:
+                process.wait()
+                raise RuntimeError("download process did not start in an isolated process group")
         except OSError as exc:
             raise RuntimeError(f"cannot run {cmd[0]}: {exc}") from exc
 
@@ -115,11 +181,11 @@ def run_media_download(cmd: list[str], run_dir: Path, *, timeout: int,
             if failure is None and _owned_media_bytes(run_dir) > max_bytes:
                 failure = f"YouTube media exceeds the aggregate {_budget_label(max_bytes)} download budget"
         except BaseException:
-            _stop_process_group(process)
+            _stop_process_group(process, pgid)
             _cleanup_owned_media(run_dir)
             raise
         if failure is not None:
-            _stop_process_group(process)
+            _stop_process_group(process, pgid)
         else:
             process.wait()
 
@@ -188,7 +254,8 @@ def fetch_caption(url: str, info: dict, run_dir: Path, language: str = "auto") -
     switch = "--write-subs" if track["kind"] == "manual" else "--write-auto-subs"
     result = run([*common_args(), "--skip-download", switch, "--sub-langs", track["language"],
                   "--sub-format", "vtt", "-o", output, "--", url])
-    if result.returncode: return None, track
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or "yt-dlp caption download failed")
     files = sorted(run_dir.glob("caption*.vtt"))
     return (files[0] if files and files[0].stat().st_size else None), track
 

@@ -63,7 +63,9 @@ def execute(args: argparse.Namespace) -> tuple[dict, int]:
                             provenance.update({key: value for key, value in track.items() if key != "kind"})
                             save_transcript(run_dir, cues, provenance)
                 except (ValueError, RuntimeError, OSError, json.JSONDecodeError) as exc:
-                    status["errors"].append(str(exc))
+                    message = str(exc)
+                    status["errors"].append(message)
+                    access_blocked = access_blocked or blocked(message)
 
                 if not (transcript_only and cues):
                     try:
@@ -71,13 +73,13 @@ def execute(args: argparse.Namespace) -> tuple[dict, int]:
                     except RuntimeError as exc:
                         message = str(exc)
                         status["errors"].append(message)
-                        access_blocked = blocked(message)
+                        access_blocked = access_blocked or blocked(message)
                         if not transcript_only:
                             status["frames"]["state"] = "blocked" if access_blocked else "error"
             except (ValueError, RuntimeError, OSError, json.JSONDecodeError) as exc:
                 message = str(exc)
                 status["errors"].append(message)
-                access_blocked = blocked(message)
+                access_blocked = access_blocked or blocked(message)
                 if not transcript_only:
                     status["frames"]["state"] = "blocked" if access_blocked else "error"
         else:

@@ -1,4 +1,4 @@
-import argparse, json, os, sys, tempfile, textwrap, unittest
+import argparse, json, os, sys, tempfile, textwrap, time, unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -28,6 +28,22 @@ class DownloadTests(unittest.TestCase):
         info = {"subtitles": {"fr": [{}], "en": [{}]}, "automatic_captions": {"en": [{}]}}
         self.assertEqual(download.select_caption(info), {"kind": "manual", "language": "en"})
         self.assertEqual(download.select_caption(info, "fr"), {"kind": "manual", "language": "fr"})
+
+    def test_caption_download_failure_preserves_stderr(self):
+        info = {"subtitles": {"en": [{}]}}
+        with tempfile.TemporaryDirectory() as directory, patch.object(download, "run") as called:
+            called.return_value = argparse.Namespace(
+                returncode=1, stdout="", stderr="HTTP Error 403: Forbidden\n",
+            )
+            with self.assertRaisesRegex(RuntimeError, "HTTP Error 403: Forbidden"):
+                download.fetch_caption("https://youtu.be/x", info, Path(directory))
+
+    def test_process_group_shutdown_rejects_uncaptured_group(self):
+        process = argparse.Namespace(pid=12345)
+        with patch.object(download.os, "killpg") as killpg, \
+             self.assertRaisesRegex(RuntimeError, "unverified process group"):
+            download._stop_process_group(process, 12346)
+        killpg.assert_not_called()
 
     def test_blocked_classification(self):
         for text in (
@@ -100,6 +116,45 @@ class DownloadTests(unittest.TestCase):
 
             self.assertEqual(unrelated.read_text(encoding="utf-8"), "keep")
             self.assertEqual([p.name for p in run_dir.iterdir()], ["metadata.json"])
+
+    def test_budget_shutdown_kills_term_ignoring_child_before_cleanup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            run_dir = root / "run"
+            run_dir.mkdir()
+            producer = root / "producer.py"
+            producer.write_text(textwrap.dedent("""\
+                import os, pathlib, signal, subprocess, sys, time
+                root = pathlib.Path(sys.argv[1])
+                if len(sys.argv) == 3:
+                    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                    (root / 'child.pid').write_text(str(os.getpid()))
+                    (root / 'child.ready').write_text('ready')
+                    time.sleep(0.3)
+                    (root / 'media.mp4').write_bytes(b'recreated')
+                    time.sleep(30)
+                else:
+                    subprocess.Popen([sys.executable, __file__, str(root), 'child'])
+                    while not (root / 'child.ready').exists():
+                        time.sleep(0.005)
+                    (root / 'media.webm.part').write_bytes(b'x' * 65)
+                    time.sleep(30)
+            """), encoding="utf-8")
+
+            with patch.object(download, "common_args", return_value=[sys.executable, str(producer), str(run_dir)]), \
+                 self.assertRaisesRegex(RuntimeError, "aggregate 64-byte"):
+                download.fetch_media(
+                    "https://youtu.be/x", run_dir, _max_bytes=64, _poll_interval=0.01,
+                )
+
+            child_pid = int((run_dir / "child.pid").read_text())
+            time.sleep(0.5)
+            try:
+                child_state = Path(f"/proc/{child_pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+            except FileNotFoundError:
+                child_state = "gone"
+            self.assertIn(child_state, {"gone", "Z", "X"})
+            self.assertFalse((run_dir / "media.mp4").exists())
 
     def test_nonzero_download_exit_cleans_media_partials_only(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -492,6 +547,57 @@ class ControlsTests(unittest.TestCase):
                 status, code = watch.execute(self.args("https://youtu.be/x", directory))
         self.assertEqual((status["status"], code), ("FAILED", watch.EXIT_FAILED))
         self.assertEqual(status["frames"], {"state": "error", "count": 0})
+
+    def test_blocked_caption_then_generic_media_failure_remains_blocked(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(watch, "metadata", return_value={
+                 "title": "Example", "subtitles": {"en": [{}]},
+             }), \
+             patch.object(watch, "fetch_caption", side_effect=RuntimeError("HTTP Error 403: Forbidden")), \
+             patch.object(watch, "fetch_media", side_effect=RuntimeError("connection reset")):
+            status, code = watch.execute(self.args("https://youtu.be/x", directory))
+
+        self.assertEqual((status["status"], code), ("BLOCKED", watch.EXIT_BLOCKED))
+        self.assertEqual(status["errors"], ["HTTP Error 403: Forbidden", "connection reset"])
+
+    def test_ordinary_caption_failure_does_not_override_transcription(self):
+        cues = [{"start": 0.0, "end": 1.0, "text": "Local transcript"}]
+        with tempfile.TemporaryDirectory() as directory:
+            media = Path(directory) / "download.mp4"
+            media.write_bytes(b"video")
+            with patch.object(watch, "metadata", return_value={
+                     "title": "Example", "subtitles": {"en": [{}]},
+                 }), \
+                 patch.object(watch, "fetch_caption", side_effect=RuntimeError("caption connection reset")), \
+                 patch.object(watch, "fetch_media", return_value=media), \
+                 patch.object(watch, "transcribe", return_value=cues), \
+                 patch.object(watch, "extract", return_value=([], {"strategy": "scene"})):
+                status, code = watch.execute(self.args("https://youtu.be/x", directory))
+
+        self.assertEqual((status["status"], code), ("PARTIAL", 0))
+        self.assertEqual(status["transcript"]["state"], "available")
+        self.assertEqual(status["errors"], ["caption connection reset"])
+
+    def test_transcript_only_blocked_caption_can_fall_back_to_transcription(self):
+        cues = [{"start": 0.0, "end": 1.0, "text": "Local transcript"}]
+        with tempfile.TemporaryDirectory() as directory:
+            media = Path(directory) / "download.mp4"
+            media.write_bytes(b"video")
+            with patch.object(watch, "metadata", return_value={
+                     "title": "Example", "subtitles": {"en": [{}]},
+                 }), \
+                 patch.object(watch, "fetch_caption", side_effect=RuntimeError("HTTP Error 403: Forbidden")), \
+                 patch.object(watch, "fetch_media", return_value=media), \
+                 patch.object(watch, "transcribe", return_value=cues), \
+                 patch.object(watch, "extract") as extract:
+                status, code = watch.execute(
+                    self.args("https://youtu.be/x", directory, transcript_only=True)
+                )
+
+        self.assertEqual((status["status"], code), ("PARTIAL", 0))
+        self.assertEqual(status["frames"], {"state": "skipped", "count": 0})
+        self.assertIn("HTTP Error 403: Forbidden", status["errors"])
+        extract.assert_not_called()
 
     def test_partial_with_frames_exits_zero(self):
         with tempfile.TemporaryDirectory() as directory:
