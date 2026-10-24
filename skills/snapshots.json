@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "skills": {
+    "lnx-domain-modeling": {
+      "files": {
+        "SKILL.md": "cee738846e5c98f3ef427db4984978ded7b64cc791c36476aeaa13d85efdad6b",
+        "references/ADR-FORMAT.md": "1c5119176ea15a5657a1341562392850cda8da5907167a485050f50daefaa543",
+        "references/GLOSSARY-FORMAT.md": "c9a3eded9b75d54bf362cc952b9484856fd7f38f27d3e17c35359c1a1f2fd234",
+        "references/LICENSE-MIT.txt": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
+        "references/UPSTREAM.md": "6e65a22be00bae2932fd3fa599816656f4bb0a78a029cd5dfa174ed9348a3555"
+      }
+    },
+    "lnx-grill-me": {
+      "files": {
+        "SKILL.md": "c6da7cac64d1249689f4cf7b6b6a379daee72f29ad23b1adc8e5ca38d140620f",
+        "references/LICENSE-MIT.txt": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
+        "references/UPSTREAM.md": "0a19510e8840acfcc11a6368c9a1eecbd4a38ffc05cdbbbdb55cbf5b28001e4c"
+      }
+    },
+    "lnx-grill-with-docs": {
+      "files": {
+        "SKILL.md": "e94c8ac14947eb473197cf29964d1212674941854c1f77ebf5086826382a26ec",
+        "references/LICENSE-MIT.txt": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
+        "references/UPSTREAM.md": "dbd0f61135b20fd67daa896e70f7e566765c0dd41b2d0061e9a71bc5e7ceb5c3"
+      }
+    },
+    "lnx-grilling": {
+      "files": {
+        "SKILL.md": "834512037fff626afd4bc082eb481a650db5c95d9f9c3597c4a9772329383b97",
+        "references/LICENSE-MIT.txt": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
+        "references/UPSTREAM.md": "ecf79a08754b1b250c1e4f9d79866eca5e0cecce28f3135223351a42d51df947"
+      }
+    },
+    "lnx-to-spec": {
+      "files": {
+        "SKILL.md": "b94ea99d1d755ce9dbcd94dc25faff764f0aae47be37a5babbd192093797ee60",
+        "references/LICENSE-MIT.txt": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
+        "references/UPSTREAM.md": "88538edc51a036c58ef05d0f98858e8168eeb5ff50b0fcf7cf136455b1e5fa63"
+      }
+    },
+    "lnx-writing-for-agents": {
+      "files": {
+        "SKILL.md": "003a39859376554f06e8ad8be9696a847aae5e3301e7e03d7ca7c6e819d37bdd",
+        "references/LICENSE-MIT.txt": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
+        "references/SKILL-MECHANICS.md": "ec34c71f3eb944965152d49b5412f86f9999b29c5fdcd9c900b44f953f00392b",
+        "references/UPSTREAM.md": "ec3e06fba17fe49d3ad67bd576af95d66c6d1c33c91625de7853ff21119674ce"
+      }
+    },
+    "nix-idea-to-mvp": {
+      "files": {
+        "SKILL.md": "a79d760dd7cffdf310873b2c15b73888195b711ca34dc2d42aa7cb6a0ad2e97a"
+      }
+    }
+  }
+}

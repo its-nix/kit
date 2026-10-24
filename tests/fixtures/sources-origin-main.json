@@ -1,0 +1,76 @@
+[
+  {
+    "repo": "obra/superpowers",
+    "ref": "bb92a77741419a4ab5f06e711a283343f1ada0c3",
+    "skills": [
+      "using-superpowers", "brainstorming", "writing-plans", "executing-plans",
+      "systematic-debugging", "test-driven-development", "verification-before-completion",
+      "requesting-code-review", "receiving-code-review", "using-git-worktrees",
+      "finishing-a-development-branch", "subagent-driven-development",
+      "dispatching-parallel-agents", "diagnosing-superpowers"
+    ]
+  },
+  {
+    "repo": "mattpocock/skills",
+    "ref": "49dd158d1076134a641b33efb035946536778336",
+    "skills": [
+      "setup-matt-pocock-skills", "grill-with-docs", "grilling", "domain-modeling",
+      "to-spec", "to-tickets", "codebase-design", "research", "handoff"
+    ]
+  },
+  {
+    "repo": "JuliusBrussee/caveman",
+    "ref": "d8ede5cf0c27cc86a074c3224bcbba280a76c60e",
+    "skills": ["caveman"]
+  },
+  {
+    "repo": "DietrichGebert/ponytail",
+    "ref": "09c434ab73ca43761c5d8b0c5d341926c2fba710",
+    "skills": ["ponytail"]
+  },
+  {
+    "repo": "anthropics/skills",
+    "ref": "dbd4588f9e1033efb41dad4bef2f7947c8993d44",
+    "skills": ["frontend-design"]
+  },
+  {
+    "repo": "vercel-labs/agent-skills",
+    "ref": "063bee94c3f4df8453406c830b0a7df0f2860278",
+    "skills": ["web-design-guidelines"]
+  },
+  {
+    "repo": "vercel-labs/agent-browser",
+    "ref": "dac13bb87468fe9d74a040d862720f6cc17a9565",
+    "skills": ["agent-browser"]
+  },
+  {
+    "repo": "remotion-dev/skills",
+    "ref": "1441a11e95db35443bd76bb318386c0d3ca00053",
+    "skills": ["remotion-best-practices"]
+  },
+  {
+    "repo": "WyattBlue/auto-editor",
+    "ref": "7c51a914256e4b061b03b3efeae734e17bd5883e",
+    "skills": ["auto-editor", "auto-editor-effects", "auto-editor-export", "auto-editor-transcribe"]
+  },
+  {
+    "repo": "kepano/obsidian-skills",
+    "ref": "3ccff5338ea700537839b21900aa5358a0402c98",
+    "skills": ["obsidian-markdown"]
+  },
+  {
+    "repo": "tobi/qmd",
+    "ref": "86d2365d17fc682e491c2c53d1e4a884aee8682a",
+    "skills": ["qmd"]
+  },
+  {
+    "repo": "googleworkspace/cli",
+    "ref": "a3768d0e82ad83cca2da97724e46bea4ff0e6dbd",
+    "skills": ["gws-shared", "gws-drive", "gws-docs", "gws-drive-upload", "gws-docs-write"]
+  },
+  {
+    "repo": "upstash/context7",
+    "ref": "c7f80ce5af1ff1403d167579b76784482cf7f3e2",
+    "skills": ["find-docs"]
+  }
+]

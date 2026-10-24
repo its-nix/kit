@@ -18,12 +18,14 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 3
       - name: Set up Node.js
         uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b # v4.0.3
         with:
           node-version: 24.22.1
-      - name: Run installer tests
-        run: node --test tests/install.test.mjs
+      - name: Run tests
+        run: node --test tests/*.test.mjs
       - name: Check Bash syntax
         run: bash -n install.sh
       - name: Check patch whitespace

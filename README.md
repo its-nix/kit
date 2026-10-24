@@ -4,14 +4,14 @@ The shared agent toolkit for [its-nix](https://github.com/its-nix).
 
 A curated, skills-first setup for Codex, OpenCode, Pi, Claude Code, and Hermes. The focus is coding, research, recorded and generated video, web app design, and knowledge in Obsidian and Google Drive.
 
-Start with upstream skills and observe what earns its place. This repository has no custom skills, workflow directory, orchestration framework, or account service.
+Start with upstream skills and observe what earns its place. The catalog also includes six LNX-namespaced adaptations and the Nix-authored `nix-idea-to-mvp` workflow. This repository has no separate orchestration framework or account service.
 
 ## What is selected
 
 | Area | Upstream selection |
 | --- | --- |
 | Engineering | Superpowers' development, debugging, review, and verification skills |
-| Requirements and research | Matt Pocock's setup, interview, specification, tickets, architecture, research, and handoff skills, including their prerequisite skills |
+| Requirements and research | Matt Pocock's unchanged setup, interview, specification, tickets, architecture, research, and handoff skills, plus seven reviewed LNX-namespaced/custom snapshots for the LNX product-development workflow |
 | Scope and communication | Ponytail and Caveman, base skills only |
 | Web apps | Anthropic frontend-design; Vercel web-design-guidelines; agent-browser |
 | Current documentation | Context7 find-docs |
@@ -19,9 +19,11 @@ Start with upstream skills and observe what earns its place. This repository has
 | Knowledge | Obsidian Markdown; QMD; Google Workspace Drive/Docs skills with shared reference and linked helpers |
 | Memory and web search | Supermemory and Exa remote MCP servers |
 
-The exact 41 selected skills and their upstream commit SHAs are in [sources.json](sources.json). This includes prerequisites and Auto-Editor's effects, export, and transcription helpers. React-specific skills, BMAD, additional Obsidian features, and desktop video-editor integrations can be added when needed.
+The exact 48 selected skills and their source commit SHAs are in [sources.json](sources.json). This includes prerequisites, the seven local snapshots, and Auto-Editor's effects, export, and transcription helpers. React-specific skills, BMAD, additional Obsidian features, and desktop video-editor integrations can be added when needed.
 
-Upstream skills are downloaded into `.agents/skills/` and are **not committed** here. Git tracks the selection and revisions, rather than redistributing entire third-party collections. Each upstream retains its own terms. Existing cached skill files are left alone; the installer does not update them automatically.
+Third-party skills are downloaded into `.agents/skills/` and are **not committed** here. The seven reviewed local snapshots are committed under `skills/` and fetched through the same installer from the self-pinned `its-nix/kit` source. The six Matt-derived adaptations use `lnx-*` names, so the existing upstream Matt source and its payloads remain unchanged. Their full MIT license is tracked at [LICENSES/Matt-Pocock-MIT.txt](LICENSES/Matt-Pocock-MIT.txt). Each upstream retains its own terms. Existing cached skill files are left alone; the installer does not update them automatically.
+
+Catalog inclusion assigns nothing by itself. LNX-only assignment happens downstream in Nix OS configuration; NixKit only makes these names available to installers.
 
 Applied installs also maintain the ignored runtime file `skills-lock.json` (schema version 2; remove an older local cache and lock before refetching). For each fetched cache entry it records the requested skill name, source repository, full commit SHA, and a deterministic SHA-256. The hash input starts with a version tag and uses explicit 64-bit length prefixes for every variable field, one-byte entry-type tags, fixed-width 32-bit mode fields containing the portable permission bits (`mode & 0777`), and—per regular file—its explicit 64-bit byte length plus SHA-256 content digest. Sorted relative paths, root/directory metadata, and symlink targets are included. This encoding is unambiguous even when names or bytes contain NUL-like delimiter sequences. Applied and offline installs validate the metadata before use, so an absent entry, changed source/ref, unsafe symlink, permission change, or dirty cache is rejected.
 
@@ -43,7 +45,7 @@ cd kit
 # Preview only: no downloads, links, package installs, or account changes.
 ./install.sh
 
-# Download missing upstream skills, then link for these agents.
+# Download missing selected skills, then link for these agents.
 ./install.sh --apply --skills --agent codex --agent opencode
 
 # Link for all four agents (even if an agent will be installed later).
@@ -60,7 +62,7 @@ cd kit
 ./install.sh --apply --mcp --agent codex --agent opencode
 ```
 
-The actions are independent. For example, `--tools` installs tools only; combine `--skills --tools --mcp` to request all three actions. With no action flags, `--skills` is selected. Repeat `--skill NAME` to select an exact subset; omitting it retains the backward-compatible default of all 41 skills. Unknown, duplicate, and malformed selectors fail before any mutation. The default agent set and `--agent all` remain Codex, OpenCode, Pi, and Claude Code. Hermes must be selected explicitly and cannot be mixed with native agent targets in one invocation because its profile-home semantics differ. MCP setup skips missing or unsupported agent executables and reports them. It fails if none of the selected agent CLIs is installed. In a combined invocation, staged skills and all destinations are validated before canonical cache/lock publication, and destination links and Hermes copies are deferred until tool and MCP commands succeed. A failure in that transaction restores the prior cache/lock state when the journaled identities still match; rerunning performs crash recovery first.
+The actions are independent. For example, `--tools` installs tools only; combine `--skills --tools --mcp` to request all three actions. With no action flags, `--skills` is selected. Repeat `--skill NAME` to select an exact subset; omitting it selects all 48 skills. Unknown, duplicate, and malformed selectors fail before any mutation. The default agent set and `--agent all` remain Codex, OpenCode, Pi, and Claude Code. Hermes must be selected explicitly and cannot be mixed with native agent targets in one invocation because its profile-home semantics differ. MCP setup skips missing or unsupported agent executables and reports them. It fails if none of the selected agent CLIs is installed. In a combined invocation, staged skills and all destinations are validated before canonical cache/lock publication, and destination links and Hermes copies are deferred until tool and MCP commands succeed. A failure in that transaction restores the prior cache/lock state when the journaled identities still match; rerunning performs crash recovery first.
 
 Re-running the installer preserves existing skill files. Matching symlinks are left in place. For Hermes, an existing identical copied directory is also left untouched. The checkout root, `.agents`, `.agents/skills`, fetch staging, lock/guard/journal temporaries, cache publications, rollback paths, and destination ancestors are checked for symlink traversal immediately before mutation; a symlinked cache root is rejected. Hermes copies are staged and re-hashed against the lock immediately before commit, then final containment, identity, and hash are verified. A conflicting file, directory, or symlink (including a dangling one) stops the selected installation without replacing existing user files.
 
@@ -91,7 +93,7 @@ Restart active agents after adding skills. Use the host's skill loader or read a
 
 ### Skill files versus plugins
 
-This installation supplies upstream skill files, including their local supporting files. It does not install Superpowers' native bootstrap hooks, Caveman's proxy/model routing, Ponytail's UI extensions, or Supermemory's automatic conversation capture.
+This installation supplies selected skill files, including the seven local snapshots and all supporting files. It does not install Superpowers' native bootstrap hooks, Caveman's proxy/model routing, Ponytail's UI extensions, or Supermemory's automatic conversation capture.
 
 Full native plugins remain an upstream option. Avoid installing the same skills through both routes. Some skills request subagents or interactive browser capabilities; use a documented sequential fallback when one exists, and report unsupported capabilities rather than pretending they ran. Matt's engineering skills also need `setup-matt-pocock-skills` once in each project where you use them.
 
@@ -148,14 +150,16 @@ Use `qmd embed` when you want semantic search. QMD searches selected local colle
 
 ## Updating and removal
 
-To update a source, review its upstream changes, change its SHA in `sources.json`, move aside only its associated directories under this checkout's `.agents/skills/`, remove their entries from the local `skills-lock.json`, and rerun skill installation. Global links continue pointing at the checkout; Hermes copies remain at the previously installed content until you move them aside and explicitly install the reviewed revision. Cached files and Hermes destinations are intentionally not overwritten automatically.
+To update a third-party source, review its upstream changes, change its SHA in `sources.json`, move aside only its associated directories under this checkout's `.agents/skills/`, remove their entries from the local `skills-lock.json`, and rerun skill installation. Global links continue pointing at the checkout; Hermes copies remain at the previously installed content until you move them aside and explicitly install the reviewed revision. Cached files and Hermes destinations are intentionally not overwritten automatically.
+
+To update a local snapshot, copy the complete reviewed skill directory (including support files) into `skills/<name>/`, update `skills/snapshots.json` and its tests, and commit those bytes first. In a second commit, set the `its-nix/kit` ref in `sources.json` and the test's expected pin to the first commit's full SHA. This two-commit sequence avoids a commit attempting to pin itself. Then clear only the affected cache/lock entries and explicitly reinstall as above.
 
 To remove a skill, remove only its symlinks or Hermes copied directory from the selected user skill directories, then remove its local cached directory and its entry in `skills-lock.json` (and from `sources.json` when changing the curated selection). Remove MCP entries with the native client's `mcp remove` command using the two managed names. Package removal is left to the original package manager, since those tools may be used outside this harness.
 
 ## Verification
 
 ```bash
-npx -y node@24.22.1 --test tests/install.test.mjs
+npx -y node@24.22.1 --test tests/*.test.mjs
 bash -n install.sh
 ```
 
