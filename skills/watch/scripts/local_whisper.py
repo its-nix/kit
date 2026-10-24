@@ -1,6 +1,6 @@
 """Adapter for pre-provisioned official openai-whisper checkpoints."""
 from __future__ import annotations
-import hashlib, json
+import hashlib, json, stat
 from pathlib import Path
 from runtime import run
 
@@ -58,15 +58,30 @@ def transcribe(media: Path, run_dir: Path, *, model: str = "base", language: str
     filename, expected_sha256 = checkpoint
     model_dir = Path.home() / ".cache" / "whisper"
     model_file = model_dir / filename
-    if not model_file.is_file():
-        raise RuntimeError(f"local Whisper model is not cached: {model_file}; provision it separately before running watch")
-    observed_sha256 = file_sha256(model_file)
+    try:
+        model_mode = model_file.lstat().st_mode
+    except FileNotFoundError:
+        raise RuntimeError(
+            f"local Whisper model is not cached: {model_file}; "
+            "provision it separately before running watch"
+        ) from None
+    except OSError as error:
+        raise RuntimeError(f"local Whisper model path is invalid: {model_file}: {error}") from error
+    if not stat.S_ISREG(model_mode):
+        raise RuntimeError(f"local Whisper model must be a non-symlink regular file: {model_file}")
+    try:
+        verified_dir = model_dir.resolve(strict=True)
+        verified_model = model_file.resolve(strict=True)
+    except OSError as error:
+        raise RuntimeError(f"local Whisper model path is invalid: {model_file}: {error}") from error
+    if verified_model.parent != verified_dir:
+        raise RuntimeError(f"local Whisper model escapes its cache directory: {model_file}")
+    observed_sha256 = file_sha256(verified_model)
     if observed_sha256 != expected_sha256:
         raise RuntimeError(
             f"local Whisper model checksum mismatch: {model_file}; "
             "replace it with the reviewed official checkpoint"
         )
-    verified_model = model_file.resolve(strict=True)
     out = run_dir / "whisper"; out.mkdir(exist_ok=True)
     cmd = ["whisper", str(media), "--model", str(verified_model),
            "--device", "cpu", "--fp16", "False", "--output_dir", str(out),

@@ -58,6 +58,37 @@ class TranscriptTests(unittest.TestCase):
                 local_whisper.transcribe(Path(directory) / "media.mp4", Path(directory), model="base")
         called.assert_not_called()
 
+    def test_whisper_rejects_symlinked_checkpoint_before_hash_or_cli(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(local_whisper.Path, "home", return_value=Path(directory)), \
+             patch.object(
+                 local_whisper,
+                 "file_sha256",
+                 return_value=local_whisper.MODEL_CHECKPOINTS["base"][1],
+             ) as hashed, \
+             patch.object(local_whisper, "run") as called:
+            cache = Path(directory) / ".cache/whisper"
+            cache.mkdir(parents=True)
+            external = Path(directory) / "external-base.pt"
+            external.write_bytes(b"external checkpoint")
+            (cache / "base.pt").symlink_to(external)
+            with self.assertRaisesRegex(RuntimeError, "non-symlink regular file"):
+                local_whisper.transcribe(Path(directory) / "media.mp4", Path(directory), model="base")
+        hashed.assert_not_called()
+        called.assert_not_called()
+
+    def test_whisper_rejects_non_regular_checkpoint_before_hash_or_cli(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(local_whisper.Path, "home", return_value=Path(directory)), \
+             patch.object(local_whisper, "file_sha256") as hashed, \
+             patch.object(local_whisper, "run") as called:
+            checkpoint = Path(directory) / ".cache/whisper/base.pt"
+            checkpoint.mkdir(parents=True)
+            with self.assertRaisesRegex(RuntimeError, "non-symlink regular file"):
+                local_whisper.transcribe(Path(directory) / "media.mp4", Path(directory), model="base")
+        hashed.assert_not_called()
+        called.assert_not_called()
+
     def test_whisper_rejects_bad_checkpoint_hash_before_cli(self):
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(local_whisper.Path, "home", return_value=Path(directory)), \
