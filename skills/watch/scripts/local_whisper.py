@@ -56,8 +56,23 @@ def transcribe(media: Path, run_dir: Path, *, model: str = "base", language: str
     if checkpoint is None:
         raise ValueError(f"unsupported local Whisper model: {model}")
     filename, expected_sha256 = checkpoint
-    model_dir = Path.home() / ".cache" / "whisper"
+    home = Path.home()
+    model_dir = home / ".cache" / "whisper"
     model_file = model_dir / filename
+    for directory in (home, home / ".cache", model_dir):
+        try:
+            directory_mode = directory.lstat().st_mode
+        except FileNotFoundError:
+            raise RuntimeError(
+                f"local Whisper model is not cached: {model_file}; "
+                "provision it separately before running watch"
+            ) from None
+        except OSError as error:
+            raise RuntimeError(f"local Whisper model path is invalid: {model_file}: {error}") from error
+        if not stat.S_ISDIR(directory_mode):
+            raise RuntimeError(
+                f"local Whisper cache component must be a non-symlink directory: {directory}"
+            )
     try:
         model_mode = model_file.lstat().st_mode
     except FileNotFoundError:
