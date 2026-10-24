@@ -59,7 +59,18 @@ def transcribe(media: Path, run_dir: Path, *, model: str = "base", language: str
     home = Path.home()
     model_dir = home / ".cache" / "whisper"
     model_file = model_dir / filename
-    for directory in (home, home / ".cache", model_dir):
+    if not model_file.is_absolute():
+        raise RuntimeError(f"local Whisper model path is invalid: {model_file}: path is not absolute")
+
+    # Inspect the lexical path one component at a time.  Calling lstat() only on
+    # home or its descendants would still follow a symlink in an earlier
+    # component (for example, /tmp/home-alias/user when home-alias -> /home).
+    directory = Path(model_file.anchor)
+    directories = [directory]
+    for component in model_file.parent.parts[1:]:
+        directory /= component
+        directories.append(directory)
+    for directory in directories:
         try:
             directory_mode = directory.lstat().st_mode
         except FileNotFoundError:
@@ -69,7 +80,7 @@ def transcribe(media: Path, run_dir: Path, *, model: str = "base", language: str
             ) from None
         except OSError as error:
             raise RuntimeError(f"local Whisper model path is invalid: {model_file}: {error}") from error
-        if not stat.S_ISDIR(directory_mode):
+        if stat.S_ISLNK(directory_mode) or not stat.S_ISDIR(directory_mode):
             raise RuntimeError(
                 f"local Whisper cache component must be a non-symlink directory: {directory}"
             )

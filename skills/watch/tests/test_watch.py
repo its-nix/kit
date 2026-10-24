@@ -58,6 +58,33 @@ class TranscriptTests(unittest.TestCase):
                 local_whisper.transcribe(Path(directory) / "media.mp4", Path(directory), model="base")
         called.assert_not_called()
 
+    def test_whisper_rejects_symlink_above_home_before_hash_or_cli(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(
+                 local_whisper,
+                 "file_sha256",
+                 return_value=local_whisper.MODEL_CHECKPOINTS["base"][1],
+             ) as hashed, \
+             patch.object(local_whisper, "run") as called:
+            called.return_value.returncode = 1
+            called.return_value.stderr = "stop after validation"
+            root = Path(directory)
+            real_home_root = root / "home"
+            real_home = real_home_root / "liornisimov"
+            checkpoint = real_home / ".cache/whisper/base.pt"
+            checkpoint.parent.mkdir(parents=True)
+            checkpoint.write_bytes(b"checkpoint behind an ancestor symlink")
+            home_alias = root / "home-alias"
+            home_alias.symlink_to(real_home_root, target_is_directory=True)
+            lexical_home = home_alias / "liornisimov"
+
+            with patch.object(local_whisper.Path, "home", return_value=lexical_home), \
+                 self.assertRaisesRegex(RuntimeError, "non-symlink directory"):
+                local_whisper.transcribe(root / "media.mp4", root, model="base")
+
+        hashed.assert_not_called()
+        called.assert_not_called()
+
     def test_whisper_rejects_symlinked_checkpoint_before_hash_or_cli(self):
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(local_whisper.Path, "home", return_value=Path(directory)), \
