@@ -479,12 +479,15 @@ function processAlive(pid) {
   catch (error) { return error.code === 'EPERM'; }
 }
 
-function guardIsActive(owner, ageMs) {
-  if (!owner || !Number.isSafeInteger(owner.pid) || typeof owner.token !== 'string' || typeof owner.createdAt !== 'number') return false;
-  if (!processAlive(owner.pid)) return false;
-  const currentStart = processStartIdentity(owner.pid);
-  if (owner.processStart !== null && currentStart !== null) return owner.processStart === currentStart;
-  return ageMs <= guardMaximumAgeMs;
+export function guardIsActive(owner, {
+  isProcessAlive = processAlive,
+  getProcessStartIdentity = processStartIdentity,
+} = {}) {
+  if (!owner || !Number.isSafeInteger(owner.pid) || typeof owner.token !== 'string' || typeof owner.createdAt !== 'number'
+      || (owner.processStart !== null && typeof owner.processStart !== 'string')) return false;
+  if (!isProcessAlive(owner.pid)) return false;
+  const currentStart = getProcessStartIdentity(owner.pid);
+  return currentStart === null || owner.processStart === currentStart;
 }
 
 function safelyUnlinkGuard(observedText, observedIdentity) {
@@ -520,8 +523,9 @@ function withLockGuard(callback) {
         try { observedIdentity = pathIdentity(lockGuardPath); ageMs = Date.now() - fs.statSync(lockGuardPath).mtimeMs; } catch {}
       }
       const validOwner = observed && Number.isSafeInteger(observed.pid) && typeof observed.token === 'string'
-        && typeof observed.createdAt === 'number' && Object.hasOwn(observed, 'processStart');
-      const stale = validOwner ? !guardIsActive(observed, ageMs) : ageMs > guardMaximumAgeMs;
+        && typeof observed.createdAt === 'number' && Object.hasOwn(observed, 'processStart')
+        && (observed.processStart === null || typeof observed.processStart === 'string');
+      const stale = validOwner ? !guardIsActive(observed) : ageMs > guardMaximumAgeMs;
       if (stale) safelyUnlinkGuard(observedText, observedIdentity);
       else Atomics.wait(sleepBuffer, 0, 0, 10);
     }
@@ -916,5 +920,7 @@ function main() {
   if (options.apply) console.log('Selected actions completed. Restart active agents to discover added skills.');
 }
 
-try { main(); }
-catch (error) { console.error(`Error: ${error.message}`); process.exitCode = 1; }
+if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
+  try { main(); }
+  catch (error) { console.error(`Error: ${error.message}`); process.exitCode = 1; }
+}

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { guardIsActive } from '../install.mjs';
 
 const repository = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
@@ -632,21 +633,33 @@ test('symlinked cache ancestors are rejected without writes outside the checkout
   assert.deepEqual(fs.readdirSync(outside), []); assert.deepEqual(f.commands(), []);
 });
 
-test('guard recovery handles PID reuse identity and bounded stale PID 1 records', (t) => {
-  for (const staleBy of ['identity', 'age']) {
-    // Process start identity is available from procfs on Linux. On platforms
-    // without it, a live PID is conservatively active until the age bound.
-    if (staleBy === 'identity' && !fs.existsSync('/proc/1/stat')) continue;
-    const f = fixture(t); const guard = path.join(f.root, 'skills-lock.json.lock');
-    fs.writeFileSync(guard, `${JSON.stringify({
-      pid: 1, processStart: staleBy === 'identity' ? 'not-the-current-process-start' : null,
-      token: 'a'.repeat(32), createdAt: Date.now() - (staleBy === 'age' ? 700_000 : 0),
-    })}\n`);
-    if (staleBy === 'age') fs.utimesSync(guard, new Date(Date.now() - 700_000), new Date(Date.now() - 700_000));
-    const result = f.run(['--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix]);
-    assert.equal(result.status, 0, `${staleBy}: ${result.stderr}`);
-    assert.equal(fs.existsSync(guard), false);
-  }
+test('guard liveness does not let age override process evidence', () => {
+  const oldOwner = {
+    pid: 123, processStart: null, token: 'a'.repeat(32), createdAt: Date.now() - 700_000,
+  };
+  assert.equal(guardIsActive(oldOwner, {
+    isProcessAlive: () => true,
+    getProcessStartIdentity: () => null,
+  }), true, 'a live owner stays active when process-start identity is unavailable');
+  assert.equal(guardIsActive(oldOwner, {
+    isProcessAlive: () => false,
+    getProcessStartIdentity: () => null,
+  }), false, 'a dead owner is stale');
+  assert.equal(guardIsActive({ ...oldOwner, processStart: 'linux-start-a' }, {
+    isProcessAlive: () => true,
+    getProcessStartIdentity: () => 'linux-start-b',
+  }), false, 'a reused Linux PID with mismatched process-start identity is stale');
+});
+
+test('an aged legacy guard uses the age fallback', (t) => {
+  const f = fixture(t); const guard = path.join(f.root, 'skills-lock.json.lock');
+  fs.writeFileSync(guard, `${JSON.stringify({
+    pid: process.pid, token: 'c'.repeat(32), createdAt: Date.now() - 700_000,
+  })}\n`);
+  fs.utimesSync(guard, new Date(Date.now() - 700_000), new Date(Date.now() - 700_000));
+  const result = f.run(['--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.existsSync(guard), false);
 });
 
 test('an aged guard with a live matching process identity cannot be stolen', async (t) => {
