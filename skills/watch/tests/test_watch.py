@@ -1,4 +1,4 @@
-import argparse, json, os, sys, tempfile, unittest
+import argparse, json, os, sys, tempfile, textwrap, unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -56,11 +56,11 @@ class DownloadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             run_dir = Path(directory)
 
-            def downloaded(_cmd, **_kwargs):
+            def downloaded(_cmd, _run_dir, **_kwargs):
                 (run_dir / "media.mp4").write_bytes(b"video")
                 return argparse.Namespace(returncode=0, stdout="", stderr="")
 
-            with patch.object(download, "run", side_effect=downloaded) as called:
+            with patch.object(download, "run_media_download", side_effect=downloaded) as called:
                 media = download.fetch_media("https://youtu.be/x", run_dir)
 
         self.assertEqual(media.name, "media.mp4")
@@ -77,19 +77,106 @@ class DownloadTests(unittest.TestCase):
         ])
         self.assertEqual(called.call_args.kwargs["timeout"], 1800)
 
+    def test_aggregate_fragment_growth_terminates_and_cleans_owned_media_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = Path(directory) / "run"
+            run_dir.mkdir()
+            unrelated = run_dir / "metadata.json"
+            unrelated.write_text("keep", encoding="utf-8")
+            producer = Path(directory) / "producer.py"
+            producer.write_text(textwrap.dedent("""\
+                import pathlib, sys, time
+                root = pathlib.Path(sys.argv[1])
+                (root / 'media.f137.webm.part').write_bytes(b'a' * 40)
+                (root / 'media.f140.m4a.part').write_bytes(b'b' * 40)
+                time.sleep(30)
+            """), encoding="utf-8")
+
+            with patch.object(download, "common_args", return_value=[sys.executable, str(producer), str(run_dir)]), \
+                 self.assertRaisesRegex(RuntimeError, "aggregate 64-byte"):
+                download.fetch_media(
+                    "https://youtu.be/x", run_dir, _max_bytes=64, _poll_interval=0.01,
+                )
+
+            self.assertEqual(unrelated.read_text(encoding="utf-8"), "keep")
+            self.assertEqual([p.name for p in run_dir.iterdir()], ["metadata.json"])
+
+    def test_nonzero_download_exit_cleans_media_partials_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = Path(directory) / "run"
+            run_dir.mkdir()
+            unrelated = run_dir / "caption.en.vtt"
+            unrelated.write_text("keep", encoding="utf-8")
+            producer = Path(directory) / "producer.py"
+            producer.write_text(textwrap.dedent("""\
+                import pathlib, sys
+                root = pathlib.Path(sys.argv[1])
+                (root / 'media.webm.part').write_bytes(b'partial')
+                print('fixture failed', file=sys.stderr)
+                raise SystemExit(7)
+            """), encoding="utf-8")
+
+            with patch.object(download, "common_args", return_value=[sys.executable, str(producer), str(run_dir)]), \
+                 self.assertRaisesRegex(RuntimeError, "fixture failed"):
+                download.fetch_media(
+                    "https://youtu.be/x", run_dir, _max_bytes=64, _poll_interval=0.01,
+                )
+
+            self.assertEqual(unrelated.read_text(encoding="utf-8"), "keep")
+            self.assertFalse((run_dir / "media.webm.part").exists())
+
+    def test_monitored_download_timeout_preserves_runtime_semantics_and_cleans(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = Path(directory) / "run"
+            run_dir.mkdir()
+            producer = Path(directory) / "producer.py"
+            producer.write_text(textwrap.dedent("""\
+                import pathlib, sys, time
+                pathlib.Path(sys.argv[1], 'media.mp4.part').write_bytes(b'partial')
+                time.sleep(30)
+            """), encoding="utf-8")
+            cmd = [sys.executable, str(producer), str(run_dir)]
+
+            with self.assertRaisesRegex(RuntimeError, rf"^{sys.executable} timed out after 0.02s"):
+                download.run_media_download(
+                    cmd, run_dir, timeout=0.02, max_bytes=64, poll_interval=0.005,
+                )
+
+            self.assertEqual(list(run_dir.iterdir()), [])
+
+    def test_bounded_monitored_download_output_remains(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = Path(directory) / "run"
+            run_dir.mkdir()
+            producer = Path(directory) / "producer.py"
+            producer.write_text(textwrap.dedent("""\
+                import os, pathlib, sys
+                proxies = {'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'}
+                leaked = any(key.lower() in proxies for key in os.environ)
+                pathlib.Path(sys.argv[1], 'media.mp4').write_bytes(b'leaked' if leaked else b'bounded')
+            """), encoding="utf-8")
+
+            with patch.dict(os.environ, {"HTTPS_PROXY": "secret", "OTHER": "kept"}, clear=True), \
+                 patch.object(download, "common_args", return_value=[sys.executable, str(producer), str(run_dir)]):
+                media = download.fetch_media(
+                    "https://youtu.be/x", run_dir, _max_bytes=64, _poll_interval=0.01,
+                )
+
+            self.assertEqual(media.read_bytes(), b"bounded")
+
     def test_oversized_media_is_removed_without_touching_other_files(self):
         with tempfile.TemporaryDirectory() as directory:
             run_dir = Path(directory)
             unrelated = run_dir / "keep.txt"
             unrelated.write_text("keep", encoding="utf-8")
 
-            def downloaded(_cmd, **_kwargs):
+            def downloaded(_cmd, _run_dir, **_kwargs):
                 media = run_dir / "media.mp4"
                 with media.open("wb") as output:
                     output.truncate(download.MAX_MEDIA_BYTES + 1)
                 return argparse.Namespace(returncode=0, stdout="", stderr="")
 
-            with patch.object(download, "run", side_effect=downloaded), \
+            with patch.object(download, "run_media_download", side_effect=downloaded), \
                  self.assertRaisesRegex(RuntimeError, "2 GiB"):
                 download.fetch_media("https://youtu.be/x", run_dir)
 
@@ -134,6 +221,34 @@ class FrameTests(unittest.TestCase):
         self.assertEqual(found[0]["timestamp_seconds"], 20.0)
         self.assertEqual(found[0]["reason"], "keyframe-fallback")
         self.assertEqual(Path(found[0]["path"]).parent, out_dir)
+        self.assertEqual(meta["fallback"], "first-decoded-frame")
+
+    def test_uniform_focus_falls_back_to_first_decoded_frame_in_range(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out_dir = Path(directory) / "frames"
+            commands = []
+
+            def ffmpeg(cmd, **_kwargs):
+                commands.append(cmd)
+                if "fps=" in cmd[cmd.index("-vf") + 1]:
+                    return argparse.Namespace(returncode=0, stdout="", stderr="")
+                output = Path(cmd[-1].replace("%04d", "0001"))
+                output.write_bytes(b"decoded frame")
+                return argparse.Namespace(returncode=0, stdout="", stderr="pts_time:0.000000")
+
+            with patch.object(frames, "probe", return_value={
+                    "duration_seconds": 60.0, "width": 640, "height": 360, "has_video": True,
+                 }), patch.object(frames, "run", side_effect=ffmpeg):
+                found, meta = frames.extract(
+                    Path(directory) / "video.mp4", out_dir, strategy="uniform",
+                    max_frames=2, start=20.0, end=20.01,
+                )
+
+        self.assertEqual(len(commands), 2)
+        self.assertIn("eq(n\\,0)", commands[1][commands[1].index("-vf") + 1])
+        self.assertEqual(commands[1][commands[1].index("-frames:v") + 1], "2")
+        self.assertEqual(found[0]["timestamp_seconds"], 20.0)
+        self.assertEqual(found[0]["reason"], "uniform-fallback")
         self.assertEqual(meta["fallback"], "first-decoded-frame")
 
 

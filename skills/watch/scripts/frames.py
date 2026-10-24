@@ -75,14 +75,14 @@ def extract(media: Path, out_dir: Path, *, strategy: str = "scene", max_frames: 
     if result.returncode: raise RuntimeError(f"ffmpeg frame extraction failed: {result.stderr.strip()[-1000:]}")
     files = sorted(out_dir.glob("frame_*.jpg")); stamps = [float(x) for x in PTS.findall(result.stderr)]
     fallback = None
-    if strategy == "keyframe" and not files and not stamps:
+    if strategy in {"keyframe", "uniform"} and not files and not stamps:
         result = extract_with("select='eq(n\\,0)'")
         if result.returncode: raise RuntimeError(f"ffmpeg fallback frame extraction failed: {result.stderr.strip()[-1000:]}")
         files = sorted(out_dir.glob("frame_*.jpg")); stamps = [float(x) for x in PTS.findall(result.stderr)]
         fallback = "first-decoded-frame"
     if not files or len(stamps) < len(files): raise RuntimeError("ffmpeg did not provide frames with timestamps")
     offset = start or 0.0
-    reason = "keyframe-fallback" if fallback else strategy
+    reason = f"{strategy}-fallback" if fallback else strategy
     frames = [{"index": i, "timestamp_seconds": round(offset + stamps[i], 6), "path": str(path), "reason": reason}
               for i, path in enumerate(files)]
     frames = _dedupe(frames)
