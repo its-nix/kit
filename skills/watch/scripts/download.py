@@ -35,6 +35,18 @@ MAX_MEDIA_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
 MAX_MEDIA_DURATION_SECONDS = 4 * 60 * 60  # 4 hours
 
 
+class AcquisitionError(RuntimeError):
+    """An anonymous yt-dlp acquisition failure with trusted classification."""
+
+    def __init__(self, message: str, *, blocked: bool = False):
+        super().__init__(message)
+        self.blocked = blocked
+
+    @classmethod
+    def from_ytdlp(cls, message: str) -> "AcquisitionError":
+        return cls(message, blocked=_blocked(message))
+
+
 def _owned_media_entries(run_dir: Path) -> list[tuple[Path, os.stat_result]]:
     """Return direct media.* entries using lexical names and no link following."""
     entries = []
@@ -225,11 +237,15 @@ def common_args() -> list[str]:
             "--use-extractors", "youtube"]
 
 
-def blocked(message: str) -> bool:
+def _blocked(message: str) -> bool:
     lower = message.lower()
     return any(phrase in lower for phrase in BLOCKED_PHRASES) or bool(
         re.search(r"(?:http error|status(?: code)?)\s*403\b", lower)
     )
+
+
+def _failure(stderr: str, fallback: str) -> AcquisitionError:
+    return AcquisitionError.from_ytdlp(stderr.strip() or fallback)
 
 
 def select_caption(info: dict, language: str = "auto") -> dict | None:
@@ -250,12 +266,15 @@ def select_caption(info: dict, language: str = "auto") -> dict | None:
 
 def metadata(url: str) -> dict:
     validate_youtube_url(url)
-    result = run([*common_args(), "--dump-single-json", "--skip-download", "--", url])
+    try:
+        result = run([*common_args(), "--dump-single-json", "--skip-download", "--", url])
+    except RuntimeError as exc:
+        raise AcquisitionError(str(exc)) from exc
     if result.returncode:
-        raise RuntimeError(result.stderr.strip() or "yt-dlp metadata failed")
+        raise _failure(result.stderr, "yt-dlp metadata failed")
     value = json.loads(result.stdout)
     if not isinstance(value, dict) or value.get("entries") is not None:
-        raise RuntimeError("yt-dlp returned non-video metadata")
+        raise AcquisitionError("yt-dlp returned non-video metadata")
     return value
 
 
@@ -264,10 +283,13 @@ def fetch_caption(url: str, info: dict, run_dir: Path, language: str = "auto") -
     if not track: return None, None
     output = str(run_dir / "caption.%(ext)s")
     switch = "--write-subs" if track["kind"] == "manual" else "--write-auto-subs"
-    result = run([*common_args(), "--skip-download", switch, "--sub-langs", track["language"],
-                  "--sub-format", "vtt", "-o", output, "--", url])
+    try:
+        result = run([*common_args(), "--skip-download", switch, "--sub-langs", track["language"],
+                      "--sub-format", "vtt", "-o", output, "--", url])
+    except RuntimeError as exc:
+        raise AcquisitionError(str(exc)) from exc
     if result.returncode:
-        raise RuntimeError(result.stderr.strip() or "yt-dlp caption download failed")
+        raise _failure(result.stderr, "yt-dlp caption download failed")
     files = sorted(run_dir.glob("caption*.vtt"))
     return (files[0] if files and files[0].stat().st_size else None), track
 
@@ -280,30 +302,33 @@ def fetch_media(url: str, run_dir: Path, *, duration: str | int | float | None =
         except (TypeError, ValueError):
             seconds = None
         if seconds is not None and math.isfinite(seconds) and seconds > MAX_MEDIA_DURATION_SECONDS:
-            raise RuntimeError("YouTube media exceeds the 4-hour duration budget")
+            raise AcquisitionError("YouTube media exceeds the 4-hour duration budget")
     output = str(run_dir / "media.%(ext)s")
-    result = run_media_download(
-        [*common_args(), "--match-filters", f"duration <= {MAX_MEDIA_DURATION_SECONDS}",
-         "--max-filesize", str(_max_bytes), "--no-write-subs", "--no-write-auto-subs", "-f",
-         "bv*[height<=720]+ba/b[height<=720]", "--merge-output-format", "mp4", "-o", output, "--", url],
-        run_dir, timeout=1800, max_bytes=_max_bytes, poll_interval=_poll_interval,
-    )
+    try:
+        result = run_media_download(
+            [*common_args(), "--match-filters", f"duration <= {MAX_MEDIA_DURATION_SECONDS}",
+             "--max-filesize", str(_max_bytes), "--no-write-subs", "--no-write-auto-subs", "-f",
+             "bv*[height<=720]+ba/b[height<=720]", "--merge-output-format", "mp4", "-o", output, "--", url],
+            run_dir, timeout=1800, max_bytes=_max_bytes, poll_interval=_poll_interval,
+        )
+    except RuntimeError as exc:
+        raise AcquisitionError(str(exc)) from exc
     if result.returncode:
         _cleanup_owned_media(run_dir)
-        raise RuntimeError(result.stderr.strip() or "yt-dlp media download failed")
+        raise _failure(result.stderr, "yt-dlp media download failed")
     files = [p for p in sorted(run_dir.glob("media.*")) if p.suffix not in {".part", ".ytdl", ".json", ".vtt"}]
     if len(files) != 1:
         _cleanup_owned_media(run_dir)
-        raise RuntimeError("yt-dlp did not produce exactly one media file within the 2 GiB and 4-hour budgets")
+        raise AcquisitionError("yt-dlp did not produce exactly one media file within the 2 GiB and 4-hour budgets")
     media = files[0]
     media_stat = media.lstat()
     if not stat.S_ISREG(media_stat.st_mode):
         _cleanup_owned_media(run_dir)
-        raise RuntimeError("yt-dlp media output is not a regular file")
+        raise AcquisitionError("yt-dlp media output is not a regular file")
     if media_stat.st_size > _max_bytes:
         _cleanup_owned_media(run_dir)
-        raise RuntimeError("YouTube media exceeds the 2 GiB download budget; oversized output was removed")
+        raise AcquisitionError("YouTube media exceeds the 2 GiB download budget; oversized output was removed")
     if not media_stat.st_size:
         _cleanup_owned_media(run_dir)
-        raise RuntimeError("yt-dlp produced an empty media file")
+        raise AcquisitionError("yt-dlp produced an empty media file")
     return media

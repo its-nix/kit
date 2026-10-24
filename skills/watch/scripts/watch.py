@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse, json, tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
-from download import blocked, fetch_caption, fetch_media, metadata, validate_youtube_url
+from download import AcquisitionError, fetch_caption, fetch_media, metadata, validate_youtube_url
 from frames import extract, parse_time
 from local_whisper import transcribe
 from runtime import write_json
@@ -63,25 +63,36 @@ def execute(args: argparse.Namespace) -> tuple[dict, int]:
                             provenance = {"kind": "youtube-caption", "track_kind": track.get("kind")}
                             provenance.update({key: value for key, value in track.items() if key != "kind"})
                             save_transcript(run_dir, cues, provenance)
-                except (ValueError, RuntimeError, OSError, json.JSONDecodeError) as exc:
+                except AcquisitionError as exc:
                     message = str(exc)
                     status["errors"].append(message)
-                    acquisition_blocked = acquisition_blocked or blocked(message)
+                    acquisition_blocked = acquisition_blocked or exc.blocked
+                except (ValueError, RuntimeError, OSError, json.JSONDecodeError) as exc:
+                    status["errors"].append(str(exc))
 
                 if not (transcript_only and cues):
                     try:
                         media = fetch_media(args.source, run_dir, duration=raw.get("duration"))
                         media_acquired = media is not None
+                    except AcquisitionError as exc:
+                        message = str(exc)
+                        status["errors"].append(message)
+                        acquisition_blocked = acquisition_blocked or exc.blocked
+                        if not transcript_only:
+                            status["frames"]["state"] = "blocked" if acquisition_blocked else "error"
                     except RuntimeError as exc:
                         message = str(exc)
                         status["errors"].append(message)
-                        acquisition_blocked = acquisition_blocked or blocked(message)
                         if not transcript_only:
                             status["frames"]["state"] = "blocked" if acquisition_blocked else "error"
-            except (ValueError, RuntimeError, OSError, json.JSONDecodeError) as exc:
+            except AcquisitionError as exc:
                 message = str(exc)
                 status["errors"].append(message)
-                acquisition_blocked = acquisition_blocked or blocked(message)
+                acquisition_blocked = acquisition_blocked or exc.blocked
+                if not transcript_only:
+                    status["frames"]["state"] = "blocked" if acquisition_blocked else "error"
+            except (ValueError, RuntimeError, OSError, json.JSONDecodeError) as exc:
+                status["errors"].append(str(exc))
                 if not transcript_only:
                     status["frames"]["state"] = "blocked" if acquisition_blocked else "error"
         else:

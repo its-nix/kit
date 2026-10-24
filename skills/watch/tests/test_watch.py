@@ -38,6 +38,35 @@ class DownloadTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "HTTP Error 403: Forbidden"):
                 download.fetch_caption("https://youtu.be/x", info, Path(directory))
 
+    def test_ytdlp_failures_carry_typed_blocked_provenance(self):
+        cases = (
+            ("metadata", "HTTP Error 403: Forbidden", True),
+            ("metadata", "Requested format is not available", False),
+            ("caption", "Sign in to confirm you are not a bot", True),
+            ("caption", "caption connection reset", False),
+            ("media", "Private video", True),
+            ("media", "No supported JavaScript runtime could be found", False),
+        )
+        for operation, message, expected_blocked in cases:
+            with self.subTest(operation=operation, message=message), tempfile.TemporaryDirectory() as directory:
+                failure = argparse.Namespace(returncode=1, stdout="", stderr=message)
+                run_dir = Path(directory)
+                if operation == "metadata":
+                    target = patch.object(download, "run", return_value=failure)
+                    call = lambda: download.metadata("https://youtu.be/x")
+                elif operation == "caption":
+                    target = patch.object(download, "run", return_value=failure)
+                    call = lambda: download.fetch_caption(
+                        "https://youtu.be/x", {"subtitles": {"en": [{}]}}, run_dir,
+                    )
+                else:
+                    target = patch.object(download, "run_media_download", return_value=failure)
+                    call = lambda: download.fetch_media("https://youtu.be/x", run_dir)
+                with target, self.assertRaises(download.AcquisitionError) as raised:
+                    call()
+                self.assertEqual(str(raised.exception), message)
+                self.assertEqual(raised.exception.blocked, expected_blocked)
+
     def test_process_group_shutdown_rejects_uncaptured_group(self):
         process = argparse.Namespace(pid=12345)
         with patch.object(download.os, "killpg") as killpg, \
@@ -98,7 +127,7 @@ class DownloadTests(unittest.TestCase):
             "HTTP Error 403: Forbidden",
         ):
             with self.subTest(text=text):
-                self.assertTrue(download.blocked(text))
+                self.assertTrue(download.AcquisitionError.from_ytdlp(text).blocked)
 
     def test_ordinary_ytdlp_failures_are_not_blocked(self):
         for text in (
@@ -109,7 +138,7 @@ class DownloadTests(unittest.TestCase):
             "connection reset",
         ):
             with self.subTest(text=text):
-                self.assertFalse(download.blocked(text))
+                self.assertFalse(download.AcquisitionError.from_ytdlp(text).blocked)
 
     def test_media_download_has_exact_size_and_duration_budgets(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -666,7 +695,10 @@ class ControlsTests(unittest.TestCase):
 
     def test_blocked_execute_writes_machine_distinct_evidence(self):
         with tempfile.TemporaryDirectory() as directory, \
-             patch.object(watch, "metadata", side_effect=RuntimeError("Sign in to confirm you are not a bot")):
+             patch.object(
+                 watch, "metadata",
+                 side_effect=download.AcquisitionError.from_ytdlp("Sign in to confirm you are not a bot"),
+             ):
             args = self.args("https://youtu.be/x", directory)
             status, code = watch.execute(args)
             self.assertEqual(code, watch.EXIT_BLOCKED)
@@ -677,6 +709,32 @@ class ControlsTests(unittest.TestCase):
             self.assertTrue((bundle / "metadata.json").is_file())
             self.assertIn("Provide an existing local video file", (bundle / "report.txt").read_text())
 
+    def test_untyped_blocked_text_is_not_acquisition_provenance(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(watch, "metadata", side_effect=RuntimeError("HTTP Error 403: Forbidden")):
+            status, code = watch.execute(self.args("https://youtu.be/x", directory))
+        self.assertEqual((status["status"], code), ("FAILED", watch.EXIT_FAILED))
+
+    def test_caption_path_with_sign_in_does_not_latch_blocked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "sign in" / "output"
+            output.mkdir(parents=True)
+            with patch.object(watch, "metadata", return_value={
+                     "title": "Example", "subtitles": {"en": [{}]},
+                 }), \
+                 patch.object(
+                     watch, "fetch_caption",
+                     side_effect=lambda _url, _info, run_dir, _language: (
+                         run_dir / "missing-caption.vtt", {"kind": "manual", "language": "en"},
+                     ),
+                 ), \
+                 patch.object(watch, "fetch_media", side_effect=download.AcquisitionError("connection reset")):
+                status, code = watch.execute(self.args("https://youtu.be/x", output))
+
+        self.assertEqual((status["status"], code), ("FAILED", watch.EXIT_FAILED))
+        self.assertIn("sign in", status["errors"][0])
+        self.assertEqual(status["errors"][-1], "connection reset")
+
     def test_general_failure_without_evidence_exits_one(self):
         for message in (
             "connection reset",
@@ -684,7 +742,7 @@ class ControlsTests(unittest.TestCase):
             "No supported JavaScript runtime could be found",
         ):
             with self.subTest(message=message), tempfile.TemporaryDirectory() as directory, \
-                 patch.object(watch, "metadata", side_effect=RuntimeError(message)):
+                 patch.object(watch, "metadata", side_effect=download.AcquisitionError.from_ytdlp(message)):
                 status, code = watch.execute(self.args("https://youtu.be/x", directory))
                 persisted = json.loads((Path(status["run_dir"]) / "status.json").read_text())
             self.assertEqual((status["status"], code), ("FAILED", watch.EXIT_FAILED))
@@ -720,8 +778,11 @@ class ControlsTests(unittest.TestCase):
              patch.object(watch, "metadata", return_value={
                  "title": "Example", "subtitles": {"en": [{}]},
              }), \
-             patch.object(watch, "fetch_caption", side_effect=RuntimeError("HTTP Error 403: Forbidden")), \
-             patch.object(watch, "fetch_media", side_effect=RuntimeError("connection reset")):
+             patch.object(
+                 watch, "fetch_caption",
+                 side_effect=download.AcquisitionError.from_ytdlp("HTTP Error 403: Forbidden"),
+             ), \
+             patch.object(watch, "fetch_media", side_effect=download.AcquisitionError("connection reset")):
             status, code = watch.execute(self.args("https://youtu.be/x", directory))
 
         self.assertEqual((status["status"], code), ("BLOCKED", watch.EXIT_BLOCKED))
@@ -734,7 +795,10 @@ class ControlsTests(unittest.TestCase):
             with patch.object(watch, "metadata", return_value={
                      "title": "Example", "subtitles": {"en": [{}]},
                  }), \
-                 patch.object(watch, "fetch_caption", side_effect=RuntimeError("HTTP Error 403: Forbidden")), \
+                 patch.object(
+                     watch, "fetch_caption",
+                     side_effect=download.AcquisitionError.from_ytdlp("HTTP Error 403: Forbidden"),
+                 ), \
                  patch.object(watch, "fetch_media", return_value=media), \
                  patch.object(watch, "transcribe", side_effect=RuntimeError("decoder unavailable")), \
                  patch.object(watch, "extract", side_effect=RuntimeError("decoder unavailable")):
@@ -750,7 +814,10 @@ class ControlsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(watch, "metadata", return_value={"title": "Example"}), \
              patch.object(watch, "fetch_caption", return_value=(None, None)), \
-             patch.object(watch, "fetch_media", side_effect=RuntimeError("HTTP Error 403: Forbidden")):
+             patch.object(
+                 watch, "fetch_media",
+                 side_effect=download.AcquisitionError.from_ytdlp("HTTP Error 403: Forbidden"),
+             ):
             status, code = watch.execute(self.args("https://youtu.be/x", directory))
 
         self.assertEqual((status["status"], code), ("BLOCKED", watch.EXIT_BLOCKED))
@@ -764,7 +831,7 @@ class ControlsTests(unittest.TestCase):
             with patch.object(watch, "metadata", return_value={
                      "title": "Example", "subtitles": {"en": [{}]},
                  }), \
-                 patch.object(watch, "fetch_caption", side_effect=RuntimeError("caption connection reset")), \
+                 patch.object(watch, "fetch_caption", side_effect=download.AcquisitionError("caption connection reset")), \
                  patch.object(watch, "fetch_media", return_value=media), \
                  patch.object(watch, "transcribe", return_value=cues), \
                  patch.object(watch, "extract", return_value=([], {"strategy": "scene"})):
@@ -782,7 +849,10 @@ class ControlsTests(unittest.TestCase):
             with patch.object(watch, "metadata", return_value={
                      "title": "Example", "subtitles": {"en": [{}]},
                  }), \
-                 patch.object(watch, "fetch_caption", side_effect=RuntimeError("HTTP Error 403: Forbidden")), \
+                 patch.object(
+                     watch, "fetch_caption",
+                     side_effect=download.AcquisitionError.from_ytdlp("HTTP Error 403: Forbidden"),
+                 ), \
                  patch.object(watch, "fetch_media", return_value=media), \
                  patch.object(watch, "transcribe", return_value=cues), \
                  patch.object(watch, "extract") as extract:
@@ -847,7 +917,10 @@ class ControlsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(watch, "metadata", return_value={"title": "Example"}), \
              patch.object(watch, "fetch_caption", side_effect=caption), \
-             patch.object(watch, "fetch_media", side_effect=RuntimeError("HTTP Error 403")):
+             patch.object(
+                 watch, "fetch_media",
+                 side_effect=download.AcquisitionError.from_ytdlp("HTTP Error 403"),
+             ):
             status, code = watch.execute(self.args("https://youtu.be/x", directory))
         self.assertEqual((status["status"], code), ("PARTIAL", 0))
         self.assertEqual(status["transcript"]["state"], "available")
