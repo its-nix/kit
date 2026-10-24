@@ -234,6 +234,31 @@ test('a failed upstream fetch returns failure without installing links', (t) => 
   assert.ok(command.args.includes(`https://github.com/example/skills/tree/${'1'.repeat(40)}`));
 });
 
+test('repository subpath is used for fetch and bound in the integrity lock', (t) => {
+  const f = fixture(t, { cached: false });
+  const sourceFile = path.join(f.root, 'sources.json');
+  const sources = JSON.parse(fs.readFileSync(sourceFile, 'utf8'));
+  sources[1].path = 'optional-skills/creative/sample-skill';
+  fs.writeFileSync(sourceFile, JSON.stringify(sources));
+  f.mock('npx', { fetch: true });
+
+  const args = ['--apply', '--agent', 'codex', '--prefix', f.prefix];
+  const result = f.run(args);
+  assert.equal(result.status, 0, result.stderr);
+  const [command] = f.commands();
+  assert.ok(command.args.includes(
+    `https://github.com/example/skills/tree/${'1'.repeat(40)}/optional-skills/creative/sample-skill`,
+  ));
+  const lock = JSON.parse(fs.readFileSync(path.join(f.root, 'skills-lock.json'), 'utf8'));
+  assert.equal(lock.skills['sample-skill'].path, 'optional-skills/creative/sample-skill');
+
+  sources[1].path = 'optional-skills/other/sample-skill';
+  fs.writeFileSync(sourceFile, JSON.stringify(sources));
+  const mismatch = f.run(['--apply', '--offline', '--agent', 'codex', '--prefix', f.prefix]);
+  assert.notEqual(mismatch.status, 0);
+  assert.match(mismatch.stderr, /integrity\/provenance metadata mismatch/i);
+});
+
 test('successful fetch installs links; cached rerun does not fetch again', (t) => {
   const f = fixture(t, { cached: false }); f.mock('npx', { fetch: true });
   const args = ['--apply', '--agent', 'codex', '--prefix', f.prefix];
@@ -756,6 +781,7 @@ test('strict lock schema rejects extra, missing, and malformed fields', (t) => {
     (lock) => { delete lock.skills['sample-skill'].sha256; },
     (lock) => { lock.skills['sample-skill'].sha256 = 'not-a-hash'; },
     (lock) => { lock.skills['sample-skill'].extra = true; },
+    (lock) => { lock.skills['sample-skill'].path = '../unsafe'; },
   ]) {
     const f = fixture(t);
     const file = path.join(f.root, 'skills-lock.json');
@@ -1124,13 +1150,17 @@ function localSourceFixture(t) {
   return { ...f, localSkill: skill };
 }
 
-test('strict source union rejects mixed, extra, absolute, and traversing local records', (t) => {
+test('strict source union rejects mixed, extra, absolute, and traversing records', (t) => {
   const invalid = [
     { local: 'skills', repo: 'x/y', ref: '1'.repeat(40), skills: ['watch'] },
     { local: 'skills', skills: ['watch'], extra: true },
     { local: '/tmp', skills: ['watch'] },
     { local: '../skills', skills: ['watch'] },
     { repo: 'x/y', ref: 'main', skills: ['watch'] },
+    { repo: 'x/y', ref: '1'.repeat(40), path: '../skills/watch', skills: ['watch'] },
+    { repo: 'x/y', ref: '1'.repeat(40), path: '/skills/watch', skills: ['watch'] },
+    { repo: 'x/y', ref: '1'.repeat(40), path: 'skills\\watch', skills: ['watch'] },
+    { repo: 'x/y', ref: '1'.repeat(40), path: 'skills/watch', skills: ['watch'], extra: true },
   ];
   for (const source of invalid) {
     const f = localSourceFixture(t);

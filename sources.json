@@ -4,7 +4,7 @@
     "ref": "bb92a77741419a4ab5f06e711a283343f1ada0c3",
     "skills": [
       "using-superpowers", "brainstorming", "writing-plans", "executing-plans",
-      "systematic-debugging", "test-driven-development", "verification-before-completion",
+      "verification-before-completion",
       "requesting-code-review", "receiving-code-review", "using-git-worktrees",
       "finishing-a-development-branch", "subagent-driven-development",
       "dispatching-parallel-agents", "diagnosing-superpowers"
@@ -80,6 +80,42 @@
     "repo": "upstash/context7",
     "ref": "c7f80ce5af1ff1403d167579b76784482cf7f3e2",
     "skills": ["find-docs"]
+  },
+  {
+    "repo": "addyosmani/web-quality-skills",
+    "ref": "afa8da942115f2961fdbfa80807ea0b232ff6c00",
+    "skills": ["performance"]
+  },
+  {
+    "repo": "Baghlani/rtl-design",
+    "ref": "b7c52294e2b72cab64264c56b6cb9bb53724658b",
+    "skills": ["rtl-design"]
+  },
+  {
+    "repo": "coreyhaines31/marketingskills",
+    "ref": "e85f3cbc2e4a79bf33b2a12e9bdd9087d414735b",
+    "skills": ["analytics", "customer-research"]
+  },
+  {
+    "repo": "Doist/todoist-cli",
+    "ref": "340d7b21b89d329d8cae4a6325450911998bdf70",
+    "skills": ["todoist-cli"]
+  },
+  {
+    "repo": "magnus919/agent-skills",
+    "ref": "7f446e60055b335dd26831371a027fa6b59da3e2",
+    "skills": ["technical-project-management", "web-accessibility"]
+  },
+  {
+    "repo": "NousResearch/hermes-agent",
+    "ref": "5141460529ad320140f9916be0b88ab1f0af563e",
+    "skills": ["systematic-debugging", "test-driven-development"]
+  },
+  {
+    "repo": "NousResearch/hermes-agent",
+    "ref": "0319e113c9602b86ffda350e931cb4b035e1d5d8",
+    "path": "optional-skills/creative/social-media-content-calendar",
+    "skills": ["social-media-content-calendar"]
   },
   {
     "local": "skills",

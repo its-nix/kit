@@ -162,14 +162,30 @@ test('reviewed files and modes equal the immutable snapshot commit tree', () => 
   }
 });
 
-test('all origin/main source records and skill payload mappings remain unchanged', () => {
+test('legacy sources remain pinned except the reviewed debugging and TDD provider migration', () => {
   assert.equal(sha256(baselineBytes), '8c465cac697c5dc90a37e3a75242bac2f178c8768d7181883a3b9d673670b656');
-  const preExisting = sources.filter((source) => source.repo && source.repo !== 'its-nix/kit');
-  assert.deepEqual(preExisting, baselineSources);
-  assert.deepEqual(payloadMap(preExisting), payloadMap(baselineSources));
+  const addedRepositories = new Set([
+    'addyosmani/web-quality-skills', 'Baghlani/rtl-design', 'coreyhaines31/marketingskills',
+    'Doist/todoist-cli', 'magnus919/agent-skills', 'NousResearch/hermes-agent',
+  ]);
+  const unchanged = sources.filter((source) => source.repo && source.repo !== 'its-nix/kit'
+    && source.repo !== 'obra/superpowers' && !addedRepositories.has(source.repo));
+  const baselineUnchanged = baselineSources.filter((source) => source.repo !== 'obra/superpowers');
+  assert.deepEqual(unchanged, baselineUnchanged);
   assert.equal(Object.keys(payloadMap(baselineSources)).length, 41);
 
-  const matt = preExisting.find((source) => source.repo === 'mattpocock/skills');
+  const baselineSuperpowers = baselineSources.find((source) => source.repo === 'obra/superpowers');
+  const superpowers = sources.find((source) => source.repo === 'obra/superpowers');
+  assert.deepEqual(superpowers, {
+    ...baselineSuperpowers,
+    skills: baselineSuperpowers.skills.filter((name) => !['systematic-debugging', 'test-driven-development'].includes(name)),
+  });
+
+  const hermesDevelopment = sources.find((source) => source.repo === 'NousResearch/hermes-agent'
+    && source.ref === '5141460529ad320140f9916be0b88ab1f0af563e');
+  assert.deepEqual(hermesDevelopment.skills, ['systematic-debugging', 'test-driven-development']);
+
+  const matt = sources.find((source) => source.repo === 'mattpocock/skills');
   assert.deepEqual(matt, {
     repo: 'mattpocock/skills',
     ref: '49dd158d1076134a641b33efb035946536778336',
@@ -178,6 +194,60 @@ test('all origin/main source records and skill payload mappings remain unchanged
       'to-spec', 'to-tickets', 'codebase-design', 'research', 'handoff',
     ],
   });
+});
+
+test('scout additions bind every selected skill to its reviewed provider and exact commit', () => {
+  const selected = new Set(sources.flatMap((source) => source.skills));
+  for (const name of [
+    'performance', 'rtl-design', 'analytics', 'customer-research', 'todoist-cli',
+    'technical-project-management', 'web-accessibility', 'social-media-content-calendar',
+    'systematic-debugging', 'test-driven-development',
+  ]) assert.equal(selected.has(name), true, name);
+  assert.equal(selected.has('accessibility'), false, 'use only the selected web-accessibility provider');
+
+  const repositories = new Set([
+    'addyosmani/web-quality-skills', 'Baghlani/rtl-design', 'coreyhaines31/marketingskills',
+    'Doist/todoist-cli', 'magnus919/agent-skills', 'NousResearch/hermes-agent',
+  ]);
+  const additions = sources.filter((source) => repositories.has(source.repo));
+  assert.deepEqual(additions, [
+    {
+      repo: 'addyosmani/web-quality-skills',
+      ref: 'afa8da942115f2961fdbfa80807ea0b232ff6c00',
+      skills: ['performance'],
+    },
+    {
+      repo: 'Baghlani/rtl-design',
+      ref: 'b7c52294e2b72cab64264c56b6cb9bb53724658b',
+      skills: ['rtl-design'],
+    },
+    {
+      repo: 'coreyhaines31/marketingskills',
+      ref: 'e85f3cbc2e4a79bf33b2a12e9bdd9087d414735b',
+      skills: ['analytics', 'customer-research'],
+    },
+    {
+      repo: 'Doist/todoist-cli',
+      ref: '340d7b21b89d329d8cae4a6325450911998bdf70',
+      skills: ['todoist-cli'],
+    },
+    {
+      repo: 'magnus919/agent-skills',
+      ref: '7f446e60055b335dd26831371a027fa6b59da3e2',
+      skills: ['technical-project-management', 'web-accessibility'],
+    },
+    {
+      repo: 'NousResearch/hermes-agent',
+      ref: '5141460529ad320140f9916be0b88ab1f0af563e',
+      skills: ['systematic-debugging', 'test-driven-development'],
+    },
+    {
+      repo: 'NousResearch/hermes-agent',
+      ref: '0319e113c9602b86ffda350e931cb4b035e1d5d8',
+      path: 'optional-skills/creative/social-media-content-calendar',
+      skills: ['social-media-content-calendar'],
+    },
+  ]);
 });
 
 test('six adapted snapshots retain provenance and each package the full Matt Pocock MIT license', () => {
@@ -219,7 +289,7 @@ test('adapted skill dependencies use only LNX names', () => {
   assert.doesNotMatch(workflow, /load `(?:grill-me|grilling|grill-with-docs|domain-modeling|to-spec|writing-for-agents)`/i);
 });
 
-test('one self source pins commit 1 and selects seven globally unique names', () => {
+test('one self source pins commit 1 and selects 57 globally unique names', () => {
   const localSources = sources.filter((source) => source.repo === 'its-nix/kit');
   assert.equal(localSources.length, 1);
   assert.equal(localSources[0].ref, snapshotCommit);
@@ -229,6 +299,6 @@ test('one self source pins commit 1 and selects seven globally unique names', ()
   assert.notEqual(localSources[0].ref, head, 'self source must pin snapshot commit 1, not commit 2/HEAD');
 
   const selected = sources.flatMap((source) => source.skills);
-  assert.equal(selected.length, 49);
-  assert.equal(new Set(selected).size, 49, 'all 49 selected skill names must be globally unique');
+  assert.equal(selected.length, 57);
+  assert.equal(new Set(selected).size, 57, 'all 57 selected skill names must be globally unique');
 });
