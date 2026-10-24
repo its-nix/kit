@@ -19,6 +19,14 @@
     ]
   },
   {
+    "repo": "its-nix/kit",
+    "ref": "da5f36fc4c470fa28ffdcab1a6c6aaa3750bded3",
+    "skills": [
+      "lnx-grilling", "lnx-grill-me", "lnx-domain-modeling", "lnx-grill-with-docs",
+      "lnx-to-spec", "lnx-writing-for-agents", "nix-idea-to-mvp"
+    ]
+  },
+  {
     "repo": "JuliusBrussee/caveman",
     "ref": "d8ede5cf0c27cc86a074c3224bcbba280a76c60e",
     "skills": ["caveman"]

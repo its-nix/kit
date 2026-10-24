@@ -11,7 +11,7 @@ The snapshot inventory and per-file SHA-256 values live in `skills/snapshots.jso
 Self-pinning requires two commits:
 
 1. Add the complete namespaced snapshot trees, inventory, license, design, and tests without changing `sources.json`.
-2. Add one `its-nix/kit` source at commit 1's full SHA, selecting exactly the seven local names, then add the pin-dependent documentation and tests.
+2. Add one `its-nix/kit` source at commit 1's full SHA (`da5f36fc4c470fa28ffdcab1a6c6aaa3750bded3`), selecting exactly the seven local names, then add the pin-dependent documentation and tests.
 
 ## Acceptance
 

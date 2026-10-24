@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const repository = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -13,6 +14,7 @@ const baselinePath = path.join(repository, 'tests', 'fixtures', 'sources-origin-
 const baselineBytes = fs.readFileSync(baselinePath);
 const baselineSources = JSON.parse(baselineBytes);
 const licensePath = path.join(repository, 'LICENSES', 'Matt-Pocock-MIT.txt');
+const snapshotCommit = 'da5f36fc4c470fa28ffdcab1a6c6aaa3750bded3';
 const expectedSkills = [
   'lnx-domain-modeling',
   'lnx-grill-me',
@@ -57,6 +59,32 @@ function payloadMap(records) {
     skills.map((skill) => [skill, { repo, ref }])));
 }
 
+function treeEntries(name) {
+  const prefix = `skills/${name}`;
+  const output = execFileSync(
+    'git', ['ls-tree', '-rz', '--full-tree', snapshotCommit, '--', prefix],
+    { cwd: repository, encoding: 'utf8' },
+  );
+  return output.split('\0').filter(Boolean).map((line) => {
+    const match = /^(\d+) (\w+) ([a-f0-9]+)\t(.+)$/.exec(line);
+    assert.ok(match, `unexpected git ls-tree record: ${line}`);
+    return { mode: match[1], type: match[2], object: match[3], file: match[4] };
+  });
+}
+
+function indexEntries(name) {
+  const prefix = `skills/${name}`;
+  const output = execFileSync(
+    'git', ['ls-files', '--stage', '-z', '--', prefix],
+    { cwd: repository, encoding: 'utf8' },
+  );
+  return output.split('\0').filter(Boolean).map((line) => {
+    const match = /^(\d+) ([a-f0-9]+) (\d)\t(.+)$/.exec(line);
+    assert.ok(match, `unexpected git ls-files record: ${line}`);
+    return { mode: match[1], object: match[2], stage: match[3], file: match[4] };
+  });
+}
+
 test('exactly seven reviewed skill snapshots and every support file are tracked', () => {
   assert.equal(manifest.version, 1);
   assert.deepEqual(Object.keys(manifest.skills).sort(), expectedSkills);
@@ -81,6 +109,54 @@ test('exactly seven reviewed skill snapshots and every support file are tracked'
         expectedHash,
         `${name}/${relative} differs from the reviewed snapshot`,
       );
+    }
+  }
+});
+
+test('reviewed files and modes equal the immutable snapshot commit tree', () => {
+  const manifestPath = 'skills/snapshots.json';
+  const currentManifestBytes = fs.readFileSync(path.join(repository, manifestPath));
+  const committedManifestBytes = execFileSync(
+    'git', ['show', `${snapshotCommit}:${manifestPath}`], { cwd: repository },
+  );
+  assert.deepEqual(committedManifestBytes, currentManifestBytes, 'snapshot manifest differs from commit 1');
+
+  const manifestTreeEntry = execFileSync(
+    'git', ['ls-tree', snapshotCommit, '--', manifestPath], { cwd: repository, encoding: 'utf8' },
+  ).trim();
+  assert.match(manifestTreeEntry, /^100644 blob [a-f0-9]+\tskills\/snapshots\.json$/);
+
+  const manifestIndexEntry = execFileSync(
+    'git', ['ls-files', '--stage', '--', manifestPath], { cwd: repository, encoding: 'utf8' },
+  ).trim();
+  assert.match(manifestIndexEntry, /^100644 [a-f0-9]+ 0\tskills\/snapshots\.json$/);
+
+  for (const name of expectedSkills) {
+    const prefix = `skills/${name}/`;
+    const expectedPaths = Object.keys(manifest.skills[name].files)
+      .map((relative) => `${prefix}${relative}`)
+      .sort();
+    const committed = treeEntries(name);
+    const tracked = indexEntries(name);
+
+    assert.deepEqual(committed.map(({ file }) => file).sort(), expectedPaths, `${name} commit tree differs`);
+    assert.deepEqual(tracked.map(({ file }) => file).sort(), expectedPaths, `${name} tracked files differ`);
+
+    const trackedByPath = new Map(tracked.map((entry) => [entry.file, entry]));
+    for (const entry of committed) {
+      assert.equal(entry.mode, '100644', `${entry.file} immutable mode must be a regular non-executable file`);
+      assert.equal(entry.type, 'blob', `${entry.file} immutable entry must be a blob`);
+
+      const indexEntry = trackedByPath.get(entry.file);
+      assert.equal(indexEntry.mode, '100644', `${entry.file} current tracked mode must be 100644`);
+      assert.equal(indexEntry.stage, '0', `${entry.file} must be an ordinary tracked file`);
+      assert.equal(indexEntry.object, entry.object, `${entry.file} index blob differs from snapshot commit`);
+
+      const relative = entry.file.slice(prefix.length);
+      const currentBytes = fs.readFileSync(path.join(repository, entry.file));
+      const committedBytes = execFileSync('git', ['cat-file', 'blob', entry.object], { cwd: repository });
+      assert.deepEqual(committedBytes, currentBytes, `${entry.file} bytes differ from snapshot commit`);
+      assert.equal(sha256(committedBytes), manifest.skills[name].files[relative]);
     }
   }
 });
@@ -140,4 +216,18 @@ test('adapted skill dependencies use only LNX names', () => {
   const workflow = fs.readFileSync(path.join(skillsDirectory, 'nix-idea-to-mvp', 'SKILL.md'), 'utf8');
   for (const dependency of adaptedSkills) assert.match(workflow, new RegExp(`\\b${dependency}\\b`));
   assert.doesNotMatch(workflow, /load `(?:grill-me|grilling|grill-with-docs|domain-modeling|to-spec|writing-for-agents)`/i);
+});
+
+test('one self source pins commit 1 and selects seven globally unique names', () => {
+  const localSources = sources.filter((source) => source.repo === 'its-nix/kit');
+  assert.equal(localSources.length, 1);
+  assert.equal(localSources[0].ref, snapshotCommit);
+  assert.deepEqual([...localSources[0].skills].sort(), expectedSkills);
+
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repository, encoding: 'utf8' }).trim();
+  assert.notEqual(localSources[0].ref, head, 'self source must pin snapshot commit 1, not commit 2/HEAD');
+
+  const selected = sources.flatMap((source) => source.skills);
+  assert.equal(selected.length, 48);
+  assert.equal(new Set(selected).size, 48, 'all 48 selected skill names must be globally unique');
 });
