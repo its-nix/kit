@@ -42,7 +42,9 @@ function directoryHash(directory) {
   return hash.digest('hex');
 }
 
-function fixture(t, { cached = true, skills = ['sample-skill'], locked = cached } = {}) {
+function fixture(t, {
+  cached = true, skills = ['sample-skill'], locked = cached, selectFixtureSkills = true,
+} = {}) {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-harness-test-')));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const root = path.join(base, 'checkout with spaces');
@@ -52,7 +54,9 @@ function fixture(t, { cached = true, skills = ['sample-skill'], locked = cached 
   fs.mkdirSync(root); fs.mkdirSync(bin);
   fs.copyFileSync(path.join(repository, 'install.mjs'), path.join(root, 'install.mjs'));
   fs.writeFileSync(path.join(root, 'AGENTS.md'), 'Shared fixture instructions.\n');
+  fs.cpSync(path.join(repository, 'skills'), path.join(root, 'skills'), { recursive: true });
   fs.writeFileSync(path.join(root, 'sources.json'), JSON.stringify([
+    reviewedSource(),
     { repo: 'example/skills', ref: '1'.repeat(40), skills },
   ]));
   const skill = path.join(root, '.agents/skills/sample-skill');
@@ -82,14 +86,89 @@ function fixture(t, { cached = true, skills = ['sample-skill'], locked = cached 
       `process.exit(${fail ? 42 : 0});\n`;
     fs.writeFileSync(path.join(bin, name), program, { mode: 0o755 });
   }
+  const selectSkills = (args) => selectFixtureSkills && !args.includes('--skill')
+    ? [...args, ...skills.flatMap((name) => ['--skill', name])]
+    : args;
   function run(args = [], environment = {}) {
-    return spawnSync(process.execPath, [path.join(root, 'install.mjs'), ...args], {
+    return spawnSync(process.execPath, [path.join(root, 'install.mjs'), ...selectSkills(args)], {
       cwd: root, encoding: 'utf8',
       env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, HARNESS_TEST_LOG: log, ...environment },
     });
   }
+  function runWithUmask(args, mask) {
+    const selectedArgs = selectSkills(args);
+    return spawnSync('/bin/sh', ['-c', `umask ${mask.toString(8)}; exec "$@"`, 'sh',
+      process.execPath, path.join(root, 'install.mjs'), ...selectedArgs], {
+      cwd: root, encoding: 'utf8',
+      env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, HARNESS_TEST_LOG: log },
+    });
+  }
   const commands = () => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse) : [];
-  return { base, root, prefix, skill, bin, log, mock, run, commands };
+  return { base, root, prefix, skill, bin, log, mock, run, runWithUmask, commands };
+}
+
+const reviewedRef = 'da5f36fc4c470fa28ffdcab1a6c6aaa3750bded3';
+const reviewedNames = [
+  'lnx-domain-modeling', 'lnx-grill-me', 'lnx-grill-with-docs', 'lnx-grilling',
+  'lnx-to-spec', 'lnx-writing-for-agents', 'nix-idea-to-mvp',
+];
+
+function reviewedSource() {
+  return { repo: 'its-nix/kit', ref: reviewedRef, skills: [...reviewedNames] };
+}
+
+function setRegularFilesMode(directory, mode) {
+  for (const entryName of fs.readdirSync(directory)) {
+    const absolute = path.join(directory, entryName);
+    const entry = fs.lstatSync(absolute);
+    if (entry.isDirectory()) setRegularFilesMode(absolute, mode);
+    else if (entry.isFile()) fs.chmodSync(absolute, mode);
+  }
+}
+
+function reviewedFixture(t, { cached = false, external = false } = {}) {
+  const f = fixture(t, {
+    cached: false, skills: ['placeholder'], locked: false, selectFixtureSkills: false,
+  });
+  // A real Git checkout under umask 0002 commonly materializes 100644 blobs as
+  // physical 0664 files. Source validation must not confuse that with Git mode.
+  setRegularFilesMode(path.join(f.root, 'skills'), 0o664);
+  const sources = [reviewedSource()];
+  if (external) sources.push({ repo: 'example/skills', ref: '1'.repeat(40), skills: ['sample-skill'] });
+  fs.writeFileSync(path.join(f.root, 'sources.json'), JSON.stringify(sources));
+  if (cached) {
+    const entries = {};
+    for (const name of reviewedNames) {
+      const source = path.join(f.root, 'skills', name);
+      const destination = path.join(f.root, '.agents/skills', name);
+      fs.cpSync(source, destination, { recursive: true });
+      setRegularFilesMode(destination, 0o644);
+      entries[name] = { repo: 'its-nix/kit', ref: reviewedRef, sha256: directoryHash(destination) };
+    }
+    fs.writeFileSync(path.join(f.root, 'skills-lock.json'), `${JSON.stringify({ version: 2, skills: entries }, null, 2)}\n`);
+  }
+  return f;
+}
+
+function assertNoReviewedMutation(f, { lockBytes = null } = {}) {
+  assert.deepEqual(f.commands(), []);
+  if (lockBytes === null) assert.equal(fs.existsSync(path.join(f.root, 'skills-lock.json')), false);
+  else assert.equal(fs.readFileSync(path.join(f.root, 'skills-lock.json'), 'utf8'), lockBytes);
+  assert.equal(fs.existsSync(f.prefix), false);
+  assert.equal(fs.existsSync(path.join(f.root, '.nixkit-transaction.json')), false);
+  assert.equal(fs.existsSync(path.join(f.root, 'skills-lock.json.lock')), false);
+}
+
+function assertRegularFilesMode(directory, expectedMode) {
+  for (const entryName of fs.readdirSync(directory)) {
+    const absolute = path.join(directory, entryName);
+    const entry = fs.lstatSync(absolute);
+    if (entry.isDirectory()) assertRegularFilesMode(absolute, expectedMode);
+    else {
+      assert.equal(entry.isFile(), true, `${absolute} must be a regular file`);
+      assert.equal(entry.mode & 0o777, expectedMode, `${absolute} has the wrong mode`);
+    }
+  }
 }
 
 test('preview does not fetch, create destinations, or expose environment values', (t) => {
@@ -163,6 +242,248 @@ test('successful fetch installs links; cached rerun does not fetch again', (t) =
   assert.equal(f.commands().length, 1);
   assert.equal(fs.realpathSync(path.join(f.prefix, '.agents/skills/sample-skill')), f.skill);
   assert.equal(fs.existsSync(path.join(f.prefix, '.claude')), false);
+});
+
+test('reviewed source mode 0664 under umask 0002 publishes exact 0644 copies', (t) => {
+  const f = reviewedFixture(t); f.mock('npx', { fail: true });
+  const result = f.runWithUmask(['--apply', '--agent', 'hermes', '--prefix', f.prefix], 0o002);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(f.commands(), []);
+  assert.equal(fs.lstatSync(path.join(f.root, 'skills/snapshots.json')).mode & 0o777, 0o664);
+  for (const name of reviewedNames) {
+    const snapshot = path.join(f.root, 'skills', name);
+    assertRegularFilesMode(snapshot, 0o664);
+    assert.equal(
+      directoryHash(path.join(f.root, '.agents/skills', name)),
+      directoryHash(path.join(f.prefix, 'skills', name)),
+    );
+    assertRegularFilesMode(path.join(f.root, '.agents/skills', name), 0o644);
+    assertRegularFilesMode(path.join(f.prefix, 'skills', name), 0o644);
+  }
+});
+
+test('reviewed source binding fails closed before commands or mutation', async (t) => {
+  const cases = {
+    'duplicate empty self source': (sources) => sources.push({ repo: 'its-nix/kit', ref: reviewedRef, skills: [] }),
+    'duplicate overlapping self source': (sources) => sources.push({ repo: 'its-nix/kit', ref: reviewedRef, skills: ['lnx-grilling'] }),
+    'missing self source': (sources) => sources.splice(0),
+    'incomplete reviewed inventory': (sources) => sources[0].skills.pop(),
+    'different reviewed inventory': (sources) => { sources[0].skills[0] = 'different-skill'; },
+    'wrong self ref': (sources) => { sources[0].ref = 'f'.repeat(40); },
+    'wrong reviewed repo': (sources) => { sources[0].repo = 'attacker/kit'; },
+    'malformed self skills': (sources) => { sources[0].skills = null; },
+  };
+  for (const [label, mutate] of Object.entries(cases)) await t.test(label, (t) => {
+    const f = reviewedFixture(t); f.mock('npx', { fail: true });
+    const sourceFile = path.join(f.root, 'sources.json');
+    const sources = JSON.parse(fs.readFileSync(sourceFile, 'utf8'));
+    mutate(sources); fs.writeFileSync(sourceFile, JSON.stringify(sources));
+    const result = f.run(['--apply', '--agent', 'hermes', '--prefix', f.prefix]);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /reviewed|source/i);
+    assert.equal(fs.existsSync(path.join(f.root, '.agents')), false);
+    assertNoReviewedMutation(f);
+  });
+});
+
+test('reviewed manifest absence fails closed before preview, commands, or mutation', (t) => {
+  const f = reviewedFixture(t); f.mock('npx', { fail: true });
+  fs.rmSync(path.join(f.root, 'skills/snapshots.json'));
+  const result = f.run(['--agent', 'hermes', '--prefix', f.prefix]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /reviewed snapshot manifest is required/i);
+  assert.equal(result.stdout.includes('Preview only'), false);
+  assertNoReviewedMutation(f);
+});
+
+test('absent reviewed manifest and source fail closed before preview, commands, or mutation', (t) => {
+  const f = reviewedFixture(t);
+  for (const command of ['npx', 'brew', 'codex']) f.mock(command, { fail: true });
+  fs.rmSync(path.join(f.root, 'skills/snapshots.json'));
+  fs.writeFileSync(path.join(f.root, 'sources.json'), '[]');
+  const result = f.run([
+    '--apply', '--skills', '--tools', '--mcp', '--agent', 'codex',
+  ], { HOME: f.prefix });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /reviewed snapshot manifest is required/i);
+  assert.equal(result.stdout.includes('Applying installation'), false);
+  assert.equal(fs.existsSync(path.join(f.root, '.agents')), false);
+  assertNoReviewedMutation(f);
+});
+
+test('symlinked reviewed source paths fail closed before commands or mutation', async (t) => {
+  const cases = {
+    'skills ancestor': (f) => {
+      const skills = path.join(f.root, 'skills');
+      const outside = path.join(f.base, 'external-reviewed-skills');
+      fs.renameSync(skills, outside);
+      fs.symlinkSync(outside, skills, 'dir');
+      return [skills, path.join(outside, 'snapshots.json')];
+    },
+    'skill source': (f) => {
+      const skill = path.join(f.root, 'skills/lnx-grilling');
+      const outside = path.join(f.base, 'external-lnx-grilling');
+      fs.renameSync(skill, outside);
+      fs.symlinkSync(outside, skill, 'dir');
+      return [skill, path.join(outside, 'SKILL.md')];
+    },
+  };
+
+  for (const [label, replaceWithLink] of Object.entries(cases)) await t.test(label, (t) => {
+    const f = reviewedFixture(t); f.mock('npx', { fail: true });
+    const [link, externalFile] = replaceWithLink(f);
+    const result = f.run([
+      '--apply', '--agent', 'hermes', '--prefix', f.prefix, '--skill', 'lnx-grilling',
+    ]);
+
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /reviewed snapshot|symlink/i);
+    assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
+    assert.equal(fs.existsSync(externalFile), true);
+    assert.equal(fs.existsSync(path.join(f.root, '.agents')), false);
+    assertNoReviewedMutation(f);
+  });
+});
+
+test('reviewed source mode 0666 is normalized instead of propagated', (t) => {
+  const f = reviewedFixture(t); f.mock('npx', { fail: true });
+  const name = 'lnx-grilling';
+  const source = path.join(f.root, 'skills', name, 'SKILL.md');
+  fs.chmodSync(source, 0o666);
+  fs.chmodSync(path.join(f.root, 'skills/snapshots.json'), 0o666);
+  const result = f.runWithUmask([
+    '--apply', '--agent', 'hermes', '--prefix', f.prefix, '--skill', name,
+  ], 0o002);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.lstatSync(source).mode & 0o777, 0o666);
+  assertRegularFilesMode(path.join(f.root, '.agents/skills', name), 0o644);
+  assertRegularFilesMode(path.join(f.prefix, 'skills', name), 0o644);
+});
+
+test('reviewed cache mode 0666 is rejected before commands or mutation', (t) => {
+  const f = reviewedFixture(t, { cached: true }); f.mock('npx', { fail: true });
+  const cached = path.join(f.root, '.agents/skills/lnx-grilling/SKILL.md');
+  fs.chmodSync(cached, 0o666);
+  const lockFile = path.join(f.root, 'skills-lock.json');
+  const lockBytes = fs.readFileSync(lockFile, 'utf8');
+  const result = f.run([
+    '--apply', '--agent', 'hermes', '--prefix', f.prefix, '--skill', 'lnx-grill-me',
+  ]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /mode 0644/i);
+  assert.equal(fs.lstatSync(cached).mode & 0o777, 0o666);
+  assertNoReviewedMutation(f, { lockBytes });
+});
+
+test('reviewed Hermes destination mode 0666 is not accepted as identical', (t) => {
+  const f = reviewedFixture(t, { cached: true }); f.mock('npx', { fail: true });
+  const name = 'lnx-grilling';
+  const destination = path.join(f.prefix, 'skills', name);
+  fs.cpSync(path.join(f.root, '.agents/skills', name), destination, { recursive: true });
+  const destinationFile = path.join(destination, 'SKILL.md');
+  fs.chmodSync(destinationFile, 0o666);
+  const lockFile = path.join(f.root, 'skills-lock.json');
+  const lockBytes = fs.readFileSync(lockFile, 'utf8');
+  const result = f.run([
+    '--apply', '--agent', 'hermes', '--prefix', f.prefix, '--skill', name,
+  ]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Refusing to replace/);
+  assert.deepEqual(f.commands(), []);
+  assert.equal(fs.lstatSync(destinationFile).mode & 0o777, 0o666);
+  assert.equal(fs.readFileSync(lockFile, 'utf8'), lockBytes);
+  assert.equal(fs.existsSync(path.join(f.root, '.nixkit-transaction.json')), false);
+  assert.equal(fs.existsSync(path.join(f.root, 'skills-lock.json.lock')), false);
+});
+
+test('reviewed snapshot validation rejects local inventory, content, mode, and type changes before mutation', async (t) => {
+  const mutations = {
+    content: (directory) => fs.appendFileSync(path.join(directory, 'SKILL.md'), '\ntampered\n'),
+    unexpected: (directory) => fs.writeFileSync(path.join(directory, 'unexpected.txt'), 'unexpected'),
+    missing: (directory) => fs.rmSync(path.join(directory, 'SKILL.md')),
+    name: (directory) => {
+      const file = path.join(directory, 'SKILL.md');
+      const bytes = fs.readFileSync(file, 'utf8').replace('name: lnx-grilling', 'name: wrong-name');
+      fs.writeFileSync(file, bytes);
+      const manifestFile = path.join(path.dirname(directory), 'snapshots.json');
+      const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+      manifest.skills['lnx-grilling'].files['SKILL.md'] = createHash('sha256').update(bytes).digest('hex');
+      fs.writeFileSync(manifestFile, JSON.stringify(manifest));
+    },
+    executable: (directory) => fs.chmodSync(path.join(directory, 'SKILL.md'), 0o755),
+    symlink: (directory) => {
+      fs.rmSync(path.join(directory, 'SKILL.md'));
+      fs.symlinkSync('references/UPSTREAM.md', path.join(directory, 'SKILL.md'));
+    },
+    special: (directory) => {
+      const file = path.join(directory, 'SKILL.md');
+      fs.rmSync(file);
+      const created = spawnSync('mkfifo', [file], { encoding: 'utf8' });
+      assert.equal(created.status, 0, created.stderr);
+    },
+  };
+  for (const [label, mutate] of Object.entries(mutations)) await t.test(label, (t) => {
+    const f = reviewedFixture(t); f.mock('npx', { fail: true });
+    mutate(path.join(f.root, 'skills', 'lnx-grilling'));
+    const result = f.run(['--apply', '--agent', 'hermes', '--prefix', f.prefix]);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /reviewed snapshot/i);
+    assert.deepEqual(f.commands(), []);
+    assert.equal(fs.existsSync(path.join(f.root, '.agents')), false);
+    assert.equal(fs.existsSync(path.join(f.root, 'skills-lock.json')), false);
+    assert.equal(fs.existsSync(f.prefix), false);
+    assert.equal(fs.existsSync(path.join(f.root, '.nixkit-transaction.json')), false);
+  });
+});
+
+test('reviewed cached bytes are checked against the manifest instead of a matching TOFU lock', (t) => {
+  const f = reviewedFixture(t, { cached: true }); f.mock('npx', { fail: true });
+  const cached = path.join(f.root, '.agents/skills/lnx-grilling/SKILL.md');
+  fs.appendFileSync(cached, '\nmalicious cached bytes\n');
+  const lockFile = path.join(f.root, 'skills-lock.json');
+  const lock = JSON.parse(fs.readFileSync(lockFile, 'utf8'));
+  lock.skills['lnx-grilling'].sha256 = directoryHash(path.dirname(cached));
+  const lockBytes = `${JSON.stringify(lock, null, 2)}\n`;
+  fs.writeFileSync(lockFile, lockBytes);
+  const result = f.run([
+    '--apply', '--agent', 'hermes', '--prefix', f.prefix, '--skill', 'lnx-grill-me',
+  ]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /reviewed snapshot/i);
+  assert.deepEqual(f.commands(), []);
+  assert.equal(fs.readFileSync(lockFile, 'utf8'), lockBytes);
+  assert.equal(fs.existsSync(f.prefix), false);
+  assert.equal(fs.existsSync(path.join(f.root, '.nixkit-transaction.json')), false);
+});
+
+test('mixed reviewed and external selection fetches only external names and rejects staged tampering', (t) => {
+  const f = reviewedFixture(t, { external: true });
+  const body = `
+const start=process.argv.indexOf('--skill')+1;
+const end=process.argv.indexOf('--agent');
+for(const skill of process.argv.slice(start,end)){
+  const folder=path.join(process.cwd(),'.agents/skills',skill);
+  fs.mkdirSync(folder,{recursive:true});
+  fs.writeFileSync(path.join(folder,'SKILL.md'),'---\\nname: '+skill+'\\ndescription: External.\\n---\\n');
+}
+const reviewed=path.join(process.cwd(),'.agents/skills/lnx-grilling/SKILL.md');
+if(fs.existsSync(reviewed))fs.appendFileSync(reviewed,'tampered in staging');
+`;
+  f.mock('npx', { body });
+  const result = f.run([
+    '--apply', '--agent', 'hermes', '--prefix', f.prefix,
+    '--skill', 'lnx-grilling', '--skill', 'sample-skill',
+  ]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /reviewed snapshot/i);
+  const commands = f.commands();
+  assert.equal(commands.length, 1);
+  assert.equal(commands[0].name, 'npx');
+  assert.ok(commands[0].args.includes('sample-skill'));
+  assert.equal(commands[0].args.includes('lnx-grilling'), false);
+  assert.equal(fs.existsSync(path.join(f.root, '.agents')), false);
+  assert.equal(fs.existsSync(path.join(f.root, 'skills-lock.json')), false);
+  assert.equal(fs.existsSync(f.prefix), false);
 });
 
 test('offline install fails clearly when a selected skill is missing', (t) => {
@@ -513,6 +834,7 @@ test('failed MCP registration occurs before skill destination commit', (t) => {
 test('later source fetch failure leaves cache and lock unchanged', (t) => {
   const f = fixture(t, { cached: false, skills: ['first-skill', 'second-skill'] });
   fs.writeFileSync(path.join(f.root, 'sources.json'), JSON.stringify([
+    reviewedSource(),
     { repo: 'example/first', ref: '1'.repeat(40), skills: ['first-skill'] },
     { repo: 'example/second', ref: '2'.repeat(40), skills: ['second-skill'] },
   ]));
@@ -795,7 +1117,10 @@ function localSourceFixture(t) {
   fs.mkdirSync(path.join(skill, 'scripts'), { recursive: true });
   fs.writeFileSync(path.join(skill, 'SKILL.md'), '---\nname: watch\ndescription: fixture\n---\n');
   fs.writeFileSync(path.join(skill, 'scripts/watch.py'), 'print("watch")\n');
-  fs.writeFileSync(path.join(f.root, 'sources.json'), JSON.stringify([{ local: 'skills', skills: ['watch'] }]));
+  fs.writeFileSync(path.join(f.root, 'sources.json'), JSON.stringify([
+    reviewedSource(),
+    { local: 'skills', skills: ['watch'] },
+  ]));
   return { ...f, localSkill: skill };
 }
 
@@ -894,11 +1219,15 @@ test('schema-v2 upstream lock remains unchanged beside a first local install', (
   fs.mkdirSync(localSkill, { recursive: true });
   fs.writeFileSync(path.join(localSkill, 'SKILL.md'), '---\nname: watch\ndescription: fixture\n---\n');
   fs.writeFileSync(path.join(f.root, 'sources.json'), JSON.stringify([
+    reviewedSource(),
     { repo: 'example/skills', ref: '1'.repeat(40), skills: ['sample-skill'] },
     { local: 'skills', skills: ['watch'] },
   ]));
   const lockPath = path.join(f.root, 'skills-lock.json'); const before = fs.readFileSync(lockPath);
-  const result = f.run(['--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix]);
+  const result = f.run([
+    '--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix,
+    '--skill', 'sample-skill', '--skill', 'watch',
+  ]);
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(fs.readFileSync(lockPath), before);
   assert.equal(JSON.parse(before).version, 2);

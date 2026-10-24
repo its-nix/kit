@@ -19,7 +19,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          # Snapshot integrity tests compare against an immutable historical commit.
+          # Snapshot-integrity tests compare against immutable historical commits.
           fetch-depth: 0
       - name: Set up Node.js
         uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b # v4.0.3
