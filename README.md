@@ -2,7 +2,7 @@
 
 The shared agent toolkit for [its-nix](https://github.com/its-nix).
 
-A curated, skills-first setup for Codex, OpenCode, Pi, and Claude Code. The focus is coding, research, recorded and generated video, web app design, and knowledge in Obsidian and Google Drive.
+A curated, skills-first setup for Codex, OpenCode, Pi, Claude Code, and Hermes. The focus is coding, research, recorded and generated video, web app design, and knowledge in Obsidian and Google Drive.
 
 Start with upstream skills and observe what earns its place. This repository has no custom skills, workflow directory, orchestration framework, or account service.
 
@@ -23,11 +23,17 @@ The exact 41 selected skills and their upstream commit SHAs are in [sources.json
 
 Upstream skills are downloaded into `.agents/skills/` and are **not committed** here. Git tracks the selection and revisions, rather than redistributing entire third-party collections. Each upstream retains its own terms. Existing cached skill files are left alone; the installer does not update them automatically.
 
+Applied installs also maintain the ignored runtime file `skills-lock.json` (schema version 2; remove an older local cache and lock before refetching). For each fetched cache entry it records the requested skill name, source repository, full commit SHA, and a deterministic SHA-256. The hash input starts with a version tag and uses explicit 64-bit length prefixes for every variable field, one-byte entry-type tags, fixed-width 32-bit mode fields containing the portable permission bits (`mode & 0777`), and—per regular file—its explicit 64-bit byte length plus SHA-256 content digest. Sorted relative paths, root/directory metadata, and symlink targets are included. This encoding is unambiguous even when names or bytes contain NUL-like delimiter sequences. Applied and offline installs validate the metadata before use, so an absent entry, changed source/ref, unsafe symlink, permission change, or dirty cache is rejected.
+
+Fetches remain in a private checkout-local staging directory until every staged skill and every requested destination has been validated. All cooperating applied skill/instruction installs are serialized by one interprocess guard; cache, lock, and destination commits use a durable transaction journal. A subsequent applied invocation recovers an interrupted transaction before reading the cache. Removal requires every recorded identity component to match: device, inode, type, a nonzero birth time when the filesystem supplies one, change time where it remains stable, and any recorded stable fingerprint. Rename plans omit change time because rename can alter it, but retain reliable birth time and record a type-specific fingerprint: symlink target; portable mode, size, and SHA-256 content for regular files; or a deterministic metadata/content tree hash for directories. The previous lock is restored only when the published lock has its full recorded identity, so a replacement with reused device/inode/type is preserved when its fingerprint differs. The guard records a random ownership token and process-start identity where `/proc` provides one. Dead or PID-reused owners are reclaimed, malformed records are reclaimed after ten minutes, and every otherwise live record has the same ten-minute maximum lease; ownership and identity are rechecked before unlinking.
+
+The lock describes the bytes returned by the first successful upstream installer fetch. The installer requests the reviewed GitHub commit URL but does not independently reconstruct and compare the Git tree, so the lock is **not cryptographic proof of Git provenance**. Review the pins in `sources.json` and the upstream fetch path separately; treat `skills-lock.json` as local first-fetch integrity metadata.
+
 ## Install
 
 Requirements: macOS or Linux, Bash, Node.js 24+, npm, and Git. Use your existing runtime manager. The optional tool installation uses an existing Homebrew installation on either platform; it does not install Homebrew or replace your Node runtime. Windows is not a supported installer target in v0.
 
-Clone the repository and keep the checkout at a stable path: installed skills are symlinks back to it.
+Clone the repository and keep the checkout at a stable path: the four original agents use symlinks back to it. Hermes receives detached directory snapshots instead; they do not track later cache changes, but they remain ordinary user-writable files rather than immutable storage.
 
 ```bash
 # Clone the private repository using your GitHub login.
@@ -43,6 +49,10 @@ cd kit
 # Link for all four agents (even if an agent will be installed later).
 ./install.sh --apply --skills
 
+# Copy one exact skill into the default Hermes home (~/.hermes).
+./install.sh --apply --skills --agent hermes \
+  --skill writing-plans
+
 # Optional: install the selected CLIs and the browser runtime.
 ./install.sh --apply --tools
 
@@ -50,13 +60,17 @@ cd kit
 ./install.sh --apply --mcp --agent codex --agent opencode
 ```
 
-The actions are independent. For example, `--tools` installs tools only; combine `--skills --tools --mcp` to request all three actions. With no action flags, `--skills` is selected. MCP setup skips missing agent executables and reports them. It fails if none of the selected agent CLIs is installed.
+The actions are independent. For example, `--tools` installs tools only; combine `--skills --tools --mcp` to request all three actions. With no action flags, `--skills` is selected. Repeat `--skill NAME` to select an exact subset; omitting it retains the backward-compatible default of all 41 skills. Unknown, duplicate, and malformed selectors fail before any mutation. The default agent set and `--agent all` remain Codex, OpenCode, Pi, and Claude Code. Hermes must be selected explicitly and cannot be mixed with native agent targets in one invocation because its profile-home semantics differ. MCP setup skips missing or unsupported agent executables and reports them. It fails if none of the selected agent CLIs is installed. In a combined invocation, staged skills and all destinations are validated before canonical cache/lock publication, and destination links and Hermes copies are deferred until tool and MCP commands succeed. A failure in that transaction restores the prior cache/lock state when the journaled identities still match; rerunning performs crash recovery first.
 
-Re-running the installer preserves existing skill files. Matching symlinks are left in place. A conflicting file, directory, or different symlink stops link installation before any links are changed. The installer never moves or replaces existing user files.
+Re-running the installer preserves existing skill files. Matching symlinks are left in place. For Hermes, an existing identical copied directory is also left untouched. The checkout root, `.agents`, `.agents/skills`, fetch staging, lock/guard/journal temporaries, cache publications, rollback paths, and destination ancestors are checked for symlink traversal immediately before mutation; a symlinked cache root is rejected. Hermes copies are staged and re-hashed against the lock immediately before commit, then final containment, identity, and hash are verified. A conflicting file, directory, or symlink (including a dangling one) stops the selected installation without replacing existing user files.
+
+### Local threat model
+
+NixKit protects against accidental conflicts, interrupted processes, stale locks, unsafe fetched symlinks, and common ancestor-swap races. It minimizes check/use windows, serializes cooperating NixKit installs, rechecks containment immediately before mutation, and rolls back only its recorded filesystem identities. Normal creation/write/fsync/close failures clean a newly created owned temporary after rechecking its observed identity. There remains a narrow hard-`SIGKILL`/power-loss window after an object is created but before its identity is durably added to the pre-recorded intent; recovery deliberately will not guess that an identity-less path is still owned, so a uniquely named lock temporary can remain and may be removed manually. Portable Node does not expose a complete descriptor-relative `openat`/`renameat` no-follow API for this recursive workflow, so these checks are not a sandbox against a malicious same-UID process. Such a process can rewrite the running script, its checkout, journal, destination ancestors, or user files and can race path operations; a local malicious same-UID process is outside the threat model. Run the installer only in a trusted user session from a trusted checkout; use OS-level isolation when the same UID is adversarial. Also avoid a single applied transaction lasting beyond the documented ten-minute guard lease.
 
 ### Instructions and discovery
 
-Codex, OpenCode, and current Pi discover skills under `~/.agents/skills/<name>/SKILL.md`. Claude Code gets links under `~/.claude/skills/<name>/SKILL.md`.
+Codex, OpenCode, and current Pi discover skills under `~/.agents/skills/<name>/SKILL.md`. Claude Code gets links under `~/.claude/skills/<name>/SKILL.md`. For `--agent hermes`, the default profile home is `~/.hermes`; an explicit `--prefix DIR` overrides that profile home. Each full skill directory is copied to the profile's `skills/<name>`; no symlink back to this checkout is created.
 
 The checked-in `AGENTS.md` applies when working in this repository. To use the same concise guidance globally:
 
@@ -66,10 +80,10 @@ The checked-in `AGENTS.md` applies when working in this repository. To use the s
 
 This additionally links to `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, `~/.pi/agent/AGENTS.md`, or `~/.claude/CLAUDE.md` for the selected agents. Existing instruction files are preserved; merge guidance manually if you already have one. The Claude destination also works with releases that do not discover `AGENTS.md` directly.
 
-`--prefix /some/directory` changes skill and instruction link destinations, which is useful for inspecting an installation in a temporary directory. It cannot redirect native MCP account configuration and cannot be combined with `--mcp`.
+`--prefix /some/directory` changes skill and instruction destinations, which is useful for inspecting an installation in a temporary directory. For Hermes specifically it is the profile home. It cannot redirect native MCP account configuration and cannot be combined with `--mcp`.
 
 ```bash
-# Offline link test after the upstream files have been downloaded.
+# Offline install after the upstream files and skills-lock.json have been populated.
 ./install.sh --apply --offline --prefix /tmp/my-harness-preview
 ```
 
@@ -134,15 +148,17 @@ Use `qmd embed` when you want semantic search. QMD searches selected local colle
 
 ## Updating and removal
 
-To update a source, review its upstream changes, change its SHA in `sources.json`, move aside only its associated directories under this checkout's `.agents/skills/`, and rerun skill installation. Global links continue pointing at the checkout. Cached files are intentionally not overwritten automatically.
+To update a source, review its upstream changes, change its SHA in `sources.json`, move aside only its associated directories under this checkout's `.agents/skills/`, remove their entries from the local `skills-lock.json`, and rerun skill installation. Global links continue pointing at the checkout; Hermes copies remain at the previously installed content until you move them aside and explicitly install the reviewed revision. Cached files and Hermes destinations are intentionally not overwritten automatically.
 
-To remove a skill, remove only its symlinks from the selected user skill directories, then remove its local cached directory and its entry in `sources.json`. Remove MCP entries with the native client's `mcp remove` command using the two managed names. Package removal is left to the original package manager, since those tools may be used outside this harness.
+To remove a skill, remove only its symlinks or Hermes copied directory from the selected user skill directories, then remove its local cached directory and its entry in `skills-lock.json` (and from `sources.json` when changing the curated selection). Remove MCP entries with the native client's `mcp remove` command using the two managed names. Package removal is left to the original package manager, since those tools may be used outside this harness.
 
 ## Verification
 
 ```bash
-node --test tests/install.test.mjs
+npx -y node@24.22.1 --test tests/install.test.mjs
 bash -n install.sh
 ```
 
-Tests use temporary destinations and mock external commands to check dry runs, conflict preservation, repeat installs, download failure, package commands, and all four native MCP command shapes. They do not authenticate accounts or claim end-to-end behavior in all four agents. Before calling a version supported, test skill discovery, a real CLI task, and an authenticated MCP call in that agent.
+Tests use temporary destinations and mock external commands to check read-only previews, exact subsets, integrity validation, detached Hermes copies and conflicts, repeat installs, download failure, package commands, and all four native MCP command shapes. They do not authenticate accounts or claim end-to-end behavior in every agent. Before calling a version supported, test skill discovery, a real CLI task, and an authenticated MCP call in that agent.
+
+The checked-in SHA-pinned GitHub Actions workflow runs the full test suite and Bash syntax check with Node.js 24.22.1 on Linux and macOS.

@@ -2,17 +2,25 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash, randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
-const supportedAgents = ['codex', 'opencode', 'pi', 'claude-code'];
+const defaultAgents = ['codex', 'opencode', 'pi', 'claude-code'];
+const supportedAgents = [...defaultAgents, 'hermes'];
 const binary = { codex: 'codex', opencode: 'opencode', pi: 'pi', 'claude-code': 'claude' };
+const lockPath = path.join(root, 'skills-lock.json');
+const lockGuardPath = `${lockPath}.lock`;
+const journalPath = path.join(root, '.nixkit-transaction.json');
+const guardMaximumAgeMs = 10 * 60 * 1000;
 const options = {
   apply: false, skills: false, tools: false, mcp: false,
-  instructions: false, offline: false, prefix: os.homedir(), agents: [],
+  instructions: false, offline: false, prefix: os.homedir(), prefixExplicit: false,
+  agents: [], selectedSkills: [],
 };
 const fail = (message) => { throw new Error(message); };
+const sleepBuffer = new Int32Array(new SharedArrayBuffer(4));
 
 function help() {
   console.log(`Usage: ./install.sh [options]
@@ -20,23 +28,25 @@ function help() {
 Without --apply, print the plan without changing files or running installers.
 When no action is specified, --skills is selected.
 
-  --skills          Fetch pinned upstream skills and link them for selected agents
+  --skills          Fetch pinned upstream skills and install them for selected agents
+  --skill NAME      Install one exact skill; repeat to select a subset (default: all)
   --tools           Install the selected CLIs using Homebrew, npm, and uv
   --mcp             Register Supermemory and Exa with installed agent CLIs
-  --instructions    Also link AGENTS.md into the selected agents' user instructions
-  --agent NAME      codex, opencode, pi, claude-code, or all; repeat to select several
-  --prefix DIR      Destination home for skill/instruction links (default: your home)
-  --offline         Use already downloaded skill files; do not invoke npx
+  --instructions    Also link AGENTS.md into supported agents' user instructions
+  --agent NAME      codex, opencode, pi, claude-code, hermes, or all; repeat as needed
+  --prefix DIR      Destination home (default: your home; Hermes: ~/.hermes)
+  --offline         Use integrity-validated cached skill files; do not invoke npx
   --apply           Execute the plan
   --help            Show this help
 
 Examples:
   ./install.sh
+  ./install.sh --apply --skills --agent hermes --skill writing-plans
   ./install.sh --apply --skills --agent codex --agent opencode
   ./install.sh --apply --tools
   ./install.sh --apply --mcp --agent codex
 
---prefix changes link destinations only. MCP registration uses the current
+--prefix changes skill/instruction destinations only. MCP registration uses the current
 user's native agent configuration, so it cannot be combined with --prefix.
 Existing conflicting files and links are never replaced.`);
 }
@@ -47,22 +57,28 @@ function parse(args) {
     if (arg === '--help' || arg === '-h') { help(); return false; }
     if (['--apply', '--skills', '--tools', '--mcp', '--instructions', '--offline'].includes(arg)) {
       options[arg.slice(2)] = true;
-    } else if (arg === '--agent' || arg === '--prefix') {
+    } else if (arg === '--agent' || arg === '--prefix' || arg === '--skill') {
       const value = args[++index];
       if (!value || value.startsWith('--')) fail(`Missing value for ${arg}`);
-      if (arg === '--prefix') options.prefix = path.resolve(value);
-      else if (value === 'all') options.agents.push(...supportedAgents);
+      if (arg === '--prefix') { options.prefix = path.resolve(value); options.prefixExplicit = true; }
+      else if (arg === '--skill') options.selectedSkills.push(value);
+      else if (value === 'all') options.agents.push(...defaultAgents);
       else if (supportedAgents.includes(value)) options.agents.push(value);
       else fail(`Unknown agent: ${value}`);
     } else fail(`Unknown option: ${arg}`);
   }
   if (!options.skills && !options.tools && !options.mcp) options.skills = true;
-  options.agents = [...new Set(options.agents.length ? options.agents : supportedAgents)];
+  options.agents = [...new Set(options.agents.length ? options.agents : defaultAgents)];
+  const hasHermes = options.agents.includes('hermes');
+  const hasNative = options.agents.some((agent) => agent !== 'hermes');
+  if (hasHermes && hasNative) fail('Hermes and native agent targets cannot be mixed; run separate commands because --prefix has different home semantics.');
+  if (hasHermes && !options.prefixExplicit) options.prefix = path.join(os.homedir(), '.hermes');
   if (options.mcp && options.prefix !== os.homedir()) fail('--mcp cannot be combined with a different --prefix');
   return true;
 }
 
 function available(command) {
+  if (!command) return false;
   return (process.env.PATH ?? '').split(path.delimiter).some((directory) => {
     try { fs.accessSync(path.join(directory, command), fs.constants.X_OK); return true; }
     catch { return false; }
@@ -77,19 +93,621 @@ function run(command, args, cwd = root) {
   if (result.status !== 0) fail(`${command} failed (${result.signal ?? result.status}); fix the reported error and rerun`);
 }
 
+function lstat(destination) {
+  try { return fs.lstatSync(destination); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+}
+
+function isContained(parent, child) {
+  const relative = path.relative(parent, child);
+  return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
+}
+
+function assertDirectoryNotLink(directory, label) {
+  const entry = lstat(directory);
+  if (!entry) return false;
+  if (entry.isSymbolicLink() || !entry.isDirectory()) fail(`Unsafe ${label}: ${directory} must be a real directory, not a symlink or file.`);
+  return true;
+}
+
+function assertNoSymlinkPath(base, target, label, { allowMissing = true, includeTarget = true } = {}) {
+  const resolvedBase = path.resolve(base);
+  const resolvedTarget = path.resolve(target);
+  if (!isContained(resolvedBase, resolvedTarget)) fail(`Refusing ${label} outside its containment root: ${resolvedTarget}`);
+  const endpoint = includeTarget ? resolvedTarget : path.dirname(resolvedTarget);
+  const parts = path.relative(resolvedBase, endpoint).split(path.sep).filter(Boolean);
+  let current = resolvedBase;
+  const baseEntry = lstat(current);
+  if (!baseEntry || baseEntry.isSymbolicLink() || !baseEntry.isDirectory()) fail(`Unsafe ${label} root: ${current} must be a real directory.`);
+  const realBase = fs.realpathSync(current);
+  for (const part of parts) {
+    current = path.join(current, part);
+    const entry = lstat(current);
+    if (!entry) {
+      if (allowMissing) return;
+      fail(`Missing ${label}: ${current}`);
+    }
+    if (entry.isSymbolicLink()) fail(`Unsafe ${label}: symlink component ${current}.`);
+    if (current !== resolvedTarget || !includeTarget) {
+      if (!entry.isDirectory()) fail(`Unsafe ${label}: non-directory ancestor ${current}.`);
+      if (!isContained(realBase, fs.realpathSync(current))) fail(`${label} escapes containment root: ${current}`);
+    }
+  }
+}
+
+function assertRepositoryMutationPath(target, label, options = {}) {
+  assertNoSymlinkPath(root, target, label, options);
+}
+
+// Creates only at/below the user-selected prefix, then checks every such component.
+function ensureSafeDirectory(directory) {
+  const prefix = path.resolve(options.prefix);
+  const target = path.resolve(directory);
+  if (!isContained(prefix, target)) fail(`Refusing destination outside prefix: ${target}`);
+  if (!assertDirectoryNotLink(prefix, 'destination prefix')) fs.mkdirSync(prefix, { recursive: true });
+  assertDirectoryNotLink(prefix, 'destination prefix');
+  const realPrefix = fs.realpathSync(prefix);
+  const relative = path.relative(prefix, target);
+  let current = prefix;
+  for (const component of relative.split(path.sep).filter(Boolean)) {
+    current = path.join(current, component);
+    if (!lstat(current)) fs.mkdirSync(current);
+    assertDirectoryNotLink(current, 'destination ancestor');
+    if (!isContained(realPrefix, fs.realpathSync(current))) fail(`Destination escapes selected prefix: ${current}`);
+  }
+  return realPrefix;
+}
+
+function checkSafeDestination(destination) {
+  const prefix = path.resolve(options.prefix);
+  const target = path.resolve(destination);
+  if (!isContained(prefix, target)) fail(`Refusing destination outside prefix: ${target}`);
+  if (!lstat(prefix)) return;
+  assertDirectoryNotLink(prefix, 'destination prefix');
+  const realPrefix = fs.realpathSync(prefix);
+  let current = prefix;
+  for (const component of path.relative(prefix, path.dirname(target)).split(path.sep).filter(Boolean)) {
+    current = path.join(current, component);
+    if (!lstat(current)) break;
+    assertDirectoryNotLink(current, 'destination ancestor');
+    if (!isContained(realPrefix, fs.realpathSync(current))) fail(`Destination escapes selected prefix: ${destination}`);
+  }
+}
+
 function checkLink(source, destination) {
-  let entry;
-  try { entry = fs.lstatSync(destination); }
-  catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  checkSafeDestination(destination);
+  const entry = lstat(destination);
+  if (!entry) return;
   if (entry.isSymbolicLink() && path.resolve(path.dirname(destination), fs.readlinkSync(destination)) === source) return;
   fail(`Refusing to replace ${destination}. Keep it, or move it aside yourself before installing this link.`);
 }
 
-function link(source, destination) {
-  checkLink(source, destination);
-  if (fs.existsSync(destination)) return;
-  fs.mkdirSync(path.dirname(destination), { recursive: true });
-  fs.symlinkSync(source, destination);
+function hashField(hash, value) {
+  const bytes = Buffer.isBuffer(value) ? value : Buffer.from(value);
+  const length = Buffer.alloc(8); length.writeBigUInt64BE(BigInt(bytes.length));
+  hash.update(length); hash.update(bytes);
+}
+
+function portableMode(entry) { return entry.mode & 0o777; }
+
+// Versioned, length-delimited serialization of paths, types, portable modes,
+// file lengths/digests, and symlink targets. Root metadata is included too.
+function directoryHash(directory) {
+  const hash = createHash('sha256');
+  hash.update('nixkit-directory-hash-v2\0');
+  function record(type, relative, entry, payload = null) {
+    hash.update(Buffer.from([type]));
+    hashField(hash, relative);
+    const mode = Buffer.alloc(4); mode.writeUInt32BE(portableMode(entry)); hash.update(mode);
+    if (payload !== null) hashField(hash, payload);
+  }
+  function visit(current, relative = '') {
+    for (const name of fs.readdirSync(current).sort()) {
+      const absolute = path.join(current, name);
+      const child = relative ? `${relative}/${name}` : name;
+      const entry = fs.lstatSync(absolute);
+      if (entry.isDirectory()) { record(1, child, entry); visit(absolute, child); }
+      else if (entry.isFile()) {
+        const bytes = fs.readFileSync(absolute);
+        const length = Buffer.alloc(8); length.writeBigUInt64BE(BigInt(bytes.length));
+        record(2, child, entry, Buffer.concat([length, createHash('sha256').update(bytes).digest()]));
+      } else if (entry.isSymbolicLink()) record(3, child, entry, fs.readlinkSync(absolute));
+      else fail(`Unsupported entry in cached skill: ${absolute}`);
+    }
+  }
+  record(1, '', fs.lstatSync(directory));
+  visit(directory);
+  return hash.digest('hex');
+}
+
+function validateSkillTree(directory, name) {
+  const rootEntry = lstat(directory);
+  if (!rootEntry?.isDirectory() || rootEntry.isSymbolicLink()) fail(`Cached skill files missing or unsafe: ${name}`);
+  const resolvedRoot = path.resolve(directory);
+  function visit(current) {
+    for (const entryName of fs.readdirSync(current)) {
+      const absolute = path.join(current, entryName);
+      const entry = fs.lstatSync(absolute);
+      if (entry.isDirectory()) visit(absolute);
+      else if (entry.isSymbolicLink()) {
+        const target = fs.readlinkSync(absolute);
+        if (path.isAbsolute(target)) fail(`Unsafe absolute symlink in skill ${name}: ${absolute}`);
+        const resolved = path.resolve(path.dirname(absolute), target);
+        if (!isContained(resolvedRoot, resolved)) fail(`Symlink escapes skill root ${name}: ${absolute}`);
+      } else if (!entry.isFile()) fail(`Unsupported entry in cached skill: ${absolute}`);
+    }
+  }
+  visit(directory);
+  if (!lstat(path.join(directory, 'SKILL.md'))?.isFile()) fail(`Cached skill files missing: ${name}`);
+}
+
+function exactKeys(value, expected) {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    && Object.keys(value).sort().join('\0') === [...expected].sort().join('\0');
+}
+
+function readLock() {
+  assertRepositoryMutationPath(lockPath, 'integrity lock', { includeTarget: false });
+  if (!lstat(lockPath)) return null;
+  if (lstat(lockPath).isSymbolicLink() || !lstat(lockPath).isFile()) fail('Unsafe integrity lock path.');
+  try {
+    const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+    if (!exactKeys(lock, ['version', 'skills']) || lock.version !== 2
+        || !lock.skills || typeof lock.skills !== 'object' || Array.isArray(lock.skills)) fail('Invalid integrity lock format.');
+    for (const [name, entry] of Object.entries(lock.skills)) {
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || !exactKeys(entry, ['repo', 'ref', 'sha256'])
+          || !/^[\w.-]+\/[\w.-]+$/.test(entry.repo) || !/^[a-f0-9]{40}$/.test(entry.ref)
+          || !/^[a-f0-9]{64}$/.test(entry.sha256)) fail('Invalid integrity lock format.');
+    }
+    return lock;
+  } catch (error) {
+    if (error.message === 'Invalid integrity lock format.') throw error;
+    fail(`Invalid integrity lock: ${error.message}`);
+  }
+}
+
+function validateIntegrity(names, sourceBySkill, skillsRoot, lock) {
+  assertRepositoryMutationPath(path.join(root, '.agents'), 'cache ancestor');
+  assertRepositoryMutationPath(skillsRoot, 'cache root');
+  if (!lock) fail(`Missing integrity/provenance lock ${lockPath}. Remove untrusted cached skills and fetch them online.`);
+  for (const name of names) {
+    const source = sourceBySkill.get(name);
+    const entry = lock.skills[name];
+    if (!entry) fail(`Missing integrity lock entry for ${name}.`);
+    if (entry.repo !== source.repo || entry.ref !== source.ref) fail(`Integrity/provenance metadata mismatch for ${name}: expected ${source.repo}@${source.ref}.`);
+    const directory = path.join(skillsRoot, name);
+    validateSkillTree(directory, name);
+    const actual = directoryHash(directory);
+    if (entry.sha256 !== actual) fail(`Content hash mismatch for ${name}: cached skill does not match its integrity lock.`);
+  }
+}
+
+function syncDirectory(directory) {
+  try { const fd = fs.openSync(directory, 'r'); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); } }
+  catch (error) { if (!['EINVAL', 'ENOTSUP', 'EISDIR'].includes(error.code)) throw error; }
+}
+
+function pathIdentity(target, { fingerprint = false } = {}) {
+  let stat;
+  try { stat = fs.lstatSync(target, { bigint: true }); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  const type = stat.isDirectory() ? 'directory' : stat.isSymbolicLink() ? 'symlink' : stat.isFile() ? 'file' : 'other';
+  const identity = { dev: stat.dev.toString(), ino: stat.ino.toString(), type };
+  // A nonzero birth time is stable across rename and distinguishes inode
+  // generations on filesystems that expose it. Directory ctime is omitted
+  // because populating the directory changes it before publication.
+  if (stat.birthtimeNs > 0n) identity.birthtimeNs = stat.birthtimeNs.toString();
+  if (type !== 'directory') identity.ctimeNs = stat.ctimeNs.toString();
+  if (fingerprint) {
+    if (type === 'symlink') identity.linkTarget = fs.readlinkSync(target);
+    else if (type === 'file') {
+      const bytes = fs.readFileSync(target);
+      identity.mode = Number(stat.mode & 0o777n);
+      identity.size = stat.size.toString();
+      identity.sha256 = createHash('sha256').update(bytes).digest('hex');
+    } else if (type === 'directory') identity.treeSha256 = directoryHash(target);
+  }
+  return identity;
+}
+
+function identityMatches(actual, expected) {
+  if (!actual || !expected || actual.dev !== expected.dev || actual.ino !== expected.ino || actual.type !== expected.type) return false;
+  for (const field of ['birthtimeNs', 'ctimeNs', 'linkTarget', 'mode', 'size', 'sha256', 'treeSha256']) {
+    if (Object.hasOwn(expected, field) && actual[field] !== expected[field]) return false;
+  }
+  return true;
+}
+
+function sameIdentity(target, expected) {
+  if (!expected) return false;
+  const fingerprint = ['linkTarget', 'mode', 'size', 'sha256', 'treeSha256'].some((field) => Object.hasOwn(expected, field));
+  try { return identityMatches(pathIdentity(target, { fingerprint }), expected); }
+  catch { return false; }
+}
+
+function plannedRenameIdentity(target) {
+  const identity = pathIdentity(target, { fingerprint: true });
+  if (!identity) fail(`Planned rename source disappeared: ${target}`);
+  const { ctimeNs: _ctimeNs, ...stable } = identity;
+  return stable;
+}
+
+function atomicWrite(file, contents, label) {
+  assertRepositoryMutationPath(file, label, { includeTarget: false });
+  const temporary = `${file}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
+  try {
+    assertRepositoryMutationPath(temporary, `${label} temporary`, { includeTarget: false });
+    const fd = fs.openSync(temporary, 'wx', 0o600);
+    try { fs.writeFileSync(fd, contents); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    assertRepositoryMutationPath(file, label, { includeTarget: false });
+    fs.renameSync(temporary, file);
+    syncDirectory(path.dirname(file));
+  } finally {
+    if (lstat(temporary) && !lstat(temporary).isSymbolicLink()) fs.rmSync(temporary, { force: true });
+  }
+}
+
+function writeLock(lock) { atomicWrite(lockPath, `${JSON.stringify(lock, null, 2)}\n`, 'integrity lock'); }
+function writeJournal(journal) { atomicWrite(journalPath, `${JSON.stringify(journal, null, 2)}\n`, 'transaction journal'); }
+
+function newJournal(previousLock) {
+  const journal = { version: 1, token: randomBytes(16).toString('hex'), previousLock, lockIdentity: null, objects: [] };
+  writeJournal(journal);
+  return journal;
+}
+
+function recordPlannedObject(journal, base, target, identity) {
+  const object = { base: path.resolve(base), path: path.resolve(target), identity };
+  journal.objects.push(object);
+  writeJournal(journal);
+  return object;
+}
+
+function createOwnedObject(journal, base, target, create) {
+  // Publish the intent first so recovery accepts a crash before creation. A
+  // null identity is deliberately non-removable until this process observes
+  // the created object and durably refreshes the journal.
+  const object = recordPlannedObject(journal, base, target, null);
+  let identity = null;
+  try {
+    create();
+    identity = pathIdentity(target);
+    if (!identity) fail(`Created transaction object disappeared before it could be journaled: ${target}`);
+    object.identity = identity;
+    writeJournal(journal);
+    return identity;
+  } catch (error) {
+    // A write/fsync/close failure may happen after open('wx') created the
+    // object but before create() returned. Capture a strong current identity
+    // in that case and remove only that exact object on this normal unwind.
+    let cleanupIdentity = null;
+    try { cleanupIdentity = pathIdentity(target, { fingerprint: true }); } catch {}
+    if (cleanupIdentity && (!identity || identityMatches(cleanupIdentity, identity))
+        && sameIdentity(target, cleanupIdentity)) {
+      fs.rmSync(target, { recursive: cleanupIdentity.type === 'directory', force: true });
+      syncDirectory(path.dirname(target));
+    }
+    throw error;
+  }
+}
+
+function removeOwnedObject(object) {
+  if (!isContained(object.base, object.path)) fail(`Unsafe recovery path outside recorded root: ${object.path}`);
+  assertNoSymlinkPath(object.base, object.path, 'transaction recovery path', { includeTarget: false });
+  if (!object.identity) return false;
+  if (!sameIdentity(object.path, object.identity)) return false;
+  fs.rmSync(object.path, { recursive: object.identity.type === 'directory', force: true });
+  syncDirectory(path.dirname(object.path));
+  return true;
+}
+
+function recoverTransaction() {
+  assertRepositoryMutationPath(journalPath, 'transaction journal', { includeTarget: false });
+  if (!lstat(journalPath)) return;
+  if (lstat(journalPath).isSymbolicLink() || !lstat(journalPath).isFile()) fail('Unsafe transaction journal.');
+  let journal;
+  try { journal = JSON.parse(fs.readFileSync(journalPath, 'utf8')); } catch (error) { fail(`Invalid transaction journal: ${error.message}`); }
+  if (!exactKeys(journal, ['version', 'token', 'previousLock', 'lockIdentity', 'objects']) || journal.version !== 1
+      || !/^[a-f0-9]{32}$/.test(journal.token) || !Array.isArray(journal.objects)
+      || (journal.previousLock !== null && typeof journal.previousLock !== 'string')) fail('Invalid transaction journal format.');
+  for (const object of [...journal.objects].reverse()) {
+    if (!exactKeys(object, ['base', 'path', 'identity']) || (object.identity !== null && typeof object.identity !== 'object')) fail('Invalid transaction journal object.');
+    removeOwnedObject(object);
+  }
+  if (journal.lockIdentity && sameIdentity(lockPath, journal.lockIdentity)) {
+    if (journal.previousLock === null) fs.rmSync(lockPath, { force: true });
+    else atomicWrite(lockPath, journal.previousLock, 'integrity lock');
+  }
+  assertRepositoryMutationPath(journalPath, 'transaction journal', { includeTarget: false });
+  fs.rmSync(journalPath, { force: true });
+  syncDirectory(root);
+}
+
+function processStartIdentity(pid) {
+  try {
+    const fields = fs.readFileSync(`/proc/${pid}/stat`, 'utf8').trim().split(' ');
+    return fields.length > 21 ? fields[21] : null;
+  } catch { return null; }
+}
+
+function processAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return error.code === 'EPERM'; }
+}
+
+function guardIsActive(owner, ageMs) {
+  if (!owner || !Number.isSafeInteger(owner.pid) || typeof owner.token !== 'string' || typeof owner.createdAt !== 'number') return false;
+  if (ageMs > guardMaximumAgeMs || !processAlive(owner.pid)) return false;
+  const currentStart = processStartIdentity(owner.pid);
+  return owner.processStart === null || currentStart === null || owner.processStart === currentStart;
+}
+
+function safelyUnlinkGuard(observedText, observedIdentity) {
+  assertRepositoryMutationPath(lockGuardPath, 'interprocess guard', { includeTarget: false });
+  try {
+    if (!sameIdentity(lockGuardPath, observedIdentity)) return false;
+    if (fs.readFileSync(lockGuardPath, 'utf8') !== observedText) return false;
+    fs.unlinkSync(lockGuardPath); syncDirectory(root); return true;
+  } catch (error) { if (error.code !== 'ENOENT') throw error; return false; }
+}
+
+function withLockGuard(callback) {
+  assertRepositoryMutationPath(lockGuardPath, 'interprocess guard', { includeTarget: false });
+  const token = randomBytes(16).toString('hex');
+  const owner = { pid: process.pid, processStart: processStartIdentity(process.pid), token, createdAt: Date.now() };
+  let fd;
+  let ownedIdentity;
+  for (let attempt = 0; attempt < 3000; attempt++) {
+    try {
+      assertRepositoryMutationPath(lockGuardPath, 'interprocess guard', { includeTarget: false });
+      fd = fs.openSync(lockGuardPath, 'wx', 0o600);
+      fs.writeFileSync(fd, `${JSON.stringify(owner)}\n`); fs.fsyncSync(fd); syncDirectory(root);
+      ownedIdentity = pathIdentity(lockGuardPath);
+      break;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      let observedText = ''; let observed = null; let observedIdentity = null; let ageMs = 0;
+      try {
+        observedText = fs.readFileSync(lockGuardPath, 'utf8');
+        observed = JSON.parse(observedText); observedIdentity = pathIdentity(lockGuardPath);
+        ageMs = Date.now() - fs.statSync(lockGuardPath).mtimeMs;
+      } catch {
+        try { observedIdentity = pathIdentity(lockGuardPath); ageMs = Date.now() - fs.statSync(lockGuardPath).mtimeMs; } catch {}
+      }
+      const validOwner = observed && Number.isSafeInteger(observed.pid) && typeof observed.token === 'string'
+        && typeof observed.createdAt === 'number' && Object.hasOwn(observed, 'processStart');
+      const stale = validOwner ? !guardIsActive(observed, ageMs) : ageMs > guardMaximumAgeMs;
+      if (stale) safelyUnlinkGuard(observedText, observedIdentity);
+      else Atomics.wait(sleepBuffer, 0, 0, 10);
+    }
+  }
+  if (fd === undefined) fail('Timed out waiting for the skill integrity lock.');
+  try { recoverTransaction(); return callback(); }
+  finally {
+    try { fs.closeSync(fd); }
+    finally {
+      try {
+        const text = fs.readFileSync(lockGuardPath, 'utf8');
+        const current = JSON.parse(text);
+        if (current.token === token) safelyUnlinkGuard(text, ownedIdentity);
+      } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
+  }
+}
+
+function maybeCrash(point) {
+  if (process.env.NIXKIT_TEST_CRASH === point) process.kill(process.pid, 'SIGKILL');
+}
+
+function maybeIoError(point) {
+  if (process.env.NIXKIT_TEST_ERROR === point) {
+    const error = new Error(`Injected I/O failure at ${point}`);
+    error.code = 'EIO';
+    throw error;
+  }
+}
+
+function ensureRepositoryDirectory(directory) {
+  assertRepositoryMutationPath(directory, 'cache directory');
+  const relative = path.relative(root, directory);
+  let current = root;
+  for (const component of relative.split(path.sep).filter(Boolean)) {
+    current = path.join(current, component);
+    if (!lstat(current)) fs.mkdirSync(current);
+    assertDirectoryNotLink(current, 'cache directory');
+  }
+}
+
+function publishLock(lock, journal) {
+  assertRepositoryMutationPath(lockPath, 'integrity lock', { includeTarget: false });
+  const temporary = `${lockPath}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
+  let fd;
+  createOwnedObject(journal, root, temporary, () => {
+    fd = fs.openSync(temporary, 'wx', 0o600);
+    try {
+      maybeIoError('lock-temp-after-open');
+      fs.writeFileSync(fd, `${JSON.stringify(lock, null, 2)}\n`); fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
+  });
+  journal.lockIdentity = plannedRenameIdentity(temporary);
+  writeJournal(journal);
+  assertRepositoryMutationPath(lockPath, 'integrity lock', { includeTarget: false });
+  fs.renameSync(temporary, lockPath); syncDirectory(root);
+  maybeCrash('after-lock-rename-before-journal-update');
+  journal.lockIdentity = pathIdentity(lockPath, { fingerprint: true }); writeJournal(journal);
+}
+
+function preflightDestinations(links, copies, sourceDirectories, lock) {
+  for (const [source, destination] of links) checkLink(source, destination);
+  for (const [source, destination, name] of copies) {
+    const candidate = sourceDirectories.get(name) ?? source;
+    checkHermesCopy(candidate, destination, lock.skills[name].sha256);
+  }
+}
+
+function fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, copies) {
+  assertRepositoryMutationPath(path.join(root, '.agents'), 'cache ancestor');
+  assertRepositoryMutationPath(skillsRoot, 'cache root');
+  const existing = names.filter((name) => lstat(path.join(skillsRoot, name)));
+  let lock = readLock();
+  if (existing.length) validateIntegrity(existing, sourceBySkill, skillsRoot, lock);
+  const missing = names.filter((name) => !lstat(path.join(skillsRoot, name)));
+  if (options.offline && missing.length) fail(`Offline skill files missing: ${missing.join(', ')}`);
+
+  const previousLock = lstat(lockPath) ? fs.readFileSync(lockPath, 'utf8') : null;
+  const journal = newJournal(previousLock);
+  let staging = null;
+  const sourceDirectories = new Map(names.map((name) => [name, path.join(skillsRoot, name)]));
+  try {
+    if (missing.length) {
+      if (!available('npx')) fail('Fetching missing skills requires npx. Install npm, or populate and validate the cache before using --offline.');
+      assertRepositoryMutationPath(root, 'fetch staging root', { allowMissing: false });
+      staging = path.join(root, `.nixkit-fetch-${randomBytes(8).toString('hex')}`);
+      createOwnedObject(journal, root, staging, () => fs.mkdirSync(staging, { mode: 0o700 }));
+      assertRepositoryMutationPath(staging, 'fetch staging directory', { allowMissing: false });
+      for (const source of selectedSources) {
+        const sourceMissing = source.skills.filter((name) => missing.includes(name));
+        if (!sourceMissing.length) continue;
+        run('npx', ['--yes', 'skills@1.7.2', 'add',
+          `https://github.com/${source.repo}/tree/${source.ref}`, '--skill', ...sourceMissing,
+          '--agent', 'codex', '--yes', '--copy'], staging);
+        assertNoSymlinkPath(staging, path.join(staging, '.agents'), 'fetch staging ancestor');
+        assertNoSymlinkPath(staging, path.join(staging, '.agents/skills'), 'fetch staging skills root');
+        for (const name of sourceMissing) {
+          const directory = path.join(staging, '.agents/skills', name);
+          if (!lstat(directory)) fail(`Upstream installer did not supply: ${name}`);
+          validateSkillTree(directory, name);
+          sourceDirectories.set(name, directory);
+        }
+      }
+    }
+
+    const prospective = lock ? structuredClone(lock) : { version: 2, skills: {} };
+    for (const name of missing) {
+      const source = sourceBySkill.get(name);
+      const staged = sourceDirectories.get(name);
+      validateSkillTree(staged, name);
+      prospective.skills[name] = { repo: source.repo, ref: source.ref, sha256: directoryHash(staged) };
+    }
+    for (const name of names) {
+      const source = sourceBySkill.get(name); const entry = prospective.skills[name];
+      if (!entry || entry.repo !== source.repo || entry.ref !== source.ref) fail(`Integrity/provenance metadata mismatch for ${name}.`);
+      validateSkillTree(sourceDirectories.get(name), name);
+      if (directoryHash(sourceDirectories.get(name)) !== entry.sha256) fail(`Content hash mismatch for ${name}.`);
+    }
+
+    // All known destination conflicts are rejected against the private staged
+    // bytes before the canonical cache or integrity lock can change.
+    preflightDestinations(links, copies, sourceDirectories, prospective);
+
+    try {
+      if (missing.length) {
+        ensureRepositoryDirectory(skillsRoot);
+        for (const name of missing) {
+          const destination = path.join(skillsRoot, name);
+          if (lstat(destination)) fail(`Cache destination appeared during serialized publication: ${name}`);
+          const staged = sourceDirectories.get(name);
+          const planned = recordPlannedObject(journal, root, destination, plannedRenameIdentity(staged));
+          assertRepositoryMutationPath(destination, 'cache publication', { includeTarget: false });
+          fs.renameSync(staged, destination); syncDirectory(skillsRoot);
+          planned.identity = pathIdentity(destination, { fingerprint: true }); writeJournal(journal);
+          sourceDirectories.set(name, destination);
+          maybeCrash('after-cache-publish');
+        }
+        publishLock(prospective, journal);
+        maybeCrash('after-lock-publish');
+      }
+      validateIntegrity(names, sourceBySkill, skillsRoot, prospective);
+      return { lock: prospective, journal };
+    } catch (error) {
+      recoverTransaction();
+      throw error;
+    }
+  } finally {
+    if (staging && lstat(staging) && !lstat(staging).isSymbolicLink()) fs.rmSync(staging, { recursive: true, force: true });
+  }
+}
+
+function checkHermesCopy(source, destination, expectedHash) {
+  checkSafeDestination(destination);
+  const entry = lstat(destination);
+  if (!entry) return;
+  if (entry.isDirectory() && !entry.isSymbolicLink() && lstat(path.join(destination, 'SKILL.md'))?.isFile()) {
+    try {
+      validateSkillTree(destination, path.basename(destination));
+      if (directoryHash(destination) === expectedHash) return;
+    } catch {}
+  }
+  fail(`Refusing to replace ${destination}. Hermes skill destinations must be absent or identical copied directories.`);
+}
+
+function commitDestinations(links, copies, lock, journal) {
+  try {
+    // Validate the entire selected set immediately before the first mutation.
+    for (const [source, destination] of links) checkLink(source, destination);
+    for (const [source, destination, name] of copies) checkHermesCopy(source, destination, lock.skills[name].sha256);
+
+    for (const [source, destination] of links) {
+      if (lstat(destination)) continue;
+      const parent = path.dirname(destination);
+      ensureSafeDirectory(parent);
+      checkLink(source, destination);
+      const temporary = path.join(parent, `.nixkit-link-${process.pid}-${randomBytes(6).toString('hex')}`);
+      checkSafeDestination(temporary);
+      createOwnedObject(journal, options.prefix, temporary, () => fs.symlinkSync(source, temporary));
+      const planned = recordPlannedObject(journal, options.prefix, destination, plannedRenameIdentity(temporary));
+      checkLink(source, destination);
+      checkSafeDestination(destination);
+      fs.renameSync(temporary, destination); syncDirectory(parent);
+      planned.identity = pathIdentity(destination, { fingerprint: true }); writeJournal(journal);
+      if (!sameIdentity(destination, planned.identity)) fail(`Destination identity changed during link commit: ${destination}`);
+    }
+    for (const [source, destination, name] of copies) {
+      const expectedHash = lock.skills[name].sha256;
+      checkHermesCopy(source, destination, expectedHash);
+      if (lstat(destination)) continue;
+      const parent = path.dirname(destination);
+      ensureSafeDirectory(parent);
+      validateSkillTree(source, name);
+      if (directoryHash(source) !== expectedHash) fail(`Content hash mismatch for ${name} before staging destination copy.`);
+      const stage = path.join(parent, `.nixkit-stage-${name}-${process.pid}-${randomBytes(6).toString('hex')}`);
+      checkSafeDestination(stage);
+      createOwnedObject(journal, options.prefix, stage, () => fs.mkdirSync(stage, { mode: 0o700 }));
+      fs.chmodSync(stage, portableMode(fs.lstatSync(source)));
+      for (const entry of fs.readdirSync(source)) {
+        fs.cpSync(path.join(source, entry), path.join(stage, entry), {
+          recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true,
+        });
+      }
+      validateSkillTree(stage, name);
+      if (directoryHash(stage) !== expectedHash) fail(`Staged copy hash mismatch for ${name}; cached bytes changed during copy.`);
+      checkHermesCopy(source, destination, expectedHash);
+      validateSkillTree(stage, name);
+      if (directoryHash(stage) !== expectedHash) fail(`Staged copy hash mismatch for ${name} before commit.`);
+      const planned = recordPlannedObject(journal, options.prefix, destination, plannedRenameIdentity(stage));
+      checkSafeDestination(destination);
+      fs.renameSync(stage, destination); syncDirectory(parent);
+      planned.identity = pathIdentity(destination, { fingerprint: true }); writeJournal(journal);
+      maybeCrash('after-destination-commit');
+      checkSafeDestination(destination);
+      if (!sameIdentity(destination, planned.identity)) fail(`Destination identity changed during Hermes commit: ${destination}`);
+      validateSkillTree(destination, name);
+      if (directoryHash(destination) !== expectedHash) fail(`Final Hermes destination hash mismatch for ${name}.`);
+    }
+  } catch (error) {
+    recoverTransaction();
+    throw error;
+  }
+}
+
+function finishTransaction(journal) {
+  assertRepositoryMutationPath(journalPath, 'transaction journal', { includeTarget: false });
+  if (lstat(journalPath)) {
+    const current = JSON.parse(fs.readFileSync(journalPath, 'utf8'));
+    if (current.token !== journal.token) fail('Transaction journal ownership changed before commit.');
+    fs.unlinkSync(journalPath); syncDirectory(root);
+  }
 }
 
 function instructionPath(agent) {
@@ -97,85 +715,95 @@ function instructionPath(agent) {
     codex: '.codex/AGENTS.md', opencode: '.config/opencode/AGENTS.md',
     pi: '.pi/agent/AGENTS.md', 'claude-code': '.claude/CLAUDE.md',
   };
-  return path.join(options.prefix, locations[agent]);
+  return locations[agent] ? path.join(options.prefix, locations[agent]) : null;
 }
 
 function main() {
   if (!parse(process.argv.slice(2))) return;
   if (Number(process.versions.node.split('.')[0]) < 24) fail('Node.js 24 or newer is required.');
   const sources = JSON.parse(fs.readFileSync(path.join(root, 'sources.json'), 'utf8'));
-  const names = sources.flatMap((source) => source.skills);
-  if (names.length !== new Set(names).size) fail('Duplicate skill name in sources.json');
+  const allNames = sources.flatMap((source) => source.skills);
+  if (allNames.length !== new Set(allNames).size) fail('Duplicate skill name in sources.json');
   for (const source of sources) {
     if (!/^[\w.-]+\/[\w.-]+$/.test(source.repo) || !/^[a-f0-9]{40}$/.test(source.ref)) fail('Each source needs a GitHub repository and a full commit SHA.');
     if (!source.skills.every((name) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name))) fail('Invalid skill name in sources.json');
   }
+  for (const name of options.selectedSkills) if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) fail(`Malformed skill selector: ${name}`);
+  if (options.selectedSkills.length !== new Set(options.selectedSkills).size) fail('Duplicate --skill selector.');
+  const unknown = options.selectedSkills.filter((name) => !allNames.includes(name));
+  if (unknown.length) fail(`Unknown skill: ${unknown.join(', ')}`);
+  const names = options.selectedSkills.length ? options.selectedSkills : allNames;
+  const selectedSet = new Set(names);
+  const selectedSources = sources.map((source) => ({ ...source, skills: source.skills.filter((name) => selectedSet.has(name)) })).filter((source) => source.skills.length);
+  const sourceBySkill = new Map(sources.flatMap((source) => source.skills.map((name) => [name, source])));
 
   const skillsRoot = path.join(root, '.agents/skills');
-  const skillExists = (name) => fs.existsSync(path.join(skillsRoot, name, 'SKILL.md'));
-  const destinations = [...new Set(options.agents.map((agent) => path.join(options.prefix,
+  const skillExists = (name) => lstat(path.join(skillsRoot, name, 'SKILL.md'))?.isFile() ?? false;
+  const nativeAgents = options.agents.filter((agent) => agent !== 'hermes');
+  const nativeDestinations = [...new Set(nativeAgents.map((agent) => path.join(options.prefix,
     agent === 'claude-code' ? '.claude/skills' : '.agents/skills')))];
+  const hermesDestination = options.agents.includes('hermes') ? path.join(options.prefix, 'skills') : null;
   const links = [];
+  const copies = [];
+  const skillMappings = [];
   if (options.skills) {
-    for (const directory of destinations) for (const name of names) {
-      const source = path.join(skillsRoot, name);
-      const destination = path.join(directory, name);
-      if (source !== destination) links.push([source, destination]);
+    for (const directory of nativeDestinations) for (const name of names) {
+      const source = path.join(skillsRoot, name); const destination = path.join(directory, name);
+      if (source !== destination) { links.push([source, destination]); skillMappings.push(['Link', name, source, destination]); }
+    }
+    if (hermesDestination) for (const name of names) {
+      const source = path.join(skillsRoot, name); const destination = path.join(hermesDestination, name);
+      copies.push([source, destination, name]); skillMappings.push(['Copy', name, source, destination]);
     }
   }
-  if (options.instructions) for (const agent of options.agents) links.push([path.join(root, 'AGENTS.md'), instructionPath(agent)]);
-  for (const pair of links) checkLink(...pair);
+  if (options.instructions) for (const agent of nativeAgents) {
+    const destination = instructionPath(agent);
+    if (destination) links.push([path.join(root, 'AGENTS.md'), destination]);
+  }
+
+  // Read-only preflight. Ancestors are checked again when writes occur.
+  if (lstat(options.prefix)) {
+    for (const pair of links) checkLink(...pair);
+    for (const [, destination] of copies) checkSafeDestination(destination);
+  }
 
   let mcpAgents = [];
   if (options.mcp) {
     mcpAgents = options.agents.filter((agent) => available(binary[agent]));
     const absent = options.agents.filter((agent) => !available(binary[agent]));
-    if (absent.length) console.log(`MCP registration skipped for absent CLIs: ${absent.join(', ')}`);
+    if (absent.length) console.log(`MCP registration skipped for absent or unsupported CLIs: ${absent.join(', ')}`);
     if (!mcpAgents.length) fail('No selected agent CLI is installed for MCP registration.');
   }
   if (options.apply && options.tools && !available('brew')) fail('--tools requires Homebrew on macOS or Linux. See README.md for manual alternatives.');
-  if (options.skills && options.offline) {
-    const missing = names.filter((name) => !skillExists(name));
-    if (missing.length) fail(`Offline skill files missing: ${missing.join(', ')}`);
-  }
-  console.log(options.apply ? 'Applying installation.' : 'Preview only. Add --apply to execute.');
 
-  if (options.tools) {
+  console.log(options.apply ? 'Applying installation.' : 'Preview only. Add --apply to execute.');
+  if (options.skills) {
+    console.log(`Selected ${names.length} skill${names.length === 1 ? '' : 's'}.`);
+    for (const source of selectedSources) console.log(`  Source ${source.repo}@${source.ref}: ${source.skills.join(', ')}`);
+    const destinations = [...nativeDestinations, ...(hermesDestination ? [hermesDestination] : [])];
+    console.log(`${hermesDestination && nativeDestinations.length === 0 ? 'Copy' : 'Install'} into: ${destinations.join(', ')}`);
+    for (const [action, name, sourcePath, destination] of skillMappings) {
+      const source = sourceBySkill.get(name);
+      console.log(`  ${action} ${source.repo}@${source.ref} ${sourcePath} -> ${destination}`);
+    }
+  }
+
+  const performTools = () => {
+    if (!options.tools) return;
     run('brew', ['install', 'git', 'gh', 'ripgrep', 'fd', 'jq', 'uv', 'ffmpeg', 'yt-dlp', 'whisper.cpp']);
     run('npm', ['install', '--global', 'agent-browser@0.39.1', 'ctx7@0.8.1', '@tobilu/qmd@2.8.3', '@googleworkspace/cli@0.22.5']);
     run('uv', ['tool', 'install', '--python', '3.12', 'auto-editor==29.3.1']);
     run('agent-browser', ['install']);
-  }
-  if (options.skills) {
-    if (!options.offline) for (const source of sources) {
-      const missing = source.skills.filter((name) => !skillExists(name));
-      if (missing.length) run('npx', ['--yes', 'skills@1.7.2', 'add',
-        `https://github.com/${source.repo}/tree/${source.ref}`, '--skill', ...missing,
-        '--agent', 'codex', '--yes', '--copy']);
-    }
-    console.log(`Link ${names.length} upstream skills into: ${destinations.join(', ')}`);
-    if (options.apply) {
-      const missing = names.filter((name) => !skillExists(name));
-      if (missing.length) fail(`Upstream installer did not supply: ${missing.join(', ')}`);
-    }
-  }
-  if (options.instructions) console.log(`Link shared instructions for: ${options.agents.join(', ')}`);
-  if (options.apply) for (const pair of links) link(...pair);
-
-  if (options.mcp) {
+  };
+  const performMcp = () => {
+    if (!options.mcp) return;
     for (const agent of mcpAgents) for (const [name, url] of [
-      ['harness-supermemory', 'https://mcp.supermemory.ai/mcp'],
-      ['harness-exa', 'https://mcp.exa.ai/mcp'],
+      ['harness-supermemory', 'https://mcp.supermemory.ai/mcp'], ['harness-exa', 'https://mcp.exa.ai/mcp'],
     ]) {
       if (options.apply && agent === 'claude-code') {
-        const existing = spawnSync('claude', ['mcp', 'get', name], {
-          cwd: os.homedir(), stdio: 'ignore', timeout: 15000,
-        });
+        const existing = spawnSync('claude', ['mcp', 'get', name], { cwd: os.homedir(), stdio: 'ignore', timeout: 15000 });
         if (existing.error) fail(`Could not check Claude MCP entry ${name}: ${existing.error.message}`);
-        if (existing.status === 0) {
-          console.log(`  Claude MCP entry ${name} already exists; preserving it.`);
-          continue;
-        }
+        if (existing.status === 0) { console.log(`  Claude MCP entry ${name} already exists; preserving it.`); continue; }
       }
       const args = agent === 'claude-code'
         ? ['mcp', 'add', '--transport', 'http', '--scope', 'user', name, url]
@@ -183,6 +811,31 @@ function main() {
       run(binary[agent], args, os.homedir());
     }
     console.log('Complete any requested OAuth flow in the native client. No credentials are stored in this repository.');
+  };
+
+  if (options.instructions) console.log(`Link shared instructions for: ${nativeAgents.join(', ') || 'no supported instruction target'}`);
+  if (options.apply && options.skills) {
+    withLockGuard(() => {
+      let transaction;
+      try {
+        transaction = fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, copies);
+        performTools(); performMcp();
+        validateIntegrity(names, sourceBySkill, skillsRoot, transaction.lock);
+        preflightDestinations(links, copies, new Map(), transaction.lock);
+        commitDestinations(links, copies, transaction.lock, transaction.journal);
+        finishTransaction(transaction.journal);
+      } catch (error) {
+        if (lstat(journalPath)) recoverTransaction();
+        throw error;
+      }
+    });
+  } else {
+    performTools(); performMcp();
+    if (options.apply && options.instructions) withLockGuard(() => {
+      const journal = newJournal(lstat(lockPath) ? fs.readFileSync(lockPath, 'utf8') : null);
+      try { commitDestinations(links, [], { skills: {} }, journal); finishTransaction(journal); }
+      catch (error) { if (lstat(journalPath)) recoverTransaction(); throw error; }
+    });
   }
   if (options.apply) console.log('Selected actions completed. Restart active agents to discover added skills.');
 }
