@@ -156,6 +156,92 @@ class DownloadTests(unittest.TestCase):
             self.assertIn(child_state, {"gone", "Z", "X"})
             self.assertFalse((run_dir / "media.mp4").exists())
 
+    def test_nonzero_leader_exit_quiesces_group_before_return(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = Path(directory) / "run"
+            run_dir.mkdir()
+            producer = Path(directory) / "producer.py"
+            producer.write_text(textwrap.dedent("""\
+                import os, pathlib, signal, subprocess, sys, time
+                root = pathlib.Path(sys.argv[1])
+                if len(sys.argv) == 3:
+                    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                    (root / 'child.pid').write_text(str(os.getpid()))
+                    (root / 'child.ready').write_text('ready')
+                    time.sleep(0.3)
+                    (root / 'media.mp4').write_bytes(b'recreated')
+                    time.sleep(30)
+                else:
+                    subprocess.Popen([sys.executable, __file__, str(root), 'child'])
+                    while not (root / 'child.ready').exists():
+                        time.sleep(0.005)
+                    (root / 'media.webm.part').write_bytes(b'partial')
+                    print('leader stdout')
+                    print('leader stderr', file=sys.stderr)
+                    raise SystemExit(7)
+            """), encoding="utf-8")
+
+            result = download.run_media_download(
+                [sys.executable, str(producer), str(run_dir)], run_dir,
+                timeout=5, max_bytes=64, poll_interval=0.01,
+            )
+            self.assertEqual(result.returncode, 7)
+            self.assertEqual(result.stdout.strip(), "leader stdout")
+            self.assertEqual(result.stderr.strip(), "leader stderr")
+            download._cleanup_owned_media(run_dir)
+
+            child_pid = int((run_dir / "child.pid").read_text())
+            time.sleep(0.5)
+            try:
+                child_state = Path(f"/proc/{child_pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+            except FileNotFoundError:
+                child_state = "gone"
+            self.assertIn(child_state, {"gone", "Z", "X"})
+            self.assertFalse((run_dir / "media.mp4").exists())
+
+    def test_zero_leader_exit_quiesces_group_before_return(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = Path(directory) / "run"
+            run_dir.mkdir()
+            producer = Path(directory) / "producer.py"
+            producer.write_text(textwrap.dedent("""\
+                import os, pathlib, signal, subprocess, sys, time
+                root = pathlib.Path(sys.argv[1])
+                if len(sys.argv) == 3:
+                    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                    (root / 'child.pid').write_text(str(os.getpid()))
+                    (root / 'child.ready').write_text('ready')
+                    time.sleep(0.3)
+                    (root / 'media.mp4').write_bytes(b'recreated')
+                    time.sleep(30)
+                else:
+                    subprocess.Popen([sys.executable, __file__, str(root), 'child'])
+                    while not (root / 'child.ready').exists():
+                        time.sleep(0.005)
+                    (root / 'media.mp4').write_bytes(b'complete')
+                    print('leader stdout')
+                    print('leader stderr', file=sys.stderr)
+            """), encoding="utf-8")
+
+            result = download.run_media_download(
+                [sys.executable, str(producer), str(run_dir)], run_dir,
+                timeout=5, max_bytes=64, poll_interval=0.01,
+            )
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(result.stdout.strip(), "leader stdout")
+            self.assertEqual(result.stderr.strip(), "leader stderr")
+            self.assertTrue((run_dir / "media.mp4").is_file())
+            download._cleanup_owned_media(run_dir)
+
+            child_pid = int((run_dir / "child.pid").read_text())
+            time.sleep(0.5)
+            try:
+                child_state = Path(f"/proc/{child_pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+            except FileNotFoundError:
+                child_state = "gone"
+            self.assertIn(child_state, {"gone", "Z", "X"})
+            self.assertFalse((run_dir / "media.mp4").exists())
+
     def test_nonzero_download_exit_cleans_media_partials_only(self):
         with tempfile.TemporaryDirectory() as directory:
             run_dir = Path(directory) / "run"

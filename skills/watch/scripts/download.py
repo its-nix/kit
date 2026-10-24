@@ -184,10 +184,10 @@ def run_media_download(cmd: list[str], run_dir: Path, *, timeout: int,
             _stop_process_group(process, pgid)
             _cleanup_owned_media(run_dir)
             raise
-        if failure is not None:
-            _stop_process_group(process, pgid)
-        else:
-            process.wait()
+        # process.poll() above reaps a completed leader, but descendants can
+        # remain in its isolated process group. Quiesce the captured group on
+        # every exit path before reading outputs or allowing their cleanup.
+        _stop_process_group(process, pgid)
 
         stdout_file.seek(0); stderr_file.seek(0)
         stdout = stdout_file.read().decode("utf-8", "replace")
