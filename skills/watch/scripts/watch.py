@@ -67,7 +67,7 @@ def execute(args: argparse.Namespace) -> tuple[dict, int]:
 
                 if not (transcript_only and cues):
                     try:
-                        media = fetch_media(args.source, run_dir)
+                        media = fetch_media(args.source, run_dir, duration=raw.get("duration"))
                     except RuntimeError as exc:
                         message = str(exc)
                         status["errors"].append(message)
@@ -119,9 +119,7 @@ def execute(args: argparse.Namespace) -> tuple[dict, int]:
             except (ValueError, RuntimeError, OSError, json.JSONDecodeError) as exc:
                 message = str(exc)
                 status["errors"].append(message)
-                visual_blocked = blocked(message)
-                access_blocked = access_blocked or visual_blocked
-                status["frames"] = {"state": "blocked" if visual_blocked else "error", "count": 0}
+                status["frames"] = {"state": "error", "count": 0}
 
         has_transcript = bool(cues)
         has_frames = bool(frame_list)

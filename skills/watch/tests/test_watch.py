@@ -34,6 +34,90 @@ class DownloadTests(unittest.TestCase):
             self.assertTrue(download.blocked(text))
         self.assertFalse(download.blocked("connection reset"))
 
+    def test_media_download_has_exact_size_and_duration_budgets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = Path(directory)
+
+            def downloaded(_cmd, **_kwargs):
+                (run_dir / "media.mp4").write_bytes(b"video")
+                return argparse.Namespace(returncode=0, stdout="", stderr="")
+
+            with patch.object(download, "run", side_effect=downloaded) as called:
+                media = download.fetch_media("https://youtu.be/x", run_dir)
+
+        self.assertEqual(media.name, "media.mp4")
+        self.assertEqual(called.call_args.args[0], [
+            "yt-dlp", "--ignore-config", "--no-update", "--no-playlist", "--no-cache-dir",
+            "--no-cookies", "--no-cookies-from-browser", "--proxy", "", "--socket-timeout", "15",
+            "--retries", "1", "--fragment-retries", "1", "--extractor-retries", "1",
+            "--no-plugin-dirs", "--no-exec", "--no-remote-components", "--js-runtimes", "node",
+            "--use-extractors", "youtube", "--match-filters",
+            f"duration <= {download.MAX_MEDIA_DURATION_SECONDS}",
+            "--max-filesize", str(download.MAX_MEDIA_BYTES), "--no-write-subs", "--no-write-auto-subs",
+            "-f", "bv*[height<=720]+ba/b[height<=720]", "--merge-output-format", "mp4", "-o",
+            str(run_dir / "media.%(ext)s"), "--", "https://youtu.be/x",
+        ])
+        self.assertEqual(called.call_args.kwargs["timeout"], 1800)
+
+    def test_oversized_media_is_removed_without_touching_other_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = Path(directory)
+            unrelated = run_dir / "keep.txt"
+            unrelated.write_text("keep", encoding="utf-8")
+
+            def downloaded(_cmd, **_kwargs):
+                media = run_dir / "media.mp4"
+                with media.open("wb") as output:
+                    output.truncate(download.MAX_MEDIA_BYTES + 1)
+                return argparse.Namespace(returncode=0, stdout="", stderr="")
+
+            with patch.object(download, "run", side_effect=downloaded), \
+                 self.assertRaisesRegex(RuntimeError, "2 GiB"):
+                download.fetch_media("https://youtu.be/x", run_dir)
+
+            self.assertFalse((run_dir / "media.mp4").exists())
+            self.assertEqual(unrelated.read_text(encoding="utf-8"), "keep")
+
+    def test_known_overlong_media_is_rejected_before_download(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(download, "run") as called:
+            with self.assertRaisesRegex(RuntimeError, "4-hour"):
+                download.fetch_media(
+                    "https://youtu.be/x", Path(directory),
+                    duration=download.MAX_MEDIA_DURATION_SECONDS + 1,
+                )
+        called.assert_not_called()
+
+
+class FrameTests(unittest.TestCase):
+    def test_keyframe_focus_falls_back_to_first_decoded_frame_in_range(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out_dir = Path(directory) / "frames"
+            commands = []
+
+            def ffmpeg(cmd, **_kwargs):
+                commands.append(cmd)
+                if "eq(pict_type\\,I)" in cmd[cmd.index("-vf") + 1]:
+                    return argparse.Namespace(returncode=0, stdout="", stderr="")
+                output = Path(cmd[-1].replace("%04d", "0001"))
+                output.write_bytes(b"decoded frame")
+                return argparse.Namespace(returncode=0, stdout="", stderr="pts_time:0.000000")
+
+            with patch.object(frames, "probe", return_value={
+                    "duration_seconds": 60.0, "width": 640, "height": 360, "has_video": True,
+                 }), patch.object(frames, "run", side_effect=ffmpeg):
+                found, meta = frames.extract(
+                    Path(directory) / "video.mp4", out_dir, strategy="keyframe",
+                    max_frames=3, start=20.0, end=21.0,
+                )
+
+        self.assertEqual(len(commands), 2)
+        self.assertIn("eq(n\\,0)", commands[1][commands[1].index("-vf") + 1])
+        self.assertEqual(commands[1][commands[1].index("-frames:v") + 1], "3")
+        self.assertEqual(found[0]["timestamp_seconds"], 20.0)
+        self.assertEqual(found[0]["reason"], "keyframe-fallback")
+        self.assertEqual(Path(found[0]["path"]).parent, out_dir)
+        self.assertEqual(meta["fallback"], "first-decoded-frame")
+
 
 class TranscriptTests(unittest.TestCase):
     def test_vtt_parser(self):
@@ -243,6 +327,30 @@ class ControlsTests(unittest.TestCase):
              patch.object(watch, "metadata", side_effect=RuntimeError("connection reset")):
             status, code = watch.execute(self.args("https://youtu.be/x", directory))
         self.assertEqual((status["status"], code), ("FAILED", watch.EXIT_FAILED))
+
+    def test_local_decoder_unavailable_is_failed_not_youtube_blocked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "video.mp4"
+            source.write_bytes(b"video")
+            with patch.object(watch, "transcribe", side_effect=RuntimeError("decoder unavailable")), \
+                 patch.object(watch, "extract", side_effect=RuntimeError("decoder unavailable")):
+                status, code = watch.execute(self.args(str(source), directory))
+        self.assertEqual((status["status"], code), ("FAILED", watch.EXIT_FAILED))
+        self.assertEqual(status["frames"], {"state": "error", "count": 0})
+        self.assertNotIn("Anonymous YouTube", status["message"])
+
+    def test_youtube_decoder_unavailable_is_failed_not_acquisition_blocked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            media = Path(directory) / "media.mp4"
+            media.write_bytes(b"video")
+            with patch.object(watch, "metadata", return_value={"title": "Example", "duration": 60}), \
+                 patch.object(watch, "fetch_caption", return_value=(None, None)), \
+                 patch.object(watch, "fetch_media", return_value=media), \
+                 patch.object(watch, "transcribe", side_effect=RuntimeError("decoder unavailable")), \
+                 patch.object(watch, "extract", side_effect=RuntimeError("decoder unavailable")):
+                status, code = watch.execute(self.args("https://youtu.be/x", directory))
+        self.assertEqual((status["status"], code), ("FAILED", watch.EXIT_FAILED))
+        self.assertEqual(status["frames"], {"state": "error", "count": 0})
 
     def test_partial_with_frames_exits_zero(self):
         with tempfile.TemporaryDirectory() as directory:
