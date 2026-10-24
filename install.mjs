@@ -287,12 +287,18 @@ function validateLocalSkillTree(directory, name) {
 }
 
 function sourceLabel(source) {
-  return Object.hasOwn(source, 'local') ? `local:${source.local}` : `${source.repo}@${source.ref}`;
+  if (Object.hasOwn(source, 'local')) return `local:${source.local}`;
+  return `${source.repo}@${source.ref}${source.path ? `:${source.path}` : ''}`;
 }
 
 function exactKeys(value, expected) {
   return value && typeof value === 'object' && !Array.isArray(value)
     && Object.keys(value).sort().join('\0') === [...expected].sort().join('\0');
+}
+
+function validRepositoryPath(value) {
+  return typeof value === 'string' && value.length > 0
+    && value.split('/').every((part) => part !== '.' && part !== '..' && /^[A-Za-z0-9_.-]+$/.test(part));
 }
 
 function readReviewedSnapshots(sources) {
@@ -414,8 +420,11 @@ function readLock() {
     if (!exactKeys(lock, ['version', 'skills']) || lock.version !== 2
         || !lock.skills || typeof lock.skills !== 'object' || Array.isArray(lock.skills)) fail('Invalid integrity lock format.');
     for (const [name, entry] of Object.entries(lock.skills)) {
-      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || !exactKeys(entry, ['repo', 'ref', 'sha256'])
+      const ordinary = exactKeys(entry, ['repo', 'ref', 'sha256']);
+      const scoped = exactKeys(entry, ['repo', 'ref', 'path', 'sha256']);
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || (!ordinary && !scoped)
           || !/^[\w.-]+\/[\w.-]+$/.test(entry.repo) || !/^[a-f0-9]{40}$/.test(entry.ref)
+          || (scoped && !validRepositoryPath(entry.path))
           || !/^[a-f0-9]{64}$/.test(entry.sha256)) fail('Invalid integrity lock format.');
     }
     return lock;
@@ -433,7 +442,7 @@ function validateIntegrity(names, sourceBySkill, skillsRoot, lock) {
     const source = sourceBySkill.get(name);
     const entry = lock.skills[name];
     if (!entry) fail(`Missing integrity lock entry for ${name}.`);
-    if (entry.repo !== source.repo || entry.ref !== source.ref) fail(`Integrity/provenance metadata mismatch for ${name}: expected ${source.repo}@${source.ref}.`);
+    if (entry.repo !== source.repo || entry.ref !== source.ref || (entry.path ?? null) !== (source.path ?? null)) fail(`Integrity/provenance metadata mismatch for ${name}: expected ${sourceLabel(source)}.`);
     const directory = path.join(skillsRoot, name);
     validateSkillTree(directory, name);
     const actual = directoryHash(directory);
@@ -752,7 +761,7 @@ function fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, 
         const sourceMissing = source.skills.filter((name) => externalMissing.includes(name));
         if (!sourceMissing.length) continue;
         run('npx', ['--yes', 'skills@1.7.2', 'add',
-          `https://github.com/${source.repo}/tree/${source.ref}`, '--skill', ...sourceMissing,
+          `https://github.com/${source.repo}/tree/${source.ref}${source.path ? `/${source.path}` : ''}`, '--skill', ...sourceMissing,
           '--agent', 'codex', '--yes', '--copy'], staging);
         assertNoSymlinkPath(staging, path.join(staging, '.agents'), 'fetch staging ancestor');
         assertNoSymlinkPath(staging, path.join(staging, '.agents/skills'), 'fetch staging skills root');
@@ -776,11 +785,17 @@ function fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, 
       const staged = sourceDirectories.get(name);
       if (reviewed?.names.has(name)) validateReviewedSnapshot(staged, name, reviewed, { published: true, pathRoot: root });
       else validateSkillTree(staged, name);
-      prospective.skills[name] = { repo: source.repo, ref: source.ref, sha256: directoryHash(staged) };
+      prospective.skills[name] = {
+        repo: source.repo,
+        ref: source.ref,
+        ...(source.path ? { path: source.path } : {}),
+        sha256: directoryHash(staged),
+      };
     }
     for (const name of names) {
       const source = sourceBySkill.get(name); const entry = prospective.skills[name];
-      if (!entry || entry.repo !== source.repo || entry.ref !== source.ref) fail(`Integrity/provenance metadata mismatch for ${name}.`);
+      if (!entry || entry.repo !== source.repo || entry.ref !== source.ref
+          || (entry.path ?? null) !== (source.path ?? null)) fail(`Integrity/provenance metadata mismatch for ${name}.`);
       if (reviewed?.names.has(name)) validateReviewedSnapshot(sourceDirectories.get(name), name, reviewed, { published: true, pathRoot: root });
       else validateSkillTree(sourceDirectories.get(name), name);
       if (directoryHash(sourceDirectories.get(name)) !== entry.sha256) fail(`Content hash mismatch for ${name}.`);
@@ -945,12 +960,13 @@ function main() {
   catch (error) { fail(`Invalid sources.json: ${error.message}`); }
   if (!Array.isArray(sources)) fail('sources.json must contain an array.');
   for (const source of sources) {
-    const github = exactKeys(source, ['repo', 'ref', 'skills']);
+    const github = exactKeys(source, ['repo', 'ref', 'skills']) || exactKeys(source, ['repo', 'ref', 'path', 'skills']);
     const local = exactKeys(source, ['local', 'skills']);
-    if (!github && !local) fail('Each source must be exactly {repo,ref,skills} or {local,skills}.');
+    if (!github && !local) fail('Each source must be exactly {repo,ref,skills}, {repo,ref,path,skills}, or {local,skills}.');
     if (!Array.isArray(source.skills) || source.skills.length === 0
         || !source.skills.every((name) => typeof name === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name))) fail('Invalid skill name in sources.json');
-    if (github && (!/^[\w.-]+\/[\w.-]+$/.test(source.repo) || !/^[a-f0-9]{40}$/.test(source.ref))) fail('Each GitHub source needs a repository and a full commit SHA.');
+    if (github && (!/^[\w.-]+\/[\w.-]+$/.test(source.repo) || !/^[a-f0-9]{40}$/.test(source.ref)
+        || (Object.hasOwn(source, 'path') && !validRepositoryPath(source.path)))) fail('Each GitHub source needs a repository, full commit SHA, and optional normalized repository path.');
     if (local) {
       if (typeof source.local !== 'string' || !source.local || path.isAbsolute(source.local)
           || path.normalize(source.local) !== source.local || source.local === '.' || source.local.startsWith(`..${path.sep}`)) fail('Local source paths must be normalized relative paths contained in the repository.');
