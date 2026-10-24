@@ -23,13 +23,15 @@ The exact 41 selected skills and their upstream commit SHAs are in [sources.json
 
 Upstream skills are downloaded into `.agents/skills/` and are **not committed** here. Git tracks the selection and revisions, rather than redistributing entire third-party collections. Each upstream retains its own terms. Existing cached skill files are left alone; the installer does not update them automatically.
 
-Applied installs also maintain the ignored runtime file `skills-lock.json`. For each fetched cache entry it records the skill name, source repository, full commit SHA, and a deterministic SHA-256 over the directory's sorted paths, file bytes, and symlink targets. Applied and offline installs validate this provenance before using cached content, so an absent entry, changed source/ref, or dirty cache is rejected. The lock is local cache metadata, not a replacement for the reviewed pins in `sources.json`.
+Applied installs also maintain the ignored runtime file `skills-lock.json`. For each fetched cache entry it records the requested skill name, source repository, full commit SHA, and a deterministic SHA-256 over sorted paths, entry types, executable permission bits, file bytes, and symlink targets. Applied and offline installs validate this integrity metadata before using cached content, so an absent entry, changed source/ref, unsafe symlink, permission change, or dirty cache is rejected. Fetches are staged, then cache and lock updates are serialized so a failed later source does not publish an earlier source and concurrent updates do not silently overwrite one another.
+
+The lock describes the bytes returned by the first successful upstream installer fetch. The installer requests the reviewed GitHub commit URL but does not independently reconstruct and compare the Git tree, so the lock is **not cryptographic proof of Git provenance**. Review the pins in `sources.json` and the upstream fetch path separately; treat `skills-lock.json` as local first-fetch integrity metadata.
 
 ## Install
 
 Requirements: macOS or Linux, Bash, Node.js 24+, npm, and Git. Use your existing runtime manager. The optional tool installation uses an existing Homebrew installation on either platform; it does not install Homebrew or replace your Node runtime. Windows is not a supported installer target in v0.
 
-Clone the repository and keep the checkout at a stable path: the four original agents use symlinks back to it. Hermes receives immutable, isolated directory copies instead.
+Clone the repository and keep the checkout at a stable path: the four original agents use symlinks back to it. Hermes receives detached directory snapshots instead; they do not track later cache changes, but they remain ordinary user-writable files rather than immutable storage.
 
 ```bash
 # Clone the private repository using your GitHub login.
@@ -56,9 +58,9 @@ cd kit
 ./install.sh --apply --mcp --agent codex --agent opencode
 ```
 
-The actions are independent. For example, `--tools` installs tools only; combine `--skills --tools --mcp` to request all three actions. With no action flags, `--skills` is selected. Repeat `--skill NAME` to select an exact subset; omitting it retains the backward-compatible default of all 41 skills. Unknown, duplicate, and malformed selectors fail before any mutation. The default agent set and `--agent all` remain Codex, OpenCode, Pi, and Claude Code. Hermes must be selected explicitly and cannot be mixed with native agent targets in one invocation because its profile-home semantics differ. MCP setup skips missing or unsupported agent executables and reports them. It fails if none of the selected agent CLIs is installed.
+The actions are independent. For example, `--tools` installs tools only; combine `--skills --tools --mcp` to request all three actions. With no action flags, `--skills` is selected. Repeat `--skill NAME` to select an exact subset; omitting it retains the backward-compatible default of all 41 skills. Unknown, duplicate, and malformed selectors fail before any mutation. The default agent set and `--agent all` remain Codex, OpenCode, Pi, and Claude Code. Hermes must be selected explicitly and cannot be mixed with native agent targets in one invocation because its profile-home semantics differ. MCP setup skips missing or unsupported agent executables and reports them. It fails if none of the selected agent CLIs is installed. In a combined invocation, destination links and Hermes copies are deferred until tool and MCP commands succeed. A successful fetch may still populate this checkout's local cache and lock before a later tool or MCP failure; rerunning safely reuses that validated cache.
 
-Re-running the installer preserves existing skill files. Matching symlinks are left in place. For Hermes, an existing byte-identical copied directory is also left untouched. A conflicting file, directory, or symlink (including a dangling one) stops the entire selected installation before any destination is changed. The installer never moves or replaces existing user files.
+Re-running the installer preserves existing skill files. Matching symlinks are left in place. For Hermes, an existing identical copied directory is also left untouched. Destination ancestors at and below the selected prefix must be real directories; symlinked ancestors are rejected. Hermes copies are staged and re-hashed against the lock immediately before commit, and a failed selected-set commit removes any destinations it created. A conflicting file, directory, or symlink (including a dangling one) stops the selected installation without replacing existing user files.
 
 ### Instructions and discovery
 
@@ -151,4 +153,6 @@ npx -y node@24.22.1 --test tests/install.test.mjs
 bash -n install.sh
 ```
 
-Tests use temporary destinations and mock external commands to check read-only previews, exact subsets, provenance validation, Hermes copy isolation and conflicts, repeat installs, download failure, package commands, and all four native MCP command shapes. They do not authenticate accounts or claim end-to-end behavior in every agent. Before calling a version supported, test skill discovery, a real CLI task, and an authenticated MCP call in that agent.
+Tests use temporary destinations and mock external commands to check read-only previews, exact subsets, integrity validation, detached Hermes copies and conflicts, repeat installs, download failure, package commands, and all four native MCP command shapes. They do not authenticate accounts or claim end-to-end behavior in every agent. Before calling a version supported, test skill discovery, a real CLI task, and an authenticated MCP call in that agent.
+
+The checked-in SHA-pinned GitHub Actions workflow runs the full test suite and Bash syntax check with Node.js 24.22.1 on Linux and macOS.

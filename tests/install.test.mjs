@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 
 const repository = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -16,8 +16,9 @@ function directoryHash(directory) {
       const absolute = path.join(current, name);
       const child = relative ? `${relative}/${name}` : name;
       const entry = fs.lstatSync(absolute);
-      if (entry.isDirectory()) { hash.update(`directory\0${child}\0`); visit(absolute, child); }
-      else if (entry.isFile()) { hash.update(`file\0${child}\0`); hash.update(fs.readFileSync(absolute)); hash.update('\0'); }
+      const executable = (entry.mode & 0o111).toString(8);
+      if (entry.isDirectory()) { hash.update(`directory\0${child}\0${executable}\0`); visit(absolute, child); }
+      else if (entry.isFile()) { hash.update(`file\0${child}\0${executable}\0`); hash.update(fs.readFileSync(absolute)); hash.update('\0'); }
       else if (entry.isSymbolicLink()) hash.update(`symlink\0${child}\0${fs.readlinkSync(absolute)}\0`);
       else throw new Error(`unsupported fixture entry: ${absolute}`);
     }
@@ -56,12 +57,13 @@ function fixture(t, { cached = true, skills = ['sample-skill'], locked = cached 
     }]));
     fs.writeFileSync(path.join(root, 'skills-lock.json'), `${JSON.stringify({ version: 1, skills: entries }, null, 2)}\n`);
   }
-  function mock(name, { fail = false, fetch = false, exists = false } = {}) {
+  function mock(name, { fail = false, fetch = false, exists = false, body = '' } = {}) {
     const program = `#!${process.execPath}\n` +
       `const fs = require('node:fs'); const path = require('node:path');\n` +
       `fs.appendFileSync(process.env.HARNESS_TEST_LOG, JSON.stringify({name:${JSON.stringify(name)},args:process.argv.slice(2)})+'\\n');\n` +
       (name === 'claude' ? `if(process.argv[3]==='get')process.exit(${exists ? 0 : 1});\n` : '') +
       (fetch ? `const folder=path.join(process.cwd(),'.agents/skills/sample-skill');fs.mkdirSync(folder,{recursive:true});fs.writeFileSync(path.join(folder,'SKILL.md'),'upstream fixture');\n` : '') +
+      body +
       `process.exit(${fail ? 42 : 0});\n`;
     fs.writeFileSync(path.join(bin, name), program, { mode: 0o755 });
   }
@@ -72,7 +74,7 @@ function fixture(t, { cached = true, skills = ['sample-skill'], locked = cached 
     });
   }
   const commands = () => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse) : [];
-  return { base, root, prefix, skill, log, mock, run, commands };
+  return { base, root, prefix, skill, bin, log, mock, run, commands };
 }
 
 test('preview does not fetch, create destinations, or expose environment values', (t) => {
@@ -210,7 +212,7 @@ test('tool installation invokes pinned package versions without linking skills',
   assert.deepEqual(commands[3].args, ['install']);
 });
 
-test('Hermes without --prefix installs under the isolated HOME .hermes profile', (t) => {
+test('Hermes without --prefix installs under the HOME .hermes profile', (t) => {
   const f = fixture(t);
   const home = path.join(f.base, 'isolated-home');
   fs.mkdirSync(home);
@@ -274,7 +276,7 @@ test('invalid skill provenance blocks combined MCP setup before any command or d
   assert.equal(fs.existsSync(home), false);
 });
 
-test('Hermes subset preview is read-only and reports every exact immutable source-to-destination mapping', (t) => {
+test('Hermes subset preview is read-only and reports every exact pinned source-to-destination mapping', (t) => {
   const f = fixture(t, { cached: false, skills: ['sample-skill', 'other-skill'] });
   f.mock('npx', { fail: true });
   const result = f.run([
@@ -305,7 +307,7 @@ test('unknown, duplicate, and malformed skill selectors fail before mutation', (
   }
 });
 
-test('Hermes installs isolated full-directory copies and repeat application is idempotent', (t) => {
+test('Hermes installs detached full-directory copies and repeat application is idempotent', (t) => {
   const f = fixture(t, { skills: ['sample-skill', 'other-skill'] });
   const args = ['--apply', '--offline', '--agent', 'hermes', '--skill', 'sample-skill', '--prefix', f.prefix];
   assert.equal(f.run(args).status, 0);
@@ -366,4 +368,161 @@ test('application rejects missing and mismatched provenance before destinations 
     assert.match(result.stderr, /provenance|hash/i);
     assert.equal(fs.existsSync(f.prefix), false);
   }
+});
+
+
+test('integrity hash includes executable permission bits', (t) => {
+  const f = fixture(t);
+  const file = path.join(f.skill, 'references/detail.txt');
+  fs.chmodSync(file, 0o755);
+  const result = f.run(['--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /hash/i);
+  assert.equal(fs.existsSync(f.prefix), false);
+});
+
+test('strict lock schema rejects extra, missing, and malformed fields', (t) => {
+  for (const mutate of [
+    (lock) => { lock.extra = true; },
+    (lock) => { delete lock.skills['sample-skill'].sha256; },
+    (lock) => { lock.skills['sample-skill'].sha256 = 'not-a-hash'; },
+    (lock) => { lock.skills['sample-skill'].extra = true; },
+  ]) {
+    const f = fixture(t);
+    const file = path.join(f.root, 'skills-lock.json');
+    const lock = JSON.parse(fs.readFileSync(file, 'utf8'));
+    mutate(lock); fs.writeFileSync(file, JSON.stringify(lock));
+    const result = f.run(['--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix]);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Invalid integrity lock format/);
+    assert.equal(fs.existsSync(f.prefix), false);
+  }
+});
+
+test('source symlinks may not be absolute or escape their skill root', (t) => {
+  for (const target of ['/etc/passwd', '../../outside.txt']) {
+    const f = fixture(t);
+    const link = path.join(f.skill, 'references/unsafe-link');
+    fs.symlinkSync(target, link);
+    const lockFile = path.join(f.root, 'skills-lock.json');
+    const lock = JSON.parse(fs.readFileSync(lockFile, 'utf8'));
+    lock.skills['sample-skill'].sha256 = directoryHash(f.skill);
+    fs.writeFileSync(lockFile, JSON.stringify(lock));
+    const result = f.run(['--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix]);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /symlink/i);
+    assert.equal(fs.existsSync(f.prefix), false);
+  }
+});
+
+test('symlinked destination ancestors are rejected without outside writes', (t) => {
+  const f = fixture(t);
+  const outside = path.join(f.base, 'outside');
+  fs.mkdirSync(f.prefix, { recursive: true });
+  fs.mkdirSync(outside);
+  fs.symlinkSync(outside, path.join(f.prefix, 'skills'));
+  const result = f.run(['--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Unsafe destination ancestor/);
+  assert.equal(fs.existsSync(path.join(outside, 'sample-skill')), false);
+});
+
+test('cache mutation by an external tool is caught before Hermes destination commit', (t) => {
+  const f = fixture(t);
+  const mutation = `fs.writeFileSync(${JSON.stringify(path.join(f.skill, 'SKILL.md'))},'mutated by tool');\n`;
+  f.mock('brew', { body: mutation });
+  for (const name of ['npm', 'uv', 'agent-browser']) f.mock(name);
+  const result = f.run(['--apply', '--offline', '--skills', '--tools', '--agent', 'hermes', '--prefix', f.prefix]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /hash/i);
+  assert.equal(fs.existsSync(path.join(f.prefix, 'skills/sample-skill')), false);
+});
+
+test('failed MCP registration occurs before skill destination commit', (t) => {
+  const f = fixture(t); f.mock('codex', { fail: true });
+  const home = path.join(f.base, 'home');
+  fs.mkdirSync(home);
+  const result = f.run(['--apply', '--offline', '--skills', '--mcp', '--agent', 'codex'], { HOME: home });
+  assert.notEqual(result.status, 0);
+  assert.equal(fs.existsSync(path.join(home, '.agents/skills/sample-skill')), false);
+});
+
+test('later source fetch failure leaves cache and lock unchanged', (t) => {
+  const f = fixture(t, { cached: false, skills: ['first-skill', 'second-skill'] });
+  fs.writeFileSync(path.join(f.root, 'sources.json'), JSON.stringify([
+    { repo: 'example/first', ref: '1'.repeat(40), skills: ['first-skill'] },
+    { repo: 'example/second', ref: '2'.repeat(40), skills: ['second-skill'] },
+  ]));
+  const body = `
+const skill=process.argv[process.argv.indexOf('--skill')+1];
+const folder=path.join(process.cwd(),'.agents/skills',skill);
+fs.mkdirSync(folder,{recursive:true});
+fs.writeFileSync(path.join(folder,'SKILL.md'),skill);
+if(skill==='second-skill')process.exit(42);
+`;
+  f.mock('npx', { body });
+  const result = f.run(['--apply', '--agent', 'hermes', '--prefix', f.prefix]);
+  assert.notEqual(result.status, 0);
+  assert.equal(fs.existsSync(path.join(f.root, '.agents/skills/first-skill')), false);
+  assert.equal(fs.existsSync(path.join(f.root, '.agents/skills/second-skill')), false);
+  assert.equal(fs.existsSync(path.join(f.root, 'skills-lock.json')), false);
+  assert.equal(fs.readdirSync(f.root).some((name) => name.startsWith('.nixkit-fetch-')), false);
+});
+
+test('Hermes destination transaction aborts a staged set on a late race conflict', (t) => {
+  const f = fixture(t, { skills: ['sample-skill', 'other-skill'] });
+  const conflict = path.join(f.prefix, 'skills/other-skill');
+  const body = `fs.mkdirSync(${JSON.stringify(conflict)},{recursive:true});fs.writeFileSync(path.join(${JSON.stringify(conflict)},'mine'),'keep');\n`;
+  f.mock('brew', { body });
+  for (const name of ['npm', 'uv', 'agent-browser']) f.mock(name);
+  const result = f.run(['--apply', '--offline', '--skills', '--tools', '--agent', 'hermes', '--prefix', f.prefix]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Refusing to replace/);
+  assert.equal(fs.existsSync(path.join(f.prefix, 'skills/sample-skill')), false);
+  assert.equal(fs.readFileSync(path.join(conflict, 'mine'), 'utf8'), 'keep');
+  assert.equal(fs.readdirSync(path.join(f.prefix, 'skills')).some((name) => name.startsWith('.nixkit-stage-')), false);
+});
+
+test('successful fetch removes transaction, guard, and temporary lock files', (t) => {
+  const f = fixture(t, { cached: false }); f.mock('npx', { fetch: true });
+  const result = f.run(['--apply', '--agent', 'hermes', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  const leftovers = fs.readdirSync(f.root).filter((name) =>
+    name.startsWith('.nixkit-fetch-') || name.startsWith('skills-lock.json.tmp-') || name === 'skills-lock.json.lock');
+  assert.deepEqual(leftovers, []);
+});
+
+
+test('concurrent subset fetches serialize lock updates without lost entries', async (t) => {
+  const f = fixture(t, { cached: false, skills: ['sample-skill', 'other-skill'] });
+  const body = `
+const selected=process.argv.slice(process.argv.indexOf('--skill')+1,process.argv.indexOf('--agent'));
+for(const skill of selected){const folder=path.join(process.cwd(),'.agents/skills',skill);fs.mkdirSync(folder,{recursive:true});fs.writeFileSync(path.join(folder,'SKILL.md'),skill);}
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,100);
+`;
+  f.mock('npx', { body });
+  const launch = (skill, prefix) => new Promise((resolve) => {
+    const child = spawn(process.execPath, [path.join(f.root, 'install.mjs'), '--apply', '--agent', 'hermes', '--skill', skill, '--prefix', prefix], {
+      cwd: f.root,
+      env: { ...process.env, PATH: `${f.bin}${path.delimiter}${process.env.PATH}`, HARNESS_TEST_LOG: f.log },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stderr = ''; child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.on('close', (status) => resolve({ status, stderr }));
+  });
+  const results = await Promise.all([
+    launch('sample-skill', path.join(f.base, 'prefix-one')),
+    launch('other-skill', path.join(f.base, 'prefix-two')),
+  ]);
+  for (const result of results) assert.equal(result.status, 0, result.stderr);
+  const lock = JSON.parse(fs.readFileSync(path.join(f.root, 'skills-lock.json'), 'utf8'));
+  assert.deepEqual(Object.keys(lock.skills).sort(), ['other-skill', 'sample-skill']);
+});
+
+test('preview with an existing prefix creates no destination ancestors', (t) => {
+  const f = fixture(t);
+  fs.mkdirSync(f.prefix);
+  const result = f.run(['--agent', 'hermes', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(fs.readdirSync(f.prefix), []);
 });
