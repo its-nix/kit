@@ -242,6 +242,44 @@ class DownloadTests(unittest.TestCase):
             self.assertIn(child_state, {"gone", "Z", "X"})
             self.assertFalse((run_dir / "media.mp4").exists())
 
+    def test_post_quiescence_aggregate_overrun_cleans_owned_media_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            producer = root / "producer.py"
+            producer.write_text(textwrap.dedent("""\
+                import pathlib, signal, subprocess, sys, time
+                root = pathlib.Path(sys.argv[1])
+                if sys.argv[2] == 'child':
+                    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                    (root / 'child.ready').write_text('ready')
+                    time.sleep(0.3)
+                    (root / 'media.extra.part').write_bytes(b'b' * 40)
+                    time.sleep(30)
+                else:
+                    subprocess.Popen([sys.executable, __file__, str(root), 'child'])
+                    while not (root / 'child.ready').exists():
+                        time.sleep(0.005)
+                    (root / 'media.mp4').write_bytes(b'a' * 40)
+                    raise SystemExit(int(sys.argv[2]))
+            """), encoding="utf-8")
+
+            for leader_status in (0, 7):
+                with self.subTest(leader_status=leader_status):
+                    run_dir = root / f"run-{leader_status}"
+                    run_dir.mkdir()
+                    unrelated = run_dir / "metadata.json"
+                    unrelated.write_text("keep", encoding="utf-8")
+                    command = [sys.executable, str(producer), str(run_dir), str(leader_status)]
+                    with patch.object(download, "common_args", return_value=command), \
+                         self.assertRaisesRegex(RuntimeError, "aggregate 64-byte"):
+                        download.fetch_media(
+                            "https://youtu.be/x", run_dir, _max_bytes=64, _poll_interval=0.01,
+                        )
+
+                    self.assertEqual(unrelated.read_text(encoding="utf-8"), "keep")
+                    self.assertFalse((run_dir / "media.mp4").exists())
+                    self.assertFalse((run_dir / "media.extra.part").exists())
+
     def test_nonzero_download_exit_cleans_media_partials_only(self):
         with tempfile.TemporaryDirectory() as directory:
             run_dir = Path(directory) / "run"

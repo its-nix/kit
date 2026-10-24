@@ -188,6 +188,11 @@ def run_media_download(cmd: list[str], run_dir: Path, *, timeout: int,
         # remain in its isolated process group. Quiesce the captured group on
         # every exit path before reading outputs or allowing their cleanup.
         _stop_process_group(process, pgid)
+        # A TERM-ignoring descendant can add fragments during the shutdown
+        # grace period. Recheck the whole transaction only after the group is
+        # gone, overriding an earlier failure only when there is a real overrun.
+        if _owned_media_bytes(run_dir) > max_bytes:
+            failure = f"YouTube media exceeds the aggregate {_budget_label(max_bytes)} download budget"
 
         stdout_file.seek(0); stderr_file.seek(0)
         stdout = stdout_file.read().decode("utf-8", "replace")
