@@ -292,13 +292,21 @@ function pathIdentity(target) {
   if (!entry) return null;
   const stat = fs.lstatSync(target, { bigint: true });
   const type = entry.isDirectory() ? 'directory' : entry.isSymbolicLink() ? 'symlink' : entry.isFile() ? 'file' : 'other';
-  return { dev: stat.dev.toString(), ino: stat.ino.toString(), type, ctimeNs: stat.ctimeNs.toString() };
+  const identity = { dev: stat.dev.toString(), ino: stat.ino.toString(), type };
+  // A directory's ctime changes when entries are added, removed, or renamed.
+  // Use birthtime (where supplied by the filesystem) as a stable generation
+  // discriminator; files and symlinks retain ctime as the stronger check.
+  if (type === 'directory') identity.birthtimeNs = stat.birthtimeNs.toString();
+  else identity.ctimeNs = stat.ctimeNs.toString();
+  return identity;
 }
 
 function sameIdentity(target, expected) {
   const actual = pathIdentity(target);
   return actual && expected && actual.dev === expected.dev && actual.ino === expected.ino
-    && actual.type === expected.type && (!Object.hasOwn(expected, 'ctimeNs') || actual.ctimeNs === expected.ctimeNs);
+    && actual.type === expected.type
+    && (!Object.hasOwn(expected, 'birthtimeNs') || actual.birthtimeNs === expected.birthtimeNs)
+    && (!Object.hasOwn(expected, 'ctimeNs') || actual.ctimeNs === expected.ctimeNs);
 }
 
 function plannedRenameIdentity(identity) {
@@ -335,6 +343,26 @@ function recordPlannedObject(journal, base, target, identity) {
   journal.objects.push(object);
   writeJournal(journal);
   return object;
+}
+
+function createOwnedObject(journal, base, target, create) {
+  let identity = null;
+  try {
+    create();
+    identity = pathIdentity(target);
+    if (!identity) fail(`Created transaction object disappeared before it could be journaled: ${target}`);
+    recordPlannedObject(journal, base, target, identity);
+    return identity;
+  } catch (error) {
+    // Creation and the durable journal update are deliberately adjacent. If
+    // identity capture or journal publication fails normally, remove only the
+    // exact object just created rather than leaving an unjournaled temporary.
+    if (identity && sameIdentity(target, identity)) {
+      fs.rmSync(target, { recursive: identity.type === 'directory', force: true });
+      syncDirectory(path.dirname(target));
+    }
+    throw error;
+  }
 }
 
 function removeOwnedObject(object) {
@@ -459,8 +487,11 @@ function ensureRepositoryDirectory(directory) {
 function publishLock(lock, journal) {
   assertRepositoryMutationPath(lockPath, 'integrity lock', { includeTarget: false });
   const temporary = `${lockPath}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
-  const fd = fs.openSync(temporary, 'wx', 0o600);
-  try { fs.writeFileSync(fd, `${JSON.stringify(lock, null, 2)}\n`); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  let fd;
+  createOwnedObject(journal, root, temporary, () => {
+    fd = fs.openSync(temporary, 'wx', 0o600);
+    try { fs.writeFileSync(fd, `${JSON.stringify(lock, null, 2)}\n`); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  });
   journal.lockIdentity = plannedRenameIdentity(pathIdentity(temporary));
   writeJournal(journal);
   assertRepositoryMutationPath(lockPath, 'integrity lock', { includeTarget: false });
@@ -485,13 +516,16 @@ function fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, 
   const missing = names.filter((name) => !lstat(path.join(skillsRoot, name)));
   if (options.offline && missing.length) fail(`Offline skill files missing: ${missing.join(', ')}`);
 
+  const previousLock = lstat(lockPath) ? fs.readFileSync(lockPath, 'utf8') : null;
+  const journal = newJournal(previousLock);
   let staging = null;
   const sourceDirectories = new Map(names.map((name) => [name, path.join(skillsRoot, name)]));
   try {
     if (missing.length) {
       if (!available('npx')) fail('Fetching missing skills requires npx. Install npm, or populate and validate the cache before using --offline.');
       assertRepositoryMutationPath(root, 'fetch staging root', { allowMissing: false });
-      staging = fs.mkdtempSync(path.join(root, '.nixkit-fetch-'));
+      staging = path.join(root, `.nixkit-fetch-${randomBytes(8).toString('hex')}`);
+      createOwnedObject(journal, root, staging, () => fs.mkdirSync(staging, { mode: 0o700 }));
       assertRepositoryMutationPath(staging, 'fetch staging directory', { allowMissing: false });
       for (const source of selectedSources) {
         const sourceMissing = source.skills.filter((name) => missing.includes(name));
@@ -528,9 +562,6 @@ function fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, 
     // bytes before the canonical cache or integrity lock can change.
     preflightDestinations(links, copies, sourceDirectories, prospective);
 
-    const previousLock = lstat(lockPath) ? fs.readFileSync(lockPath, 'utf8') : null;
-    const journal = newJournal(previousLock);
-    if (staging) recordPlannedObject(journal, root, staging, pathIdentity(staging));
     try {
       if (missing.length) {
         ensureRepositoryDirectory(skillsRoot);
@@ -586,9 +617,7 @@ function commitDestinations(links, copies, lock, journal) {
       checkLink(source, destination);
       const temporary = path.join(parent, `.nixkit-link-${process.pid}-${randomBytes(6).toString('hex')}`);
       checkSafeDestination(temporary);
-      fs.symlinkSync(source, temporary);
-      const identity = pathIdentity(temporary);
-      recordPlannedObject(journal, options.prefix, temporary, identity);
+      const identity = createOwnedObject(journal, options.prefix, temporary, () => fs.symlinkSync(source, temporary));
       const planned = recordPlannedObject(journal, options.prefix, destination, plannedRenameIdentity(identity));
       checkLink(source, destination);
       checkSafeDestination(destination);
@@ -606,9 +635,13 @@ function commitDestinations(links, copies, lock, journal) {
       if (directoryHash(source) !== expectedHash) fail(`Content hash mismatch for ${name} before staging destination copy.`);
       const stage = path.join(parent, `.nixkit-stage-${name}-${process.pid}-${randomBytes(6).toString('hex')}`);
       checkSafeDestination(stage);
-      fs.cpSync(source, stage, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true });
-      const identity = pathIdentity(stage);
-      recordPlannedObject(journal, options.prefix, stage, identity);
+      const identity = createOwnedObject(journal, options.prefix, stage, () => fs.mkdirSync(stage, { mode: 0o700 }));
+      fs.chmodSync(stage, portableMode(fs.lstatSync(source)));
+      for (const entry of fs.readdirSync(source)) {
+        fs.cpSync(path.join(source, entry), path.join(stage, entry), {
+          recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true,
+        });
+      }
       validateSkillTree(stage, name);
       if (directoryHash(stage) !== expectedHash) fail(`Staged copy hash mismatch for ${name}; cached bytes changed during copy.`);
       checkHermesCopy(source, destination, expectedHash);

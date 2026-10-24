@@ -591,10 +591,13 @@ test('cache and lock publication recover after forced interruption', (t) => {
   const interrupted = f.run(args, { NIXKIT_TEST_CRASH: 'after-lock-publish' });
   assert.notEqual(interrupted.status, 0);
   assert.equal(fs.existsSync(path.join(f.root, '.nixkit-transaction.json')), true);
+  const interruptedStaging = fs.readdirSync(f.root).filter((name) => name.startsWith('.nixkit-fetch-'));
+  assert.equal(interruptedStaging.length, 1);
   const recovered = f.run(args);
   assert.equal(recovered.status, 0, recovered.stderr);
   assert.equal(fs.existsSync(path.join(f.root, '.nixkit-transaction.json')), false);
   assert.equal(fs.existsSync(path.join(f.root, 'skills-lock.json.lock')), false);
+  assert.equal(fs.readdirSync(f.root).some((name) => name.startsWith('.nixkit-fetch-')), false);
   assert.equal(fs.existsSync(path.join(f.prefix, 'skills/sample-skill/SKILL.md')), true);
 });
 
