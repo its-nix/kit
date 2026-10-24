@@ -1,9 +1,9 @@
 """Anonymous, configuration-isolated YouTube acquisition via yt-dlp."""
 from __future__ import annotations
-import json, math, os, re, signal, stat, subprocess, tempfile, time
+import json, math, os, re, stat, subprocess, tempfile, time
 from pathlib import Path
 from urllib.parse import urlsplit
-from runtime import command_environment, run
+from runtime import command_environment, run, stop_process_group
 
 HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be", "www.youtube-nocookie.com", "youtube-nocookie.com"}
 BLOCKED_PHRASES = (
@@ -74,92 +74,6 @@ def _cleanup_owned_media(run_dir: Path) -> None:
                 pass
 
 
-def _process_group_exists(pgid: int) -> bool:
-    try:
-        os.killpg(pgid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-
-    # Linux keeps an orphaned, already-dead child in its process group until
-    # PID 1 reaps it. Such a zombie cannot create output, and some container
-    # init processes do not reap promptly, so do not mistake zombies for a
-    # process that survived shutdown.
-    proc = Path("/proc")
-    if proc.is_dir():
-        try:
-            entries = list(os.scandir(proc))
-        except OSError:
-            return True
-        for entry in entries:
-            if not entry.name.isdigit():
-                continue
-            try:
-                fields = Path(entry.path, "stat").read_text(encoding="ascii").rsplit(")", 1)[1].split()
-                state, member_pgid = fields[0], int(fields[2])
-            except (OSError, IndexError, ValueError):
-                continue
-            if member_pgid == pgid and state not in {"Z", "X"}:
-                return True
-        return False
-    return True
-
-
-def _wait_for_process_group_exit(process: subprocess.Popen[bytes], pgid: int,
-                                 timeout: float) -> bool:
-    deadline = time.monotonic() + timeout
-    while True:
-        # Reap the leader as soon as it exits. On systems without /proc, a
-        # terminated but unreaped leader still makes killpg(pgid, 0) succeed.
-        # Continue probing the group after polling because descendants may
-        # remain alive after their leader has gone.
-        process.poll()
-        if not _process_group_exists(pgid):
-            return True
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(0.01)
-
-
-def _stop_process_group(process: subprocess.Popen[bytes], pgid: int) -> None:
-    """Terminate a captured isolated process group and always reap its leader."""
-    if pgid <= 1 or pgid == os.getpgrp() or pgid != process.pid:
-        raise RuntimeError("refusing to terminate an unverified process group")
-
-    shutdown_error = None
-    try:
-        try:
-            os.killpg(pgid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-
-        if not _wait_for_process_group_exit(process, pgid, 2):
-            try:
-                os.killpg(pgid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            if not _wait_for_process_group_exit(process, pgid, 2):
-                shutdown_error = RuntimeError(
-                    f"download process group {pgid} remained after SIGKILL; media outputs were not removed"
-                )
-    finally:
-        if process.poll() is None:
-            try:
-                process.kill()
-            except ProcessLookupError:
-                pass
-        try:
-            process.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            shutdown_error = RuntimeError(
-                f"download process leader {process.pid} could not be reaped; media outputs were not removed"
-            )
-
-    if shutdown_error is not None:
-        raise shutdown_error
-
-
 def _budget_label(max_bytes: int) -> str:
     return "2 GiB" if max_bytes == MAX_MEDIA_BYTES else f"{max_bytes}-byte"
 
@@ -200,13 +114,19 @@ def run_media_download(cmd: list[str], run_dir: Path, *, timeout: int,
             if failure is None and _owned_media_bytes(run_dir) > max_bytes:
                 failure = f"YouTube media exceeds the aggregate {_budget_label(max_bytes)} download budget"
         except BaseException:
-            _stop_process_group(process, pgid)
+            stop_process_group(
+                process, pgid, label="download process",
+                failure_note="; media outputs were not removed",
+            )
             _cleanup_owned_media(run_dir)
             raise
         # process.poll() above reaps a completed leader, but descendants can
         # remain in its isolated process group. Quiesce the captured group on
         # every exit path before reading outputs or allowing their cleanup.
-        _stop_process_group(process, pgid)
+        stop_process_group(
+            process, pgid, label="download process",
+            failure_note="; media outputs were not removed",
+        )
         # A TERM-ignoring descendant can add fragments during the shutdown
         # grace period. Recheck the whole transaction only after the group is
         # gone, overriding an earlier failure only when there is a real overrun.

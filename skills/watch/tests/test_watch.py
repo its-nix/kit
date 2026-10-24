@@ -1,4 +1,4 @@
-import argparse, json, os, sys, tempfile, textwrap, time, unittest
+import argparse, json, os, signal, subprocess, sys, tempfile, textwrap, time, unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -69,9 +69,9 @@ class DownloadTests(unittest.TestCase):
 
     def test_process_group_shutdown_rejects_uncaptured_group(self):
         process = argparse.Namespace(pid=12345)
-        with patch.object(download.os, "killpg") as killpg, \
+        with patch.object(runtime.os, "killpg") as killpg, \
              self.assertRaisesRegex(RuntimeError, "unverified process group"):
-            download._stop_process_group(process, 12346)
+            runtime.stop_process_group(process, 12346)
         killpg.assert_not_called()
 
     def test_process_group_shutdown_reaps_leader_during_portable_grace_loop(self):
@@ -93,21 +93,21 @@ class DownloadTests(unittest.TestCase):
             group_probes.append(process.returncode)
             return process.returncode is None
 
-        with patch.object(download.os, "getpgrp", return_value=999), \
-             patch.object(download.os, "killpg") as killpg, \
-             patch.object(download, "_process_group_exists", side_effect=group_exists):
-            download._stop_process_group(process, process.pid)
+        with patch.object(runtime.os, "getpgrp", return_value=999), \
+             patch.object(runtime.os, "killpg") as killpg, \
+             patch.object(runtime, "_process_group_exists", side_effect=group_exists):
+            runtime.stop_process_group(process, process.pid)
 
         self.assertEqual(group_probes, [0])
-        killpg.assert_called_once_with(process.pid, download.signal.SIGTERM)
+        killpg.assert_called_once_with(process.pid, runtime.signal.SIGTERM)
 
     def test_process_group_shutdown_reaps_actual_leader_only_group(self):
-        process = download.subprocess.Popen(
+        process = runtime.subprocess.Popen(
             [sys.executable, "-c", "import time; time.sleep(30)"],
             start_new_session=True,
         )
         try:
-            download._stop_process_group(process, process.pid)
+            runtime.stop_process_group(process, process.pid)
         finally:
             if process.poll() is None:
                 process.kill()
@@ -667,6 +667,85 @@ class TranscriptTests(unittest.TestCase):
                 local_whisper.transcribe(Path(directory) / "media.mp4", Path(directory), model="base")
 
 
+class RuntimeTests(unittest.TestCase):
+    @staticmethod
+    def _running(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        proc_stat = Path(f"/proc/{pid}/stat")
+        if proc_stat.is_file():
+            try:
+                return proc_stat.read_text(encoding="ascii").rsplit(")", 1)[1].split()[0] not in {"Z", "X"}
+            except (OSError, IndexError):
+                pass
+        return True
+
+    def _run_descendant_case(self, leader_exit: int | None) -> subprocess.CompletedProcess[str] | None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / "tree.py"
+            script.write_text(textwrap.dedent("""
+                import os, signal, subprocess, sys, time
+                from pathlib import Path
+
+                root = Path(sys.argv[1])
+                if sys.argv[2] == "child":
+                    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                    (root / "child.pid").write_text(str(os.getpid()))
+                    (root / "child.ready").write_text("ready")
+                    time.sleep(0.8)
+                    (root / "late-output").write_text("survived")
+                else:
+                    subprocess.Popen([sys.executable, __file__, str(root), "child"])
+                    while not (root / "child.ready").exists():
+                        time.sleep(0.005)
+                    if sys.argv[2] == "timeout":
+                        time.sleep(30)
+                    raise SystemExit(int(sys.argv[2]))
+            """), encoding="utf-8")
+            mode = "timeout" if leader_exit is None else str(leader_exit)
+            result = None
+            try:
+                if leader_exit is None:
+                    with self.assertRaisesRegex(RuntimeError, "timed out after 0.15s"):
+                        runtime.run([sys.executable, str(script), str(root), mode], timeout=0.15)
+                else:
+                    result = runtime.run([sys.executable, str(script), str(root), mode], timeout=5)
+                    self.assertEqual(result.returncode, leader_exit)
+                pid = int((root / "child.pid").read_text())
+                time.sleep(0.7)
+                self.assertFalse(self._running(pid), "runtime descendant survived leader cleanup")
+                self.assertFalse((root / "late-output").exists(), "runtime descendant wrote after leader cleanup")
+                return result
+            finally:
+                pid_file = root / "child.pid"
+                if pid_file.exists():
+                    pid = int(pid_file.read_text())
+                    if self._running(pid):
+                        try:
+                            os.kill(pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+
+    def test_runtime_timeout_terminates_term_ignoring_descendant(self):
+        self._run_descendant_case(None)
+
+    def test_runtime_success_cannot_orphan_descendant(self):
+        self._run_descendant_case(0)
+
+    def test_runtime_nonzero_exit_cannot_orphan_descendant(self):
+        self._run_descendant_case(7)
+
+    def test_runtime_preserves_captured_text_and_nonzero_status(self):
+        result = runtime.run([
+            sys.executable, "-c",
+            "import os; os.write(1, b'out\\xff'); os.write(2, b'err\\xfe'); raise SystemExit(3)",
+        ])
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (3, "out�", "err�"))
+
+
 class ControlsTests(unittest.TestCase):
     @staticmethod
     def args(source, output_dir, **overrides):
@@ -687,11 +766,13 @@ class ControlsTests(unittest.TestCase):
         self.assertEqual(watch.report_text(status), "watch: COMPLETE\nbundle: /tmp/e\nsource: local\ntranscript: available\nframes: 2\nmessage: ok\n")
 
     def test_runtime_strips_proxy_environment_for_ytdlp(self):
-        with patch("subprocess.run") as called, patch.dict(os.environ, {"HTTPS_PROXY": "secret", "OTHER": "kept"}, clear=True):
-            called.return_value = object(); runtime.run(["yt-dlp", "--version"])
-        env = called.call_args.kwargs["env"]
-        self.assertNotIn("HTTPS_PROXY", env); self.assertEqual(env["OTHER"], "kept")
-        self.assertFalse(called.call_args.kwargs["shell"])
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / "yt-dlp"
+            executable.write_text("#!/bin/sh\nprintf '%s|%s' \"${HTTPS_PROXY-unset}\" \"$OTHER\"\n")
+            executable.chmod(0o700)
+            with patch.dict(os.environ, {"HTTPS_PROXY": "secret", "OTHER": "kept"}, clear=True):
+                result = runtime.run([str(executable), "--version"])
+        self.assertEqual(result.stdout, "unset|kept")
 
     def test_blocked_execute_writes_machine_distinct_evidence(self):
         with tempfile.TemporaryDirectory() as directory, \
