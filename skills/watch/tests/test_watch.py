@@ -1,0 +1,189 @@
+import argparse, json, os, sys, tempfile, unittest
+from pathlib import Path
+from unittest.mock import patch
+
+SCRIPTS = Path(__file__).parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import download, frames, local_whisper, runtime, transcript, watch
+
+
+class DownloadTests(unittest.TestCase):
+    def test_youtube_allowlist(self):
+        for value in ("https://youtube.com/watch?v=x", "https://youtu.be/x", "https://www.youtube-nocookie.com/embed/x"):
+            self.assertEqual(download.validate_youtube_url(value), value)
+        for value in ("http://youtube.com/x", "https://evil.example/x", "https://youtube.com.evil/x", "https://u:p@youtube.com/x", "file:///tmp/x"):
+            with self.assertRaises((ValueError, ValueError)): download.validate_youtube_url(value)
+
+    def test_exact_anonymous_flags_and_separator(self):
+        with patch.object(download, "run") as called:
+            called.return_value.returncode = 1; called.return_value.stderr = "failed"
+            with self.assertRaises(RuntimeError): download.metadata("https://youtu.be/x")
+        cmd = called.call_args.args[0]
+        for flag in ("--ignore-config", "--no-update", "--no-playlist", "--no-cache-dir", "--no-cookies", "--no-cookies-from-browser", "--no-plugin-dirs", "--no-exec", "--no-remote-components", "--js-runtimes"):
+            self.assertIn(flag, cmd)
+        self.assertEqual(cmd[-2:], ["--", "https://youtu.be/x"])
+        self.assertEqual(cmd[cmd.index("--proxy") + 1], "")
+
+    def test_caption_prefers_manual_and_language(self):
+        info = {"subtitles": {"fr": [{}], "en": [{}]}, "automatic_captions": {"en": [{}]}}
+        self.assertEqual(download.select_caption(info), {"kind": "manual", "language": "en"})
+        self.assertEqual(download.select_caption(info, "fr"), {"kind": "manual", "language": "fr"})
+
+    def test_blocked_classification(self):
+        for text in ("Private video", "Sign in to confirm you’re not a bot", "DRM protected", "HTTP Error 403"):
+            self.assertTrue(download.blocked(text))
+        self.assertFalse(download.blocked("connection reset"))
+
+
+class TranscriptTests(unittest.TestCase):
+    def test_vtt_parser(self):
+        value = "WEBVTT\n\n00:00:01.000 --> 00:00:02.500\n<b>Hello &amp; hi</b>\n\n00:02.500 --> 00:03.000\nNext\n"
+        self.assertEqual(transcript.parse_vtt(value), [{"start": 1.0, "end": 2.5, "text": "Hello & hi"}, {"start": 2.5, "end": 3.0, "text": "Next"}])
+
+    def test_whisper_normalization(self):
+        value = {"segments": [{"start": 0, "end": 1.23456, "text": " hi "}, {"bad": True}]}
+        self.assertEqual(local_whisper.normalize(value), [{"start": 0.0, "end": 1.235, "text": "hi"}])
+
+
+class ControlsTests(unittest.TestCase):
+    @staticmethod
+    def args(source, output_dir, **overrides):
+        values = {"source": source, "output_dir": Path(output_dir), "language": "auto",
+                  "model": "base", "strategy": "scene", "max_frames": 10,
+                  "resolution": 320, "start": None, "end": None, "transcript_only": False}
+        values.update(overrides)
+        return argparse.Namespace(**values)
+
+    def test_range_and_cap(self):
+        self.assertEqual(frames.parse_time("1:02.5"), 62.5)
+        for args in ((0, None, None), (101, None, None), (5, 4.0, 3.0)):
+            with self.assertRaises(ValueError): frames.validate(*args)
+
+    def test_report_is_deterministic(self):
+        status = {"status": "COMPLETE", "run_dir": "/tmp/e", "source_kind": "local", "transcript": {"state": "available"}, "frames": {"count": 2}, "message": "ok"}
+        self.assertEqual(watch.report_text(status), watch.report_text(dict(status)))
+        self.assertEqual(watch.report_text(status), "watch: COMPLETE\nbundle: /tmp/e\nsource: local\ntranscript: available\nframes: 2\nmessage: ok\n")
+
+    def test_runtime_strips_proxy_environment_for_ytdlp(self):
+        with patch("subprocess.run") as called, patch.dict(os.environ, {"HTTPS_PROXY": "secret", "OTHER": "kept"}, clear=True):
+            called.return_value = object(); runtime.run(["yt-dlp", "--version"])
+        env = called.call_args.kwargs["env"]
+        self.assertNotIn("HTTPS_PROXY", env); self.assertEqual(env["OTHER"], "kept")
+        self.assertFalse(called.call_args.kwargs["shell"])
+
+    def test_blocked_execute_writes_machine_distinct_evidence(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(watch, "metadata", side_effect=RuntimeError("Sign in to confirm you are not a bot")):
+            args = self.args("https://youtu.be/x", directory)
+            status, code = watch.execute(args)
+            self.assertEqual(code, watch.EXIT_BLOCKED)
+            self.assertEqual(code, 4)
+            self.assertEqual(status["status"], "BLOCKED")
+            bundle = Path(status["run_dir"])
+            self.assertEqual(json.loads((bundle / "status.json").read_text())["status"], "BLOCKED")
+            self.assertTrue((bundle / "metadata.json").is_file())
+            self.assertIn("Provide an existing local video file", (bundle / "report.txt").read_text())
+
+    def test_general_failure_without_evidence_exits_one(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(watch, "metadata", side_effect=RuntimeError("connection reset")):
+            status, code = watch.execute(self.args("https://youtu.be/x", directory))
+        self.assertEqual((status["status"], code), ("FAILED", watch.EXIT_FAILED))
+
+    def test_partial_with_frames_exits_zero(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "video.mp4"
+            source.write_bytes(b"video")
+            frame = {"index": 0, "timestamp_seconds": 2.5, "path": "frame.jpg", "reason": "scene"}
+            with patch.object(watch, "transcribe", side_effect=RuntimeError("whisper failed")), \
+                 patch.object(watch, "extract", return_value=([frame], {"strategy": "scene"})):
+                status, code = watch.execute(self.args(str(source), directory))
+        self.assertEqual((status["status"], code), ("PARTIAL", 0))
+        self.assertEqual(status["frames"], {"state": "available", "count": 1})
+
+    def test_caption_is_preserved_when_media_is_blocked(self):
+        def caption(_url, _info, run_dir, _language):
+            path = run_dir / "caption.en.vtt"
+            path.write_text("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello\n", encoding="utf-8")
+            return path, {"kind": "manual", "language": "en"}
+
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(watch, "metadata", return_value={"title": "Example"}), \
+             patch.object(watch, "fetch_caption", side_effect=caption), \
+             patch.object(watch, "fetch_media", side_effect=RuntimeError("HTTP Error 403")):
+            status, code = watch.execute(self.args("https://youtu.be/x", directory))
+        self.assertEqual((status["status"], code), ("PARTIAL", 0))
+        self.assertEqual(status["transcript"]["state"], "available")
+        self.assertEqual(status["frames"]["state"], "blocked")
+        self.assertIn("HTTP Error 403", status["errors"])
+
+    def test_transcript_only_native_caption_skips_media_and_frames(self):
+        def caption(_url, _info, run_dir, _language):
+            path = run_dir / "caption.en.vtt"
+            path.write_text("WEBVTT\n\n00:00:03.000 --> 00:00:04.000\nHello\n", encoding="utf-8")
+            return path, {"kind": "manual", "language": "en"}
+
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(watch, "metadata", return_value={"title": "Example"}), \
+             patch.object(watch, "fetch_caption", side_effect=caption), \
+             patch.object(watch, "fetch_media") as fetch_media, \
+             patch.object(watch, "extract") as extract:
+            status, code = watch.execute(self.args("https://youtu.be/x", directory, transcript_only=True))
+        self.assertEqual((status["status"], code), ("COMPLETE", 0))
+        self.assertEqual(status["frames"], {"state": "skipped", "count": 0})
+        fetch_media.assert_not_called()
+        extract.assert_not_called()
+
+    def test_transcript_only_without_captions_downloads_media_for_whisper(self):
+        cues = [{"start": 0.0, "end": 1.0, "text": "Local transcript"}]
+        with tempfile.TemporaryDirectory() as directory:
+            media = Path(directory) / "download.mp4"
+            media.write_bytes(b"video")
+            with patch.object(watch, "metadata", return_value={"title": "Example"}), \
+                 patch.object(watch, "fetch_caption", return_value=(None, None)), \
+                 patch.object(watch, "fetch_media", return_value=media) as fetch_media, \
+                 patch.object(watch, "transcribe", return_value=cues) as transcribe_media, \
+                 patch.object(watch, "extract") as extract:
+                status, code = watch.execute(self.args("https://youtu.be/x", directory, transcript_only=True))
+        self.assertEqual((status["status"], code), ("COMPLETE", 0))
+        self.assertEqual(status["frames"], {"state": "skipped", "count": 0})
+        fetch_media.assert_called_once()
+        transcribe_media.assert_called_once()
+        extract.assert_not_called()
+
+    def test_transcript_only_local_file_transcribes_without_frames(self):
+        cues = [{"start": 0.0, "end": 1.0, "text": "Local transcript"}]
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "video.mp4"
+            source.write_bytes(b"video")
+            with patch.object(watch, "transcribe", return_value=cues) as transcribe_media, \
+                 patch.object(watch, "extract") as extract:
+                status, code = watch.execute(self.args(str(source), directory, transcript_only=True))
+        self.assertEqual((status["status"], code), ("COMPLETE", 0))
+        self.assertEqual(status["frames"], {"state": "skipped", "count": 0})
+        transcribe_media.assert_called_once()
+        extract.assert_not_called()
+
+    def test_status_records_requested_and_observed_coverage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "video.mp4"
+            source.write_bytes(b"video")
+            cues = [{"start": 2.0, "end": 3.0, "text": "First"},
+                    {"start": 7.0, "end": 8.5, "text": "Last"}]
+            frames_found = [
+                {"index": 0, "timestamp_seconds": 2.25, "path": "a.jpg", "reason": "uniform"},
+                {"index": 1, "timestamp_seconds": 7.75, "path": "b.jpg", "reason": "uniform"},
+            ]
+            with patch.object(watch, "transcribe", return_value=cues), \
+                 patch.object(watch, "extract", return_value=(frames_found, {"strategy": "uniform"})):
+                status, code = watch.execute(self.args(str(source), directory, start=2.0, end=9.0))
+            persisted = json.loads((Path(status["run_dir"]) / "status.json").read_text())
+        self.assertEqual(code, 0)
+        self.assertEqual(persisted["coverage"], {
+            "requested": {"start": 2.0, "end": 9.0},
+            "transcript": {"first_cue": 2.0, "last_cue": 8.5},
+            "frames": {"first_timestamp": 2.25, "last_timestamp": 7.75},
+        })
+
+
+if __name__ == "__main__": unittest.main()

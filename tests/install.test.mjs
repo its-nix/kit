@@ -220,7 +220,8 @@ test('tool installation invokes pinned package versions without linking skills',
   assert.equal(result.status, 0, result.stderr);
   const commands = f.commands();
   assert.deepEqual(commands.map((c) => c.name), ['brew', 'npm', 'uv', 'agent-browser']);
-  assert.ok(commands[0].args.includes('whisper.cpp'));
+  assert.ok(commands[0].args.includes('yt-dlp'));
+  assert.equal(commands[0].args.includes('whisper.cpp'), false);
   assert.ok(commands[1].args.includes('@googleworkspace/cli@0.22.5'));
   assert.ok(commands[2].args.includes('auto-editor==29.3.1'));
   assert.deepEqual(commands[3].args, ['install']);
@@ -675,4 +676,100 @@ test('uncached destination conflict leaves canonical cache and lock unchanged', 
   assert.equal(fs.existsSync(path.join(f.root, '.agents')), false);
   assert.equal(fs.existsSync(path.join(f.root, 'skills-lock.json')), false);
   assert.equal(fs.readFileSync(path.join(conflict, 'mine'), 'utf8'), 'keep');
+});
+
+function localSourceFixture(t) {
+  const f = fixture(t, { cached: false, locked: false, skills: ['watch'] });
+  const skill = path.join(f.root, 'skills/watch');
+  fs.mkdirSync(path.join(skill, 'scripts'), { recursive: true });
+  fs.writeFileSync(path.join(skill, 'SKILL.md'), '---\nname: watch\ndescription: fixture\n---\n');
+  fs.writeFileSync(path.join(skill, 'scripts/watch.py'), 'print("watch")\n');
+  fs.writeFileSync(path.join(f.root, 'sources.json'), JSON.stringify([{ local: 'skills', skills: ['watch'] }]));
+  return { ...f, localSkill: skill };
+}
+
+test('strict source union rejects mixed, extra, absolute, and traversing local records', (t) => {
+  const invalid = [
+    { local: 'skills', repo: 'x/y', ref: '1'.repeat(40), skills: ['watch'] },
+    { local: 'skills', skills: ['watch'], extra: true },
+    { local: '/tmp', skills: ['watch'] },
+    { local: '../skills', skills: ['watch'] },
+    { repo: 'x/y', ref: 'main', skills: ['watch'] },
+  ];
+  for (const source of invalid) {
+    const f = localSourceFixture(t);
+    fs.writeFileSync(path.join(f.root, 'sources.json'), JSON.stringify([source]));
+    const result = f.run(['--agent', 'hermes', '--prefix', f.prefix]);
+    assert.notEqual(result.status, 0, JSON.stringify(source));
+    assert.equal(fs.existsSync(f.prefix), false);
+  }
+});
+
+test('local preview is read-only and reports direct committed source', (t) => {
+  const f = localSourceFixture(t); f.mock('npx', { fail: true });
+  const before = fs.readdirSync(f.root).sort();
+  const result = f.run(['--offline', '--agent', 'hermes', '--skill', 'watch', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Source local:skills: watch/);
+  assert.ok(result.stdout.includes(path.join(f.root, 'skills/watch')));
+  assert.deepEqual(fs.readdirSync(f.root).sort(), before);
+  assert.deepEqual(f.commands(), []);
+});
+
+test('offline first local install needs no npx cache or integrity lock', (t) => {
+  const f = localSourceFixture(t); f.mock('npx', { fail: true });
+  const result = f.run(['--apply', '--offline', '--agent', 'codex', '--skill', 'watch', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  const destination = path.join(f.prefix, '.agents/skills/watch');
+  assert.equal(fs.lstatSync(destination).isSymbolicLink(), true);
+  assert.equal(fs.realpathSync(destination), f.localSkill);
+  assert.equal(fs.existsSync(path.join(f.root, '.agents/skills/watch')), false);
+  assert.equal(fs.existsSync(path.join(f.root, 'skills-lock.json')), false);
+  assert.deepEqual(f.commands(), []);
+});
+
+test('local Hermes install is detached, hash verified, and idempotent', (t) => {
+  const f = localSourceFixture(t); const args = ['--apply', '--offline', '--agent', 'hermes', '--skill', 'watch', '--prefix', f.prefix];
+  assert.equal(f.run(args).status, 0);
+  assert.equal(f.run(args).status, 0);
+  const destination = path.join(f.prefix, 'skills/watch');
+  assert.equal(fs.lstatSync(destination).isDirectory(), true);
+  assert.equal(fs.lstatSync(destination).isSymbolicLink(), false);
+  assert.equal(directoryHash(destination), directoryHash(f.localSkill));
+  fs.writeFileSync(path.join(f.localSkill, 'scripts/watch.py'), 'changed\n');
+  assert.notEqual(directoryHash(destination), directoryHash(f.localSkill));
+  const changed = f.run(args);
+  assert.notEqual(changed.status, 0);
+  assert.match(changed.stderr, /Refusing to replace/);
+});
+
+test('local source symlink ancestors and tree symlinks are rejected', (t) => {
+  for (const kind of ['ancestor', 'tree']) {
+    const f = localSourceFixture(t); const outside = path.join(f.base, `outside-${kind}`); fs.mkdirSync(outside);
+    if (kind === 'ancestor') {
+      fs.cpSync(f.localSkill, path.join(outside, 'watch'), { recursive: true });
+      fs.rmSync(path.join(f.root, 'skills'), { recursive: true }); fs.symlinkSync(outside, path.join(f.root, 'skills'));
+    } else fs.symlinkSync('/etc/passwd', path.join(f.localSkill, 'unsafe'));
+    const result = f.run(['--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix]);
+    assert.notEqual(result.status, 0); assert.match(result.stderr, /symlink|Unsafe local/i);
+    assert.equal(fs.existsSync(f.prefix), false);
+  }
+});
+
+test('schema-v2 upstream lock remains unchanged beside a first local install', (t) => {
+  const f = fixture(t);
+  const localSkill = path.join(f.root, 'skills/watch');
+  fs.mkdirSync(localSkill, { recursive: true });
+  fs.writeFileSync(path.join(localSkill, 'SKILL.md'), '---\nname: watch\ndescription: fixture\n---\n');
+  fs.writeFileSync(path.join(f.root, 'sources.json'), JSON.stringify([
+    { repo: 'example/skills', ref: '1'.repeat(40), skills: ['sample-skill'] },
+    { local: 'skills', skills: ['watch'] },
+  ]));
+  const lockPath = path.join(f.root, 'skills-lock.json'); const before = fs.readFileSync(lockPath);
+  const result = f.run(['--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(fs.readFileSync(lockPath), before);
+  assert.equal(JSON.parse(before).version, 2);
+  assert.equal(directoryHash(path.join(f.prefix, 'skills/watch')), directoryHash(localSkill));
+  assert.equal(directoryHash(path.join(f.prefix, 'skills/sample-skill')), directoryHash(f.skill));
 });

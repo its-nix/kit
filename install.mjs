@@ -241,6 +241,25 @@ function validateSkillTree(directory, name) {
   if (!lstat(path.join(directory, 'SKILL.md'))?.isFile()) fail(`Cached skill files missing: ${name}`);
 }
 
+function validateLocalSkillTree(directory, name) {
+  assertNoSymlinkPath(root, directory, `local skill ${name}`, { allowMissing: false });
+  validateSkillTree(directory, name);
+  function visit(current) {
+    for (const entryName of fs.readdirSync(current)) {
+      const absolute = path.join(current, entryName);
+      const entry = fs.lstatSync(absolute);
+      if (entry.isSymbolicLink()) fail(`Unsafe local skill ${name}: symlink ${absolute}. Local sources must contain no symlinks.`);
+      if (entry.isDirectory()) visit(absolute);
+      else if (!entry.isFile()) fail(`Unsupported entry in local skill ${name}: ${absolute}`);
+    }
+  }
+  visit(directory);
+}
+
+function sourceLabel(source) {
+  return Object.hasOwn(source, 'local') ? `local:${source.local}` : `${source.repo}@${source.ref}`;
+}
+
 function exactKeys(value, expected) {
   return value && typeof value === 'object' && !Array.isArray(value)
     && Object.keys(value).sort().join('\0') === [...expected].sort().join('\0');
@@ -561,7 +580,7 @@ function fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, 
   const sourceDirectories = new Map(names.map((name) => [name, path.join(skillsRoot, name)]));
   try {
     if (missing.length) {
-      if (!available('npx')) fail('Fetching missing skills requires npx. Install npm, or populate and validate the cache before using --offline.');
+      if (!available('npx')) fail('Fetching missing upstream skills requires npx. Install npm, or populate and validate the cache before using --offline.');
       assertRepositoryMutationPath(root, 'fetch staging root', { allowMissing: false });
       staging = path.join(root, `.nixkit-fetch-${randomBytes(8).toString('hex')}`);
       createOwnedObject(journal, root, staging, () => fs.mkdirSync(staging, { mode: 0o700 }));
@@ -597,9 +616,15 @@ function fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, 
       if (directoryHash(sourceDirectories.get(name)) !== entry.sha256) fail(`Content hash mismatch for ${name}.`);
     }
 
+    // Local sources are committed repository trees, not cache/lock entries.
+    // Their in-memory hashes drive the same destination preflight/copy checks.
+    const destinationLock = structuredClone(prospective);
+    for (const [source, , name] of copies) {
+      if (!destinationLock.skills[name]) destinationLock.skills[name] = { sha256: directoryHash(source) };
+    }
     // All known destination conflicts are rejected against the private staged
     // bytes before the canonical cache or integrity lock can change.
-    preflightDestinations(links, copies, sourceDirectories, prospective);
+    preflightDestinations(links, copies, sourceDirectories, destinationLock);
 
     try {
       if (missing.length) {
@@ -619,7 +644,7 @@ function fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, 
         maybeCrash('after-lock-publish');
       }
       validateIntegrity(names, sourceBySkill, skillsRoot, prospective);
-      return { lock: prospective, journal };
+      return { lock: prospective, destinationLock, journal };
     } catch (error) {
       recoverTransaction();
       throw error;
@@ -722,11 +747,24 @@ function main() {
   if (!parse(process.argv.slice(2))) return;
   if (Number(process.versions.node.split('.')[0]) < 24) fail('Node.js 24 or newer is required.');
   const sources = JSON.parse(fs.readFileSync(path.join(root, 'sources.json'), 'utf8'));
+  if (!Array.isArray(sources)) fail('sources.json must be an array.');
   const allNames = sources.flatMap((source) => source.skills);
   if (allNames.length !== new Set(allNames).size) fail('Duplicate skill name in sources.json');
   for (const source of sources) {
-    if (!/^[\w.-]+\/[\w.-]+$/.test(source.repo) || !/^[a-f0-9]{40}$/.test(source.ref)) fail('Each source needs a GitHub repository and a full commit SHA.');
-    if (!source.skills.every((name) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name))) fail('Invalid skill name in sources.json');
+    const github = exactKeys(source, ['repo', 'ref', 'skills']);
+    const local = exactKeys(source, ['local', 'skills']);
+    if (!github && !local) fail('Each source must be exactly {repo,ref,skills} or {local,skills}.');
+    if (!Array.isArray(source.skills) || source.skills.length === 0
+        || !source.skills.every((name) => typeof name === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name))) fail('Invalid skill name in sources.json');
+    if (github && (!/^[\w.-]+\/[\w.-]+$/.test(source.repo) || !/^[a-f0-9]{40}$/.test(source.ref))) fail('Each GitHub source needs a repository and a full commit SHA.');
+    if (local) {
+      if (typeof source.local !== 'string' || !source.local || path.isAbsolute(source.local)
+          || path.normalize(source.local) !== source.local || source.local === '.' || source.local.startsWith(`..${path.sep}`)) fail('Local source paths must be normalized relative paths contained in the repository.');
+      const localRoot = path.resolve(root, source.local);
+      if (!isContained(root, localRoot)) fail('Local source path escapes the repository.');
+      assertNoSymlinkPath(root, localRoot, 'local source', { allowMissing: false });
+      for (const name of source.skills) validateLocalSkillTree(path.join(localRoot, name), name);
+    }
   }
   for (const name of options.selectedSkills) if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) fail(`Malformed skill selector: ${name}`);
   if (options.selectedSkills.length !== new Set(options.selectedSkills).size) fail('Duplicate --skill selector.');
@@ -736,8 +774,16 @@ function main() {
   const selectedSet = new Set(names);
   const selectedSources = sources.map((source) => ({ ...source, skills: source.skills.filter((name) => selectedSet.has(name)) })).filter((source) => source.skills.length);
   const sourceBySkill = new Map(sources.flatMap((source) => source.skills.map((name) => [name, source])));
+  const upstreamNames = names.filter((name) => !Object.hasOwn(sourceBySkill.get(name), 'local'));
+  const selectedUpstreamSources = selectedSources.filter((source) => !Object.hasOwn(source, 'local'));
+  const localHashes = new Map(names.filter((name) => Object.hasOwn(sourceBySkill.get(name), 'local'))
+    .map((name) => [name, directoryHash(path.join(root, sourceBySkill.get(name).local, name))]));
 
   const skillsRoot = path.join(root, '.agents/skills');
+  const skillSourcePath = (name) => {
+    const source = sourceBySkill.get(name);
+    return Object.hasOwn(source, 'local') ? path.join(root, source.local, name) : path.join(skillsRoot, name);
+  };
   const skillExists = (name) => lstat(path.join(skillsRoot, name, 'SKILL.md'))?.isFile() ?? false;
   const nativeAgents = options.agents.filter((agent) => agent !== 'hermes');
   const nativeDestinations = [...new Set(nativeAgents.map((agent) => path.join(options.prefix,
@@ -748,11 +794,11 @@ function main() {
   const skillMappings = [];
   if (options.skills) {
     for (const directory of nativeDestinations) for (const name of names) {
-      const source = path.join(skillsRoot, name); const destination = path.join(directory, name);
+      const source = skillSourcePath(name); const destination = path.join(directory, name);
       if (source !== destination) { links.push([source, destination]); skillMappings.push(['Link', name, source, destination]); }
     }
     if (hermesDestination) for (const name of names) {
-      const source = path.join(skillsRoot, name); const destination = path.join(hermesDestination, name);
+      const source = skillSourcePath(name); const destination = path.join(hermesDestination, name);
       copies.push([source, destination, name]); skillMappings.push(['Copy', name, source, destination]);
     }
   }
@@ -779,18 +825,18 @@ function main() {
   console.log(options.apply ? 'Applying installation.' : 'Preview only. Add --apply to execute.');
   if (options.skills) {
     console.log(`Selected ${names.length} skill${names.length === 1 ? '' : 's'}.`);
-    for (const source of selectedSources) console.log(`  Source ${source.repo}@${source.ref}: ${source.skills.join(', ')}`);
+    for (const source of selectedSources) console.log(`  Source ${sourceLabel(source)}: ${source.skills.join(', ')}`);
     const destinations = [...nativeDestinations, ...(hermesDestination ? [hermesDestination] : [])];
     console.log(`${hermesDestination && nativeDestinations.length === 0 ? 'Copy' : 'Install'} into: ${destinations.join(', ')}`);
     for (const [action, name, sourcePath, destination] of skillMappings) {
       const source = sourceBySkill.get(name);
-      console.log(`  ${action} ${source.repo}@${source.ref} ${sourcePath} -> ${destination}`);
+      console.log(`  ${action} ${sourceLabel(source)} ${sourcePath} -> ${destination}`);
     }
   }
 
   const performTools = () => {
     if (!options.tools) return;
-    run('brew', ['install', 'git', 'gh', 'ripgrep', 'fd', 'jq', 'uv', 'ffmpeg', 'yt-dlp', 'whisper.cpp']);
+    run('brew', ['install', 'git', 'gh', 'ripgrep', 'fd', 'jq', 'uv', 'ffmpeg', 'yt-dlp']);
     run('npm', ['install', '--global', 'agent-browser@0.39.1', 'ctx7@0.8.1', '@tobilu/qmd@2.8.3', '@googleworkspace/cli@0.22.5']);
     run('uv', ['tool', 'install', '--python', '3.12', 'auto-editor==29.3.1']);
     run('agent-browser', ['install']);
@@ -818,11 +864,17 @@ function main() {
     withLockGuard(() => {
       let transaction;
       try {
-        transaction = fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, copies);
+        transaction = fetchMissing(upstreamNames, selectedUpstreamSources, sourceBySkill, skillsRoot, links, copies);
+        for (const [name, sha256] of localHashes) transaction.destinationLock.skills[name] = { sha256 };
         performTools(); performMcp();
-        validateIntegrity(names, sourceBySkill, skillsRoot, transaction.lock);
-        preflightDestinations(links, copies, new Map(), transaction.lock);
-        commitDestinations(links, copies, transaction.lock, transaction.journal);
+        validateIntegrity(upstreamNames, sourceBySkill, skillsRoot, transaction.lock);
+        for (const [name, expected] of localHashes) {
+          const source = skillSourcePath(name);
+          validateLocalSkillTree(source, name);
+          if (directoryHash(source) !== expected) fail(`Local source changed during installation: ${name}. Rerun after reviewing the checkout change.`);
+        }
+        preflightDestinations(links, copies, new Map(), transaction.destinationLock);
+        commitDestinations(links, copies, transaction.destinationLock, transaction.journal);
         finishTransaction(transaction.journal);
       } catch (error) {
         if (lstat(journalPath)) recoverTransaction();

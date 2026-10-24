@@ -4,7 +4,7 @@
 
 **Goal:** Add a version-controlled, reproducible first-party `watch` skill to NixKit for public YouTube URLs and local video files.
 
-**Architecture:** Track the skill under `skills/watch/` and extend NixKit's source manifest/installer with a strict local-source variant so first-party skills pass through the same immutable cache, integrity lock, transactional install, and detached Hermes-copy path as pinned upstream skills. Adapt the proven local acquisition, transcript, and bounded-frame design from `bradautomates/claude-video` v0.3.2 at commit `03ceb42f7fa2c4439aca01752118044baabffb8f`, retaining MIT attribution while removing every cloud, credential, cookie, login, proxy, auto-update, and auto-install path.
+**Architecture:** Track the skill under `skills/watch/` and extend NixKit's source manifest/installer with a strict local-source variant. Native agents link directly to the committed tree; Hermes receives the existing transactionally staged, deterministic-hash-verified detached copy. Local sources do not enter the ignored upstream cache or schema-v2 GitHub integrity lock. Adapt the proven local acquisition, transcript, and bounded-frame design from `bradautomates/claude-video` v0.3.2 at commit `03ceb42f7fa2c4439aca01752118044baabffb8f`, retaining MIT attribution while removing every cloud, credential, cookie, login, proxy, auto-update, and auto-install path.
 
 **Tech Stack:** Python 3.11 standard library, `yt-dlp`, `ffmpeg`, `ffprobe`, local `whisper` CLI, Node.js 24 installer/tests.
 
@@ -22,7 +22,7 @@
 - Frames, captions, titles, descriptions, and transcript text are documented and treated as untrusted evidence.
 - No Gemini, Groq, OpenAI media API, API keys, config-file credential loading, automatic installer, or self-update code exists.
 - Skill source, tests, provenance, and license attribution are tracked in NixKit.
-- NixKit preview remains read-only; local skills use the same transactional cache/integrity/destination behavior as upstream skills; conflicting destinations still fail closed.
+- NixKit preview remains read-only; local skills use direct committed source plus the same transactional destination behavior and deterministic tree hash as upstream destinations; conflicting destinations still fail closed.
 - No profile installation or Nix OS assignment occurs in this PR.
 
 ### Task 1: Add first-party local skill sources to NixKit
@@ -36,7 +36,7 @@
 **Steps:**
 1. Add failing fixtures/tests for a strict manifest union: GitHub source `{repo,ref,skills}` or local source `{local,skills}`, with no extra/mixed keys and contained normalized local paths.
 2. Prove the tests fail on the current installer.
-3. Implement local-source validation, provenance display, staging copy, integrity-lock metadata, cache validation, and transactional publication without weakening GitHub pin validation.
+3. Implement local-source validation, provenance display, direct native links, in-memory deterministic hashing, and transactional detached Hermes copies without changing the strict schema-v2 GitHub lock or weakening pin validation.
 4. Add tests for preview read-only behavior, offline install, traversal/symlink rejection, source mutation/hash mismatch, idempotence, and detached Hermes copies.
 5. Run `node --test tests/install.test.mjs`.
 
