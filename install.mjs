@@ -25,6 +25,7 @@ const options = {
   instructions: false, offline: false, prefix: os.homedir(), prefixExplicit: false,
   agents: [], selectedSkills: [],
 };
+let destinationAnchor = null;
 const fail = (message) => { throw new Error(message); };
 const sleepBuffer = new Int32Array(new SharedArrayBuffer(4));
 
@@ -145,39 +146,62 @@ function assertRepositoryMutationPath(target, label, options = {}) {
   assertNoSymlinkPath(root, target, label, options);
 }
 
-// Creates only at/below the user-selected prefix, then checks every such component.
+// Canonicalize only a trusted platform/user anchor. This accommodates standard
+// macOS aliases such as /tmp -> /private/tmp while rejecting symlinks in the
+// caller-controlled portion of a destination prefix.
+function initializeDestinationPrefix() {
+  const requested = path.resolve(options.prefix);
+  const filesystemRoot = path.parse(requested).root;
+  const candidates = [filesystemRoot];
+  for (const candidate of [path.resolve(os.homedir()), path.resolve(os.tmpdir())]) {
+    if (lstat(candidate) && isContained(candidate, requested)) candidates.push(candidate);
+  }
+  const [firstComponent] = path.relative(filesystemRoot, requested).split(path.sep).filter(Boolean);
+  if (firstComponent) {
+    const platformRoot = path.join(filesystemRoot, firstComponent);
+    if (lstat(platformRoot)) candidates.push(platformRoot);
+  }
+  const lexicalAnchor = candidates.sort((left, right) => right.length - left.length)[0];
+  const canonicalAnchor = fs.realpathSync(lexicalAnchor);
+  const resolvedPrefix = path.join(canonicalAnchor, path.relative(lexicalAnchor, requested));
+  const identity = pathIdentity(canonicalAnchor);
+  if (!identity || identity.type !== 'directory') fail(`Unsafe destination prefix anchor: ${lexicalAnchor}`);
+  destinationAnchor = { path: canonicalAnchor, identity };
+  options.prefix = resolvedPrefix;
+  assertNoSymlinkPath(canonicalAnchor, resolvedPrefix, 'destination prefix');
+}
+
+function assertDestinationAnchor() {
+  if (!destinationAnchor || !sameIdentity(destinationAnchor.path, destinationAnchor.identity)) {
+    fail('Destination prefix anchor changed during installation.');
+  }
+}
+
+// Creates only at/below the user-selected prefix, checking from the pinned
+// trusted anchor so a symlink above a not-yet-created prefix cannot redirect it.
 function ensureSafeDirectory(directory) {
   const prefix = path.resolve(options.prefix);
   const target = path.resolve(directory);
   if (!isContained(prefix, target)) fail(`Refusing destination outside prefix: ${target}`);
-  if (!assertDirectoryNotLink(prefix, 'destination prefix')) fs.mkdirSync(prefix, { recursive: true });
-  assertDirectoryNotLink(prefix, 'destination prefix');
-  const realPrefix = fs.realpathSync(prefix);
-  const relative = path.relative(prefix, target);
-  let current = prefix;
+  assertDestinationAnchor();
+  assertNoSymlinkPath(destinationAnchor.path, target, 'destination ancestor');
+  const relative = path.relative(destinationAnchor.path, target);
+  let current = destinationAnchor.path;
   for (const component of relative.split(path.sep).filter(Boolean)) {
     current = path.join(current, component);
     if (!lstat(current)) fs.mkdirSync(current);
     assertDirectoryNotLink(current, 'destination ancestor');
-    if (!isContained(realPrefix, fs.realpathSync(current))) fail(`Destination escapes selected prefix: ${current}`);
+    if (!isContained(destinationAnchor.path, fs.realpathSync(current))) fail(`Destination escapes selected prefix: ${current}`);
   }
-  return realPrefix;
+  return destinationAnchor.path;
 }
 
 function checkSafeDestination(destination) {
   const prefix = path.resolve(options.prefix);
   const target = path.resolve(destination);
   if (!isContained(prefix, target)) fail(`Refusing destination outside prefix: ${target}`);
-  if (!lstat(prefix)) return;
-  assertDirectoryNotLink(prefix, 'destination prefix');
-  const realPrefix = fs.realpathSync(prefix);
-  let current = prefix;
-  for (const component of path.relative(prefix, path.dirname(target)).split(path.sep).filter(Boolean)) {
-    current = path.join(current, component);
-    if (!lstat(current)) break;
-    assertDirectoryNotLink(current, 'destination ancestor');
-    if (!isContained(realPrefix, fs.realpathSync(current))) fail(`Destination escapes selected prefix: ${destination}`);
-  }
+  assertDestinationAnchor();
+  assertNoSymlinkPath(destinationAnchor.path, target, 'destination ancestor', { includeTarget: false });
 }
 
 function checkLink(source, destination) {
@@ -245,6 +269,25 @@ function validateSkillTree(directory, name) {
   }
   visit(directory);
   if (!lstat(path.join(directory, 'SKILL.md'))?.isFile()) fail(`Cached skill files missing: ${name}`);
+}
+
+function validateLocalSkillTree(directory, name) {
+  assertNoSymlinkPath(root, directory, `local skill ${name}`, { allowMissing: false });
+  validateSkillTree(directory, name);
+  function visit(current) {
+    for (const entryName of fs.readdirSync(current)) {
+      const absolute = path.join(current, entryName);
+      const entry = fs.lstatSync(absolute);
+      if (entry.isSymbolicLink()) fail(`Unsafe local skill ${name}: symlink ${absolute}. Local sources must contain no symlinks.`);
+      if (entry.isDirectory()) visit(absolute);
+      else if (!entry.isFile()) fail(`Unsupported entry in local skill ${name}: ${absolute}`);
+    }
+  }
+  visit(directory);
+}
+
+function sourceLabel(source) {
+  return Object.hasOwn(source, 'local') ? `local:${source.local}` : `${source.repo}@${source.ref}`;
 }
 
 function exactKeys(value, expected) {
@@ -552,10 +595,14 @@ function processAlive(pid) {
   catch (error) { return error.code === 'EPERM'; }
 }
 
-function guardIsActive(owner, ageMs) {
-  if (!owner || !Number.isSafeInteger(owner.pid) || typeof owner.token !== 'string' || typeof owner.createdAt !== 'number') return false;
-  if (ageMs > guardMaximumAgeMs || !processAlive(owner.pid)) return false;
-  const currentStart = processStartIdentity(owner.pid);
+export function guardIsActive(owner, {
+  isProcessAlive = processAlive,
+  getProcessStartIdentity = processStartIdentity,
+} = {}) {
+  if (!owner || !Number.isSafeInteger(owner.pid) || typeof owner.token !== 'string' || typeof owner.createdAt !== 'number'
+      || (owner.processStart !== null && typeof owner.processStart !== 'string')) return false;
+  if (!isProcessAlive(owner.pid)) return false;
+  const currentStart = getProcessStartIdentity(owner.pid);
   return owner.processStart === null || currentStart === null || owner.processStart === currentStart;
 }
 
@@ -592,8 +639,9 @@ function withLockGuard(callback) {
         try { observedIdentity = pathIdentity(lockGuardPath); ageMs = Date.now() - fs.statSync(lockGuardPath).mtimeMs; } catch {}
       }
       const validOwner = observed && Number.isSafeInteger(observed.pid) && typeof observed.token === 'string'
-        && typeof observed.createdAt === 'number' && Object.hasOwn(observed, 'processStart');
-      const stale = validOwner ? !guardIsActive(observed, ageMs) : ageMs > guardMaximumAgeMs;
+        && typeof observed.createdAt === 'number' && Object.hasOwn(observed, 'processStart')
+        && (observed.processStart === null || typeof observed.processStart === 'string');
+      const stale = validOwner ? !guardIsActive(observed) : ageMs > guardMaximumAgeMs;
       if (stale) safelyUnlinkGuard(observedText, observedIdentity);
       else Atomics.wait(sleepBuffer, 0, 0, 10);
     }
@@ -738,9 +786,15 @@ function fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, 
       if (directoryHash(sourceDirectories.get(name)) !== entry.sha256) fail(`Content hash mismatch for ${name}.`);
     }
 
+    // Local sources are committed repository trees, not cache/lock entries.
+    // Their in-memory hashes drive the same destination preflight/copy checks.
+    const destinationLock = structuredClone(prospective);
+    for (const [source, , name] of copies) {
+      if (!destinationLock.skills[name]) destinationLock.skills[name] = { sha256: directoryHash(source) };
+    }
     // All known destination conflicts are rejected against the private staged
     // bytes before the canonical cache or integrity lock can change.
-    preflightDestinations(links, copies, sourceDirectories, prospective, reviewed);
+    preflightDestinations(links, copies, sourceDirectories, destinationLock, reviewed);
 
     try {
       if (missing.length) {
@@ -766,7 +820,7 @@ function fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, 
         maybeCrash('after-lock-publish');
       }
       validateIntegrity(names, sourceBySkill, skillsRoot, prospective);
-      return { lock: prospective, journal };
+      return { lock: prospective, destinationLock, journal };
     } catch (error) {
       recoverTransaction();
       throw error;
@@ -885,16 +939,26 @@ function instructionPath(agent) {
 function main() {
   if (!parse(process.argv.slice(2))) return;
   if (Number(process.versions.node.split('.')[0]) < 24) fail('Node.js 24 or newer is required.');
+  if (options.skills || options.instructions) initializeDestinationPrefix();
   let sources;
   try { sources = JSON.parse(fs.readFileSync(path.join(root, 'sources.json'), 'utf8')); }
   catch (error) { fail(`Invalid sources.json: ${error.message}`); }
   if (!Array.isArray(sources)) fail('sources.json must contain an array.');
   for (const source of sources) {
-    if (!source || typeof source !== 'object' || Array.isArray(source) || !Array.isArray(source.skills)
-        || !/^[\w.-]+\/[\w.-]+$/.test(source.repo) || !/^[a-f0-9]{40}$/.test(source.ref)) {
-      fail('Each source needs a GitHub repository, a full commit SHA, and a skill array.');
+    const github = exactKeys(source, ['repo', 'ref', 'skills']);
+    const local = exactKeys(source, ['local', 'skills']);
+    if (!github && !local) fail('Each source must be exactly {repo,ref,skills} or {local,skills}.');
+    if (!Array.isArray(source.skills) || source.skills.length === 0
+        || !source.skills.every((name) => typeof name === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name))) fail('Invalid skill name in sources.json');
+    if (github && (!/^[\w.-]+\/[\w.-]+$/.test(source.repo) || !/^[a-f0-9]{40}$/.test(source.ref))) fail('Each GitHub source needs a repository and a full commit SHA.');
+    if (local) {
+      if (typeof source.local !== 'string' || !source.local || path.isAbsolute(source.local)
+          || path.normalize(source.local) !== source.local || source.local === '.' || source.local.startsWith(`..${path.sep}`)) fail('Local source paths must be normalized relative paths contained in the repository.');
+      const localRoot = path.resolve(root, source.local);
+      if (!isContained(root, localRoot)) fail('Local source path escapes the repository.');
+      assertNoSymlinkPath(root, localRoot, 'local source', { allowMissing: false });
+      for (const name of source.skills) validateLocalSkillTree(path.join(localRoot, name), name);
     }
-    if (!source.skills.every((name) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name))) fail('Invalid skill name in sources.json');
   }
   const reviewed = readReviewedSnapshots(sources);
   for (const name of reviewed.names) {
@@ -910,6 +974,10 @@ function main() {
   const selectedSet = new Set(names);
   const selectedSources = sources.map((source) => ({ ...source, skills: source.skills.filter((name) => selectedSet.has(name)) })).filter((source) => source.skills.length);
   const sourceBySkill = new Map(sources.flatMap((source) => source.skills.map((name) => [name, source])));
+  const upstreamNames = names.filter((name) => !Object.hasOwn(sourceBySkill.get(name), 'local'));
+  const selectedUpstreamSources = selectedSources.filter((source) => !Object.hasOwn(source, 'local'));
+  const localHashes = new Map(names.filter((name) => Object.hasOwn(sourceBySkill.get(name), 'local'))
+    .map((name) => [name, directoryHash(path.join(root, sourceBySkill.get(name).local, name))]));
 
   const skillsRoot = path.join(root, '.agents/skills');
   if (options.apply && options.skills) {
@@ -917,6 +985,10 @@ function main() {
     assertRepositoryMutationPath(skillsRoot, 'cache root');
     validateReviewedCache(skillsRoot, reviewed);
   }
+  const skillSourcePath = (name) => {
+    const source = sourceBySkill.get(name);
+    return Object.hasOwn(source, 'local') ? path.join(root, source.local, name) : path.join(skillsRoot, name);
+  };
   const skillExists = (name) => lstat(path.join(skillsRoot, name, 'SKILL.md'))?.isFile() ?? false;
   const nativeAgents = options.agents.filter((agent) => agent !== 'hermes');
   const nativeDestinations = [...new Set(nativeAgents.map((agent) => path.join(options.prefix,
@@ -927,11 +999,11 @@ function main() {
   const skillMappings = [];
   if (options.skills) {
     for (const directory of nativeDestinations) for (const name of names) {
-      const source = path.join(skillsRoot, name); const destination = path.join(directory, name);
+      const source = skillSourcePath(name); const destination = path.join(directory, name);
       if (source !== destination) { links.push([source, destination]); skillMappings.push(['Link', name, source, destination]); }
     }
     if (hermesDestination) for (const name of names) {
-      const source = path.join(skillsRoot, name); const destination = path.join(hermesDestination, name);
+      const source = skillSourcePath(name); const destination = path.join(hermesDestination, name);
       copies.push([source, destination, name]); skillMappings.push(['Copy', name, source, destination]);
     }
   }
@@ -941,10 +1013,8 @@ function main() {
   }
 
   // Read-only preflight. Ancestors are checked again when writes occur.
-  if (lstat(options.prefix)) {
-    for (const pair of links) checkLink(...pair);
-    for (const [, destination] of copies) checkSafeDestination(destination);
-  }
+  for (const pair of links) checkLink(...pair);
+  for (const [, destination] of copies) checkSafeDestination(destination);
 
   let mcpAgents = [];
   if (options.mcp) {
@@ -958,18 +1028,18 @@ function main() {
   console.log(options.apply ? 'Applying installation.' : 'Preview only. Add --apply to execute.');
   if (options.skills) {
     console.log(`Selected ${names.length} skill${names.length === 1 ? '' : 's'}.`);
-    for (const source of selectedSources) console.log(`  Source ${source.repo}@${source.ref}: ${source.skills.join(', ')}`);
+    for (const source of selectedSources) console.log(`  Source ${sourceLabel(source)}: ${source.skills.join(', ')}`);
     const destinations = [...nativeDestinations, ...(hermesDestination ? [hermesDestination] : [])];
     console.log(`${hermesDestination && nativeDestinations.length === 0 ? 'Copy' : 'Install'} into: ${destinations.join(', ')}`);
     for (const [action, name, sourcePath, destination] of skillMappings) {
       const source = sourceBySkill.get(name);
-      console.log(`  ${action} ${source.repo}@${source.ref} ${sourcePath} -> ${destination}`);
+      console.log(`  ${action} ${sourceLabel(source)} ${sourcePath} -> ${destination}`);
     }
   }
 
   const performTools = () => {
     if (!options.tools) return;
-    run('brew', ['install', 'git', 'gh', 'ripgrep', 'fd', 'jq', 'uv', 'ffmpeg', 'yt-dlp', 'whisper.cpp']);
+    run('brew', ['install', 'git', 'gh', 'ripgrep', 'fd', 'jq', 'uv', 'ffmpeg', 'yt-dlp']);
     run('npm', ['install', '--global', 'agent-browser@0.39.1', 'ctx7@0.8.1', '@tobilu/qmd@2.8.3', '@googleworkspace/cli@0.22.5']);
     run('uv', ['tool', 'install', '--python', '3.12', 'auto-editor==29.3.1']);
     run('agent-browser', ['install']);
@@ -997,12 +1067,18 @@ function main() {
     withLockGuard(() => {
       let transaction;
       try {
-        transaction = fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, copies, reviewed);
+        transaction = fetchMissing(upstreamNames, selectedUpstreamSources, sourceBySkill, skillsRoot, links, copies, reviewed);
+        for (const [name, sha256] of localHashes) transaction.destinationLock.skills[name] = { sha256 };
         performTools(); performMcp();
         validateReviewedCache(skillsRoot, reviewed);
-        validateIntegrity(names, sourceBySkill, skillsRoot, transaction.lock);
-        preflightDestinations(links, copies, new Map(), transaction.lock, reviewed);
-        commitDestinations(links, copies, transaction.lock, transaction.journal, reviewed);
+        validateIntegrity(upstreamNames, sourceBySkill, skillsRoot, transaction.lock);
+        for (const [name, expected] of localHashes) {
+          const source = skillSourcePath(name);
+          validateLocalSkillTree(source, name);
+          if (directoryHash(source) !== expected) fail(`Local source changed during installation: ${name}. Rerun after reviewing the checkout change.`);
+        }
+        preflightDestinations(links, copies, new Map(), transaction.destinationLock, reviewed);
+        commitDestinations(links, copies, transaction.destinationLock, transaction.journal, reviewed);
         finishTransaction(transaction.journal);
       } catch (error) {
         if (lstat(journalPath)) recoverTransaction();
@@ -1020,5 +1096,7 @@ function main() {
   if (options.apply) console.log('Selected actions completed. Restart active agents to discover added skills.');
 }
 
-try { main(); }
-catch (error) { console.error(`Error: ${error.message}`); process.exitCode = 1; }
+if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
+  try { main(); }
+  catch (error) { console.error(`Error: ${error.message}`); process.exitCode = 1; }
+}
