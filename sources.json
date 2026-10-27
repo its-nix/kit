@@ -118,6 +118,12 @@
     "skills": ["social-media-content-calendar"]
   },
   {
+    "repo": "its-nix/os",
+    "ref": "1182c51c33ccb8a6c3b095bf551864fc5cb061c6",
+    "path": "skills",
+    "skills": ["nix-knowledge", "nix-document-design"]
+  },
+  {
     "local": "skills",
     "skills": ["watch"]
   }

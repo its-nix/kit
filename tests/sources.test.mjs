@@ -166,7 +166,7 @@ test('legacy sources remain pinned except the reviewed debugging and TDD provide
   assert.equal(sha256(baselineBytes), '8c465cac697c5dc90a37e3a75242bac2f178c8768d7181883a3b9d673670b656');
   const addedRepositories = new Set([
     'addyosmani/web-quality-skills', 'Baghlani/rtl-design', 'coreyhaines31/marketingskills',
-    'Doist/todoist-cli', 'magnus919/agent-skills', 'NousResearch/hermes-agent',
+    'Doist/todoist-cli', 'magnus919/agent-skills', 'NousResearch/hermes-agent', 'its-nix/os',
   ]);
   const unchanged = sources.filter((source) => source.repo && source.repo !== 'its-nix/kit'
     && source.repo !== 'obra/superpowers' && !addedRepositories.has(source.repo));
@@ -289,7 +289,24 @@ test('adapted skill dependencies use only LNX names', () => {
   assert.doesNotMatch(workflow, /load `(?:grill-me|grilling|grill-with-docs|domain-modeling|to-spec|writing-for-agents)`/i);
 });
 
-test('one self source pins commit 1 and selects 57 globally unique names', () => {
+test('first-party knowledge source selects only two reviewed packages at one immutable path', () => {
+  const knowledgeSources = sources.filter((source) => source.repo === 'its-nix/os');
+  assert.deepEqual(knowledgeSources, [{
+    repo: 'its-nix/os',
+    ref: '1182c51c33ccb8a6c3b095bf551864fc5cb061c6',
+    path: 'skills',
+    skills: ['nix-knowledge', 'nix-document-design'],
+  }]);
+  for (const name of knowledgeSources[0].skills) {
+    assert.equal(sources.filter((source) => source.skills.includes(name)).length, 1);
+    assert.equal(fs.existsSync(path.join(skillsDirectory, name)), false, 'do not create a second source canon');
+  }
+  assert.deepEqual(sources.filter((source) => Object.hasOwn(source, 'local')), [
+    { local: 'skills', skills: ['watch'] },
+  ]);
+});
+
+test('one self source pins commit 1 and selects 59 globally unique names', () => {
   const localSources = sources.filter((source) => source.repo === 'its-nix/kit');
   assert.equal(localSources.length, 1);
   assert.equal(localSources[0].ref, snapshotCommit);
@@ -299,6 +316,6 @@ test('one self source pins commit 1 and selects 57 globally unique names', () =>
   assert.notEqual(localSources[0].ref, head, 'self source must pin snapshot commit 1, not commit 2/HEAD');
 
   const selected = sources.flatMap((source) => source.skills);
-  assert.equal(selected.length, 57);
-  assert.equal(new Set(selected).size, 57, 'all 57 selected skill names must be globally unique');
+  assert.equal(selected.length, 59);
+  assert.equal(new Set(selected).size, 59, 'all 59 selected skill names must be globally unique');
 });

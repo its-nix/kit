@@ -259,6 +259,72 @@ test('repository subpath is used for fetch and bound in the integrity lock', (t)
   assert.match(mismatch.stderr, /integrity\/provenance metadata mismatch/i);
 });
 
+test('shared repository path preview selects only requested names without acquiring', (t) => {
+  const f = fixture(t, { cached: false, skills: ['first-skill', 'second-skill'] });
+  const sourceFile = path.join(f.root, 'sources.json');
+  const sources = JSON.parse(fs.readFileSync(sourceFile, 'utf8'));
+  sources[1].path = 'skills';
+  fs.writeFileSync(sourceFile, JSON.stringify(sources));
+  f.mock('npx', { fail: true });
+  const result = f.run(['--agent', 'hermes', '--prefix', f.prefix, '--skill', 'first-skill']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Source example\/skills@[a-f0-9]{40}:skills: first-skill/);
+  assert.doesNotMatch(result.stdout, /second-skill/);
+  assertNoReviewedMutation(f);
+});
+
+test('shared repository path fetch narrows selectors and copies a path-bound Hermes subset', (t) => {
+  const f = fixture(t, { cached: false, skills: ['first-skill', 'second-skill'] });
+  const sourceFile = path.join(f.root, 'sources.json');
+  const sources = JSON.parse(fs.readFileSync(sourceFile, 'utf8'));
+  sources[1].path = 'skills';
+  fs.writeFileSync(sourceFile, JSON.stringify(sources));
+  f.mock('npx', { body: `
+    const args = process.argv.slice(2);
+    const names = args.slice(args.indexOf('--skill') + 1, args.indexOf('--agent'));
+    for (const name of names) {
+      const directory = path.join(process.cwd(), '.agents/skills', name);
+      fs.mkdirSync(directory, {recursive:true});
+      fs.writeFileSync(path.join(directory, 'SKILL.md'), 'fixture ' + name);
+    }
+  ` });
+  const args = ['--apply', '--agent', 'hermes', '--prefix', f.prefix, '--skill', 'first-skill'];
+  assert.equal(f.run(args).status, 0);
+  assert.deepEqual(f.commands(), [{ name: 'npx', args: [
+    '--yes', 'skills@1.7.2', 'add', `https://github.com/example/skills/tree/${'1'.repeat(40)}/skills`,
+    '--skill', 'first-skill', '--agent', 'codex', '--yes', '--copy',
+  ] }]);
+  const lockFile = path.join(f.root, 'skills-lock.json');
+  const lockBytes = fs.readFileSync(lockFile, 'utf8');
+  const lock = JSON.parse(lockBytes);
+  assert.deepEqual(Object.keys(lock.skills), ['first-skill']);
+  assert.equal(lock.skills['first-skill'].path, 'skills');
+  const destination = path.join(f.prefix, 'skills/first-skill');
+  assert.equal(fs.lstatSync(destination).isSymbolicLink(), false);
+  assert.equal(directoryHash(destination), lock.skills['first-skill'].sha256);
+  assert.equal(fs.existsSync(path.join(f.prefix, 'skills/second-skill')), false);
+  assert.equal(fs.existsSync(path.join(f.root, '.agents/skills/second-skill')), false);
+  assert.equal(f.run([...args, '--offline']).status, 0);
+  assert.equal(f.commands().length, 1);
+  assert.equal(fs.readFileSync(lockFile, 'utf8'), lockBytes);
+});
+
+test('non-normalized GitHub source paths fail before fetch or mutation', (t) => {
+  for (const invalidPath of ['', '.', '..', 'skills/', 'skills//nested', './skills',
+    'skills/../other', '/skills', 'skills\\\\nested']) {
+    const f = fixture(t, { cached: false });
+    const sourceFile = path.join(f.root, 'sources.json');
+    const sources = JSON.parse(fs.readFileSync(sourceFile, 'utf8'));
+    sources[1].path = invalidPath;
+    fs.writeFileSync(sourceFile, JSON.stringify(sources));
+    f.mock('npx', { fail: true });
+    const result = f.run(['--apply', '--agent', 'hermes', '--prefix', f.prefix]);
+    assert.notEqual(result.status, 0, invalidPath);
+    assert.match(result.stderr, /optional normalized repository path/);
+    assertNoReviewedMutation(f);
+  }
+});
+
 test('successful fetch installs links; cached rerun does not fetch again', (t) => {
   const f = fixture(t, { cached: false }); f.mock('npx', { fetch: true });
   const args = ['--apply', '--agent', 'codex', '--prefix', f.prefix];
