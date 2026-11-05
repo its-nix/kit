@@ -1,0 +1,36 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "nixkit",
+  "version": "0.1.0",
+  "description": "NixKit's shared skills for product decisions, domain modeling, specifications, and agent handoffs.",
+  "author": {
+    "name": "its-nix",
+    "url": "https://github.com/its-nix"
+  },
+  "homepage": "https://github.com/its-nix/kit",
+  "repository": "https://github.com/its-nix/kit",
+  "keywords": [
+    "skills",
+    "product-development",
+    "domain-modeling",
+    "specifications",
+    "agent-workflows"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "NixKit",
+        "shortDescription": "Structured product and agent workflows",
+        "longDescription": "A skills-only toolkit for interrogating ideas, resolving design decisions, modeling domains, writing implementation-ready specifications, and coordinating agent handoffs. Skills are maintained in the NixKit GitHub repository.",
+        "developerName": "its-nix",
+        "category": "Productivity",
+        "websiteURL": "https://github.com/its-nix/kit",
+        "defaultPrompt": [
+          "Grill this business idea with NixKit.",
+          "Turn our resolved decisions into a spec.",
+          "Use NixKit to take this idea to an MVP."
+        ]
+      }
+    }
+  }
+}
