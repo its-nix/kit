@@ -1,0 +1,38 @@
+# NixKit skills-only plugin
+
+NixKit can be installed as a portable, **skills-only** plugin for ChatGPT and Codex. The repository root is the plugin root: `plugin.json` is its manifest, `skills/` contains the actual workflows, and `.agents/plugins/marketplace.json` exposes the plugin without copying skills into a second tree.
+
+The plugin includes **no MCP server configuration, registered apps, hooks, or runtime service**. It needs no separate backend. The existing optional NixKit installer/tool integrations are independent of this plugin and are not run by plugin installation.
+
+## Contents and limitations
+
+- The plugin packages the eight committed skills under `skills/`: seven Nix/LNX workflows and `watch`, including their committed references and scripts.
+- The other 51 skills selected by `sources.json` are pinned external dependencies fetched by NixKit's separate CLI installer; **they are not bundled in this plugin**. For example, the `nix-idea-to-mvp` skill refers to `writing-plans`, `subagent-driven-development`, and `verification-before-completion`. Those steps need independently installed skills or the corresponding manual workflow.
+- Some LNX skill instructions currently use the Hermes-specific `skill_view` loader. In ChatGPT and Codex, use the available skill loading mechanism or read the named bundled `SKILL.md` directly. This plugin packages the original committed skill text without modifying immutable snapshots.
+- Executable skill scripts may require a supported local runtime; their presence does not grant ChatGPT a shell or change host permissions.
+
+## Codex
+
+Use an authenticated GitHub account with access to the private `its-nix/kit` repository:
+
+```bash
+codex plugin marketplace add its-nix/kit
+```
+
+Then select/install **NixKit** from the plugin directory in a supported Codex client. Refresh it when needed:
+
+```bash
+codex plugin marketplace upgrade nixkit
+```
+
+This marketplace entry points to `./` (the repository root), so it packages the committed `skills/` tree without duplication.
+
+## ChatGPT workspace GitHub sync
+
+If your ChatGPT workspace supports GitHub marketplace import, a workspace administrator can go to **Admin Console → Plugins → Add → Import marketplace**, enter `https://github.com/its-nix/kit`, leave **Path** empty, and select branch `main`. Authorize access to this private repository. Install/enable **NixKit** in the workspace.
+
+Imported GitHub marketplaces are checked for updates daily, with a manual **Sync now** option. The repository manifests alone **do not** install the plugin into an account or enable sync: supported workspace access and one-time import/authorization are still required. Review changes before merging to `main`, since future syncs pull from that branch.
+
+## Maintenance
+
+GitHub `main` remains the source of truth. Edit the canonical files under `skills/`; do not maintain duplicated ChatGPT/Codex copies. Version `plugin.json` deliberately for packaged releases, and check that every published skill has a valid `SKILL.md`. 
