@@ -1,6 +1,6 @@
 # NixKit skills-only plugin
 
-NixKit can be installed as a portable, **skills-only** plugin for ChatGPT and Codex. The repository root is the plugin root: `plugin.json` is its manifest, `skills/` contains the actual workflows, and `.agents/plugins/marketplace.json` exposes the plugin without copying skills into a second tree.
+NixKit can be installed as a portable, **skills-only** plugin for ChatGPT and Codex. The repository root is the plugin root: `.codex-plugin/plugin.json` is its manifest, `skills/` contains the actual workflows, and `.agents/plugins/marketplace.json` exposes the plugin without copying skills into a second tree.
 
 The plugin includes **no MCP server configuration, registered apps, hooks, or runtime service**. It needs no separate backend. The existing optional NixKit installer/tool integrations are independent of this plugin and are not run by plugin installation.
 
@@ -35,4 +35,4 @@ Imported GitHub marketplaces are checked for updates daily, with a manual **Sync
 
 ## Maintenance
 
-GitHub `main` remains the source of truth. Edit the canonical files under `skills/`; do not maintain duplicated ChatGPT/Codex copies. Version `plugin.json` deliberately for packaged releases, and check that every published skill has a valid `SKILL.md`. 
+GitHub `main` remains the source of truth. Edit the canonical files under `skills/`; do not maintain duplicated ChatGPT/Codex copies. Version `.codex-plugin/plugin.json` deliberately for packaged releases, and check that every published skill has a valid `SKILL.md`. 
