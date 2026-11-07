@@ -7,7 +7,7 @@ license: MIT
 metadata:
   hermes:
     tags: [nix, product-development, spec-driven-development, mvp]
-    related_skills: [lnx-grilling, lnx-grill-me, lnx-grill-with-docs, lnx-domain-modeling, lnx-to-spec, lnx-writing-for-agents, writing-plans, subagent-driven-development, verification-before-completion]
+    related_skills: [grilling, grill-me, grill-with-docs, domain-modeling, to-spec, writing-for-agents, writing-plans, subagent-driven-development, verification-before-completion]
 ---
 
 # Nix Idea to MVP
@@ -24,8 +24,8 @@ Inspect the repository, project documents, current behavior, and relevant code b
 
 ## 2. Resolve the design tree
 
-- For a general plan, product vision, or decision, load `lnx-grill-me` and its `lnx-grilling` dependency.
-- For engineering work whose vocabulary, boundaries, invariants, or architectural decisions matter, load `lnx-grill-with-docs`, `lnx-grilling`, and `lnx-domain-modeling`.
+- For a general plan, product vision, or decision, load `grill-me` and its `grilling` dependency.
+- For engineering work whose vocabulary, boundaries, invariants, or architectural decisions matter, load `grill-with-docs`, `grilling`, and `domain-modeling`.
 
 Work the frontier in rounds. Recommend answers. Probe failure states, lifecycle boundaries, permissions, degraded modes, migration, observability, reversibility, and explicit non-goals where relevant.
 
@@ -33,7 +33,7 @@ Do not implement while branches remain silently assumed. Finish this phase only 
 
 ## 3. Materialize the spec
 
-Load `lnx-to-spec`. Create a durable local spec using the resolved conversation, repository evidence, glossary, and ADRs. External publication to GitHub, Linear, or another tracker requires user request or approval.
+Load `to-spec`. Create a durable local spec using the resolved conversation, repository evidence, glossary, and ADRs. External publication to GitHub, Linear, or another tracker requires user request or approval.
 
 The spec is the authority. It must state the problem, user-visible solution, exhaustive user stories, implementation decisions, testing decisions, out-of-scope items, and unresolved risks. Ask the user to approve it before implementation.
 

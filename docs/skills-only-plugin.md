@@ -6,9 +6,10 @@ The plugin includes **no MCP server configuration, registered apps, hooks, or ru
 
 ## Contents and limitations
 
-- The plugin packages the eight committed skills under `skills/`: seven Nix/LNX workflows and `watch`, including their committed references and scripts.
-- The other 51 skills selected by `sources.json` are pinned external dependencies fetched by NixKit's separate CLI installer; **they are not bundled in this plugin**. For example, the `nix-idea-to-mvp` skill refers to `writing-plans`, `subagent-driven-development`, and `verification-before-completion`. Those steps need independently installed skills or the corresponding manual workflow.
-- Some LNX skill instructions currently use the Hermes-specific `skill_view` loader. In ChatGPT and Codex, use the available skill loading mechanism or read the named bundled `SKILL.md` directly. This plugin packages the original committed skill text without modifying immutable snapshots.
+- The plugin packages the eight committed skills under `skills/`: seven reviewed product-development workflows and `watch`, including their committed references and scripts.
+- The other 67 skills selected by `sources.json` are pinned external dependencies fetched by NixKit's separate CLI installer; **they are not bundled in this plugin**. This includes the product/technical spec writers and `iterate-until-verified`. For example, the `nix-idea-to-mvp` skill refers to `writing-plans`, `subagent-driven-development`, and `verification-before-completion`. Those steps need independently installed skills or the corresponding manual workflow.
+- Elephant-Goldfish Model is a separate, full upstream plugin. Its reviewer personas, shared standards, and harness docs live outside individual skill directories. Neither this skills-only plugin nor the CLI skill fetcher installs EGM; see the [specification and verification guide](specification-and-verification.md).
+- Version 0.2.0 exposes `grilling`, `grill-me`, `grill-with-docs`, `domain-modeling`, `to-spec`, and `writing-for-agents` without the former `lnx-` prefix. Bundled dependencies use the host's skill loader or their installed `SKILL.md` files. Update saved invocations to the plain names; no legacy aliases are packaged.
 - Executable skill scripts may require a supported local runtime; their presence does not grant ChatGPT a shell or change host permissions.
 
 ## Codex

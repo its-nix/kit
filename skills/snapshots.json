@@ -1,54 +1,54 @@
 {
   "version": 1,
   "skills": {
-    "lnx-domain-modeling": {
+    "domain-modeling": {
       "files": {
-        "SKILL.md": "cee738846e5c98f3ef427db4984978ded7b64cc791c36476aeaa13d85efdad6b",
+        "SKILL.md": "ac0c3e574a0236ad2dab68486b9d70186a6b138bd05a5ceecef837decdf38d6a",
         "references/ADR-FORMAT.md": "1c5119176ea15a5657a1341562392850cda8da5907167a485050f50daefaa543",
         "references/GLOSSARY-FORMAT.md": "c9a3eded9b75d54bf362cc952b9484856fd7f38f27d3e17c35359c1a1f2fd234",
         "references/LICENSE-MIT.txt": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
-        "references/UPSTREAM.md": "6e65a22be00bae2932fd3fa599816656f4bb0a78a029cd5dfa174ed9348a3555"
+        "references/UPSTREAM.md": "1459a04d6068e2e19d8aaa69c9c2a3bcd9514b8086d76f9d5dde1858f54ed98e"
       }
     },
-    "lnx-grill-me": {
+    "grill-me": {
       "files": {
-        "SKILL.md": "c6da7cac64d1249689f4cf7b6b6a379daee72f29ad23b1adc8e5ca38d140620f",
+        "SKILL.md": "b8be647dfc39ac40cec64b0cdde9a834ef3ef239c5085c9b85bacb3dad9ccc8a",
         "references/LICENSE-MIT.txt": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
-        "references/UPSTREAM.md": "0a19510e8840acfcc11a6368c9a1eecbd4a38ffc05cdbbbdb55cbf5b28001e4c"
+        "references/UPSTREAM.md": "45c69b7052cb1fac435c53d95b339d5910a761e55bfcb44d8896c2c4bc95aa9a"
       }
     },
-    "lnx-grill-with-docs": {
+    "grill-with-docs": {
       "files": {
-        "SKILL.md": "e94c8ac14947eb473197cf29964d1212674941854c1f77ebf5086826382a26ec",
+        "SKILL.md": "117cb75b3670629437a66fd195accf36500fa830bc6963a52ccfc3e5eeabe0d6",
         "references/LICENSE-MIT.txt": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
-        "references/UPSTREAM.md": "dbd0f61135b20fd67daa896e70f7e566765c0dd41b2d0061e9a71bc5e7ceb5c3"
+        "references/UPSTREAM.md": "ee96ee1562fdd02757e879221ae801181a258d0701e0669ec7174ef6f5cf7f37"
       }
     },
-    "lnx-grilling": {
+    "grilling": {
       "files": {
-        "SKILL.md": "834512037fff626afd4bc082eb481a650db5c95d9f9c3597c4a9772329383b97",
+        "SKILL.md": "19ed505ad7e3790389944b32e6f8b96ffe65e8d64dd0bf8ee0b993dbf92bcfe1",
         "references/LICENSE-MIT.txt": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
-        "references/UPSTREAM.md": "ecf79a08754b1b250c1e4f9d79866eca5e0cecce28f3135223351a42d51df947"
-      }
-    },
-    "lnx-to-spec": {
-      "files": {
-        "SKILL.md": "b94ea99d1d755ce9dbcd94dc25faff764f0aae47be37a5babbd192093797ee60",
-        "references/LICENSE-MIT.txt": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
-        "references/UPSTREAM.md": "88538edc51a036c58ef05d0f98858e8168eeb5ff50b0fcf7cf136455b1e5fa63"
-      }
-    },
-    "lnx-writing-for-agents": {
-      "files": {
-        "SKILL.md": "003a39859376554f06e8ad8be9696a847aae5e3301e7e03d7ca7c6e819d37bdd",
-        "references/LICENSE-MIT.txt": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
-        "references/SKILL-MECHANICS.md": "ec34c71f3eb944965152d49b5412f86f9999b29c5fdcd9c900b44f953f00392b",
-        "references/UPSTREAM.md": "ec3e06fba17fe49d3ad67bd576af95d66c6d1c33c91625de7853ff21119674ce"
+        "references/UPSTREAM.md": "c8db1bd0e2e04b39c5bf86ba7b0a759e00a95436e542f6575938ff52cb193de5"
       }
     },
     "nix-idea-to-mvp": {
       "files": {
-        "SKILL.md": "a79d760dd7cffdf310873b2c15b73888195b711ca34dc2d42aa7cb6a0ad2e97a"
+        "SKILL.md": "ddac2f3b143a9a856663a042cf03c5b259e8df2b87a0abc5458af9090e4129ad"
+      }
+    },
+    "to-spec": {
+      "files": {
+        "SKILL.md": "4e25b49a4ab4ffae40e7c0cb0569fe87e8553edcd1a2dcc6786f7ffc5742d742",
+        "references/LICENSE-MIT.txt": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
+        "references/UPSTREAM.md": "e29abaf2a545591ab27e0efe5c772a8f516dee5e305befe14fd835c9c3bdf7b2"
+      }
+    },
+    "writing-for-agents": {
+      "files": {
+        "SKILL.md": "3985f3221e480911b531c1d1e5ed6a8c01ce28f9a517e10d22e40c65b6b80b94",
+        "references/LICENSE-MIT.txt": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
+        "references/SKILL-MECHANICS.md": "a4680f5a10a80f86a7dfea6271413c256beebb922503341ab858cc333cf78c5e",
+        "references/UPSTREAM.md": "f5705e36270cd0ff28ca1c4a58ff3644652be68d6fcc6b249414be4a3cc6cca9"
       }
     }
   }

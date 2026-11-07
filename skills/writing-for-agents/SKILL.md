@@ -1,5 +1,5 @@
 ---
-name: lnx-writing-for-agents
+name: writing-for-agents
 description: Use when writing documents primarily consumed by agents.
 version: 1.0.0-lnx.1
 author: Matt Pocock; Hermes adaptation by LNX
@@ -73,4 +73,4 @@ Before finishing an agent document:
 2. Confirm each step has a checkable end state.
 3. Confirm branch-specific reference is disclosed rather than buried in the main sequence.
 4. Confirm repeated meanings have one authority.
-5. Load the resulting skill with `skill_view` and verify all linked files resolve.
+5. Load the resulting skill with the host's skill loader, or read its installed `SKILL.md`, and verify all linked files resolve.

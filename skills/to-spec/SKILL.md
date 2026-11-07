@@ -1,5 +1,5 @@
 ---
-name: lnx-to-spec
+name: to-spec
 description: Use when turning resolved discussion into a spec.
 disable-model-invocation: true
 ---
