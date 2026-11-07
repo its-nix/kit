@@ -1,5 +1,7 @@
 # LNX product-development skill snapshots
 
+This is the original snapshot admission plan. The namespace decision below is superseded: the six adaptations now use plain names, and the direct Matt selection omits overlapping names. See [migration guidance](../../README.md#migrating-skill-names) and `skills/snapshots.json` for the current inventory.
+
 ## Design
 
 NixKit vendors seven reviewed LNX product-development skill directories under `skills/<name>/`. Six Matt Pocock-derived adaptations are deliberately published under `lnx-*` names, while the Nix-authored `nix-idea-to-mvp` keeps its existing name. Namespacing lets the unchanged upstream Matt payloads remain available to existing consumers and Leads.

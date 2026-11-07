@@ -4,7 +4,7 @@ NixKit prioritizes two outcomes: a specification that another agent can implemen
 
 ## Specification engineering
 
-Use the existing Matt Pocock skills for discovery and a single implementation-ready specification. `grill-with-docs` and `domain-modeling` clarify behavior, vocabulary, invariants, and architectural decisions; `to-spec` records the agreed result. `to-tickets` and `writing-plans` turn it into executable work when needed.
+Use the reviewed Matt Pocock-derived skills for discovery and a single implementation-ready specification. `grill-with-docs` and `domain-modeling` clarify behavior, vocabulary, invariants, and architectural decisions; `to-spec` records the agreed result. `to-tickets` and `writing-plans` turn it into executable work when needed.
 
 When the project benefits from separating product behavior from implementation, use the two spec writers from [Warp](https://github.com/warpdotdev/common-skills/tree/8792394ff1b655e0af451b8fabb68ef0cfcbd208/.agents/skills):
 
@@ -80,4 +80,4 @@ Other reviewed candidates remain outside the catalog:
 | [Christoffer Berg's review-loop](https://github.com/christofferbergj/agent-skills/blob/d923d758356f0a7f9720d5a68d06a02f3ace1c97/skills/reviews/review-loop/SKILL.md) | Has a three-round limit and evidence requirements, but depends on a larger set of review, principles, and cross-vendor dispatch skills plus another authenticated model. Reconsider as a complete integration. |
 | [maxgfr verify](https://github.com/maxgfr/skills/blob/c3b5877caa239ba038ccddbdd13163b78329ae03/skills/verify/SKILL.md) | Provides honest PASS/FAIL/UNPROVEN check reporting, but explicitly runs once and never repairs. It does not add the repair loop prioritized here. |
 
-Catalog inclusion makes the three selected skills available to the CLI installer. The eight-skill NixKit plugin remains unchanged. A real fetch in a disposable checkout matched all five packaged files to their pinned Git blobs, verified native links, and verified offline Hermes copies and repeat installation. These checks establish packaging behavior; effectiveness on real feature work still requires a representative task with recorded requirements, results, repair rounds, and verification cost.
+Catalog inclusion makes the three selected skills available to the CLI installer. The NixKit plugin bundles eight committed skills, with the six reviewed adaptations exposed under their plain names. A real fetch in a disposable checkout matched all five packaged files to their pinned Git blobs, verified native links, and verified offline Hermes copies and repeat installation. These checks establish packaging behavior; effectiveness on real feature work still requires a representative task with recorded requirements, results, repair rounds, and verification cost.

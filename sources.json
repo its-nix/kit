@@ -14,18 +14,17 @@
     "repo": "mattpocock/skills",
     "ref": "49dd158d1076134a641b33efb035946536778336",
     "skills": [
-      "setup-matt-pocock-skills", "grill-with-docs", "grilling", "domain-modeling",
-      "to-spec", "to-tickets", "codebase-design", "research", "handoff",
-      "grill-me", "writing-for-agents", "prototype", "improve-codebase-architecture",
+      "setup-matt-pocock-skills", "to-tickets", "codebase-design", "research", "handoff",
+      "prototype", "improve-codebase-architecture",
       "triage", "retro", "teach", "to-questionnaire", "wait-what"
     ]
   },
   {
     "repo": "its-nix/kit",
-    "ref": "da5f36fc4c470fa28ffdcab1a6c6aaa3750bded3",
+    "ref": "a24db53de681fd3bfe8e5ab8a13ef2cf01c6ae2e",
     "skills": [
-      "lnx-grilling", "lnx-grill-me", "lnx-domain-modeling", "lnx-grill-with-docs",
-      "lnx-to-spec", "lnx-writing-for-agents", "nix-idea-to-mvp"
+      "grilling", "grill-me", "domain-modeling", "grill-with-docs",
+      "to-spec", "writing-for-agents", "nix-idea-to-mvp"
     ]
   },
   {

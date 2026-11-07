@@ -107,10 +107,10 @@ function fixture(t, {
   return { base, root, prefix, skill, bin, log, mock, run, runWithUmask, commands };
 }
 
-const reviewedRef = 'da5f36fc4c470fa28ffdcab1a6c6aaa3750bded3';
+const reviewedRef = 'a24db53de681fd3bfe8e5ab8a13ef2cf01c6ae2e';
 const reviewedNames = [
-  'lnx-domain-modeling', 'lnx-grill-me', 'lnx-grill-with-docs', 'lnx-grilling',
-  'lnx-to-spec', 'lnx-writing-for-agents', 'nix-idea-to-mvp',
+  'domain-modeling', 'grill-me', 'grill-with-docs', 'grilling',
+  'to-spec', 'writing-for-agents', 'nix-idea-to-mvp',
 ];
 
 function reviewedSource() {
@@ -356,7 +356,7 @@ test('reviewed source mode 0664 under umask 0002 publishes exact 0644 copies', (
 test('reviewed source binding fails closed before commands or mutation', async (t) => {
   const cases = {
     'duplicate empty self source': (sources) => sources.push({ repo: 'its-nix/kit', ref: reviewedRef, skills: [] }),
-    'duplicate overlapping self source': (sources) => sources.push({ repo: 'its-nix/kit', ref: reviewedRef, skills: ['lnx-grilling'] }),
+    'duplicate overlapping self source': (sources) => sources.push({ repo: 'its-nix/kit', ref: reviewedRef, skills: ['grilling'] }),
     'missing self source': (sources) => sources.splice(0),
     'incomplete reviewed inventory': (sources) => sources[0].skills.pop(),
     'different reviewed inventory': (sources) => { sources[0].skills[0] = 'different-skill'; },
@@ -375,6 +375,48 @@ test('reviewed source binding fails closed before commands or mutation', async (
     assert.equal(fs.existsSync(path.join(f.root, '.agents')), false);
     assertNoReviewedMutation(f);
   });
+});
+
+test('legacy prefixed selectors fail without fetching or changing destinations', (t) => {
+  const f = reviewedFixture(t); f.mock('npx', { fail: true });
+  const result = f.run([
+    '--apply', '--agent', 'hermes', '--prefix', f.prefix, '--skill', 'lnx-grilling',
+  ]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Unknown skill: lnx-grilling/);
+  assertNoReviewedMutation(f);
+});
+
+test('installing a plain name preserves an existing legacy Hermes copy', (t) => {
+  const f = reviewedFixture(t);
+  const legacy = path.join(f.prefix, 'skills/lnx-grilling/SKILL.md');
+  fs.mkdirSync(path.dirname(legacy), { recursive: true });
+  fs.writeFileSync(legacy, 'User-managed legacy copy.\n');
+  const result = f.run([
+    '--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix, '--skill', 'grilling',
+  ]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(legacy, 'utf8'), 'User-managed legacy copy.\n');
+  assert.deepEqual(
+    fs.readFileSync(path.join(f.prefix, 'skills/grilling/SKILL.md')),
+    fs.readFileSync(path.join(f.root, 'skills/grilling/SKILL.md')),
+  );
+});
+
+test('a plain name cached from the previous upstream owner requires explicit migration', (t) => {
+  const f = reviewedFixture(t, { cached: true });
+  const lockPath = path.join(f.root, 'skills-lock.json');
+  const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+  lock.skills.grilling.repo = 'mattpocock/skills';
+  lock.skills.grilling.ref = '49dd158d1076134a641b33efb035946536778336';
+  const bytes = JSON.stringify(lock);
+  fs.writeFileSync(lockPath, bytes);
+  const result = f.run([
+    '--apply', '--offline', '--agent', 'hermes', '--prefix', f.prefix, '--skill', 'grilling',
+  ]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Integrity\/provenance metadata mismatch for grilling/);
+  assertNoReviewedMutation(f, { lockBytes: bytes });
 });
 
 test('reviewed manifest absence fails closed before preview, commands, or mutation', (t) => {
@@ -412,8 +454,8 @@ test('symlinked reviewed source paths fail closed before commands or mutation', 
       return [skills, path.join(outside, 'snapshots.json')];
     },
     'skill source': (f) => {
-      const skill = path.join(f.root, 'skills/lnx-grilling');
-      const outside = path.join(f.base, 'external-lnx-grilling');
+      const skill = path.join(f.root, 'skills/grilling');
+      const outside = path.join(f.base, 'external-grilling');
       fs.renameSync(skill, outside);
       fs.symlinkSync(outside, skill, 'dir');
       return [skill, path.join(outside, 'SKILL.md')];
@@ -424,7 +466,7 @@ test('symlinked reviewed source paths fail closed before commands or mutation', 
     const f = reviewedFixture(t); f.mock('npx', { fail: true });
     const [link, externalFile] = replaceWithLink(f);
     const result = f.run([
-      '--apply', '--agent', 'hermes', '--prefix', f.prefix, '--skill', 'lnx-grilling',
+      '--apply', '--agent', 'hermes', '--prefix', f.prefix, '--skill', 'grilling',
     ]);
 
     assert.notEqual(result.status, 0);
@@ -438,7 +480,7 @@ test('symlinked reviewed source paths fail closed before commands or mutation', 
 
 test('reviewed source mode 0666 is normalized instead of propagated', (t) => {
   const f = reviewedFixture(t); f.mock('npx', { fail: true });
-  const name = 'lnx-grilling';
+  const name = 'grilling';
   const source = path.join(f.root, 'skills', name, 'SKILL.md');
   fs.chmodSync(source, 0o666);
   fs.chmodSync(path.join(f.root, 'skills/snapshots.json'), 0o666);
@@ -453,12 +495,12 @@ test('reviewed source mode 0666 is normalized instead of propagated', (t) => {
 
 test('reviewed cache mode 0666 is rejected before commands or mutation', (t) => {
   const f = reviewedFixture(t, { cached: true }); f.mock('npx', { fail: true });
-  const cached = path.join(f.root, '.agents/skills/lnx-grilling/SKILL.md');
+  const cached = path.join(f.root, '.agents/skills/grilling/SKILL.md');
   fs.chmodSync(cached, 0o666);
   const lockFile = path.join(f.root, 'skills-lock.json');
   const lockBytes = fs.readFileSync(lockFile, 'utf8');
   const result = f.run([
-    '--apply', '--agent', 'hermes', '--prefix', f.prefix, '--skill', 'lnx-grill-me',
+    '--apply', '--agent', 'hermes', '--prefix', f.prefix, '--skill', 'grill-me',
   ]);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /mode 0644/i);
@@ -468,7 +510,7 @@ test('reviewed cache mode 0666 is rejected before commands or mutation', (t) => 
 
 test('reviewed Hermes destination mode 0666 is not accepted as identical', (t) => {
   const f = reviewedFixture(t, { cached: true }); f.mock('npx', { fail: true });
-  const name = 'lnx-grilling';
+  const name = 'grilling';
   const destination = path.join(f.prefix, 'skills', name);
   fs.cpSync(path.join(f.root, '.agents/skills', name), destination, { recursive: true });
   const destinationFile = path.join(destination, 'SKILL.md');
@@ -494,11 +536,11 @@ test('reviewed snapshot validation rejects local inventory, content, mode, and t
     missing: (directory) => fs.rmSync(path.join(directory, 'SKILL.md')),
     name: (directory) => {
       const file = path.join(directory, 'SKILL.md');
-      const bytes = fs.readFileSync(file, 'utf8').replace('name: lnx-grilling', 'name: wrong-name');
+      const bytes = fs.readFileSync(file, 'utf8').replace('name: grilling', 'name: wrong-name');
       fs.writeFileSync(file, bytes);
       const manifestFile = path.join(path.dirname(directory), 'snapshots.json');
       const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
-      manifest.skills['lnx-grilling'].files['SKILL.md'] = createHash('sha256').update(bytes).digest('hex');
+      manifest.skills['grilling'].files['SKILL.md'] = createHash('sha256').update(bytes).digest('hex');
       fs.writeFileSync(manifestFile, JSON.stringify(manifest));
     },
     executable: (directory) => fs.chmodSync(path.join(directory, 'SKILL.md'), 0o755),
@@ -515,7 +557,7 @@ test('reviewed snapshot validation rejects local inventory, content, mode, and t
   };
   for (const [label, mutate] of Object.entries(mutations)) await t.test(label, (t) => {
     const f = reviewedFixture(t); f.mock('npx', { fail: true });
-    mutate(path.join(f.root, 'skills', 'lnx-grilling'));
+    mutate(path.join(f.root, 'skills', 'grilling'));
     const result = f.run(['--apply', '--agent', 'hermes', '--prefix', f.prefix]);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /reviewed snapshot/i);
@@ -529,15 +571,15 @@ test('reviewed snapshot validation rejects local inventory, content, mode, and t
 
 test('reviewed cached bytes are checked against the manifest instead of a matching TOFU lock', (t) => {
   const f = reviewedFixture(t, { cached: true }); f.mock('npx', { fail: true });
-  const cached = path.join(f.root, '.agents/skills/lnx-grilling/SKILL.md');
+  const cached = path.join(f.root, '.agents/skills/grilling/SKILL.md');
   fs.appendFileSync(cached, '\nmalicious cached bytes\n');
   const lockFile = path.join(f.root, 'skills-lock.json');
   const lock = JSON.parse(fs.readFileSync(lockFile, 'utf8'));
-  lock.skills['lnx-grilling'].sha256 = directoryHash(path.dirname(cached));
+  lock.skills['grilling'].sha256 = directoryHash(path.dirname(cached));
   const lockBytes = `${JSON.stringify(lock, null, 2)}\n`;
   fs.writeFileSync(lockFile, lockBytes);
   const result = f.run([
-    '--apply', '--agent', 'hermes', '--prefix', f.prefix, '--skill', 'lnx-grill-me',
+    '--apply', '--agent', 'hermes', '--prefix', f.prefix, '--skill', 'grill-me',
   ]);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /reviewed snapshot/i);
@@ -557,13 +599,13 @@ for(const skill of process.argv.slice(start,end)){
   fs.mkdirSync(folder,{recursive:true});
   fs.writeFileSync(path.join(folder,'SKILL.md'),'---\\nname: '+skill+'\\ndescription: External.\\n---\\n');
 }
-const reviewed=path.join(process.cwd(),'.agents/skills/lnx-grilling/SKILL.md');
+const reviewed=path.join(process.cwd(),'.agents/skills/grilling/SKILL.md');
 if(fs.existsSync(reviewed))fs.appendFileSync(reviewed,'tampered in staging');
 `;
   f.mock('npx', { body });
   const result = f.run([
     '--apply', '--agent', 'hermes', '--prefix', f.prefix,
-    '--skill', 'lnx-grilling', '--skill', 'sample-skill',
+    '--skill', 'grilling', '--skill', 'sample-skill',
   ]);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /reviewed snapshot/i);
@@ -571,7 +613,7 @@ if(fs.existsSync(reviewed))fs.appendFileSync(reviewed,'tampered in staging');
   assert.equal(commands.length, 1);
   assert.equal(commands[0].name, 'npx');
   assert.ok(commands[0].args.includes('sample-skill'));
-  assert.equal(commands[0].args.includes('lnx-grilling'), false);
+  assert.equal(commands[0].args.includes('grilling'), false);
   assert.equal(fs.existsSync(path.join(f.root, '.agents')), false);
   assert.equal(fs.existsSync(path.join(f.root, 'skills-lock.json')), false);
   assert.equal(fs.existsSync(f.prefix), false);

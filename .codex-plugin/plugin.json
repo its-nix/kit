@@ -1,6 +1,6 @@
 {
   "name": "nixkit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "NixKit's shared skills for product decisions, domain modeling, specifications, and agent handoffs.",
   "author": {
     "name": "its-nix",

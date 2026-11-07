@@ -15,10 +15,10 @@ const lockGuardPath = `${lockPath}.lock`;
 const journalPath = path.join(root, '.nixkit-transaction.json');
 const guardMaximumAgeMs = 10 * 60 * 1000;
 const reviewedSnapshotRepo = 'its-nix/kit';
-const reviewedSnapshotRef = 'da5f36fc4c470fa28ffdcab1a6c6aaa3750bded3';
+const reviewedSnapshotRef = 'a24db53de681fd3bfe8e5ab8a13ef2cf01c6ae2e';
 const reviewedSnapshotNames = [
-  'lnx-domain-modeling', 'lnx-grill-me', 'lnx-grill-with-docs', 'lnx-grilling',
-  'lnx-to-spec', 'lnx-writing-for-agents', 'nix-idea-to-mvp',
+  'domain-modeling', 'grill-me', 'grill-with-docs', 'grilling',
+  'to-spec', 'writing-for-agents', 'nix-idea-to-mvp',
 ];
 const options = {
   apply: false, skills: false, tools: false, mcp: false,
