@@ -1,5 +1,5 @@
 ---
-name: lnx-grilling
+name: grilling
 description: Use when stress-testing a plan, decision, or idea.
 ---
 

@@ -1,5 +1,5 @@
 ---
-name: lnx-domain-modeling
+name: domain-modeling
 description: Use when defining domain terms, glossaries, or ADRs.
 ---
 
