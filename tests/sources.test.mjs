@@ -162,15 +162,16 @@ test('reviewed files and modes equal the immutable snapshot commit tree', () => 
   }
 });
 
-test('legacy sources remain pinned except the reviewed debugging and TDD provider migration', () => {
+test('catalog expansion preserves pins and the selected debugging and TDD providers', () => {
   assert.equal(sha256(baselineBytes), '8c465cac697c5dc90a37e3a75242bac2f178c8768d7181883a3b9d673670b656');
   const addedRepositories = new Set([
     'addyosmani/web-quality-skills', 'Baghlani/rtl-design', 'coreyhaines31/marketingskills',
     'Doist/todoist-cli', 'magnus919/agent-skills', 'NousResearch/hermes-agent', 'its-nix/os',
+    'warpdotdev/common-skills', 'mengto/skills',
   ]);
   const unchanged = sources.filter((source) => source.repo && source.repo !== 'its-nix/kit'
-    && source.repo !== 'obra/superpowers' && !addedRepositories.has(source.repo));
-  const baselineUnchanged = baselineSources.filter((source) => source.repo !== 'obra/superpowers');
+    && !['obra/superpowers', 'mattpocock/skills'].includes(source.repo) && !addedRepositories.has(source.repo));
+  const baselineUnchanged = baselineSources.filter((source) => !['obra/superpowers', 'mattpocock/skills'].includes(source.repo));
   assert.deepEqual(unchanged, baselineUnchanged);
   assert.equal(Object.keys(payloadMap(baselineSources)).length, 41);
 
@@ -178,7 +179,10 @@ test('legacy sources remain pinned except the reviewed debugging and TDD provide
   const superpowers = sources.find((source) => source.repo === 'obra/superpowers');
   assert.deepEqual(superpowers, {
     ...baselineSuperpowers,
-    skills: baselineSuperpowers.skills.filter((name) => !['systematic-debugging', 'test-driven-development'].includes(name)),
+    skills: [
+      ...baselineSuperpowers.skills.filter((name) => !['systematic-debugging', 'test-driven-development'].includes(name)),
+      'writing-skills',
+    ],
   });
 
   const hermesDevelopment = sources.find((source) => source.repo === 'NousResearch/hermes-agent'
@@ -192,11 +196,13 @@ test('legacy sources remain pinned except the reviewed debugging and TDD provide
     skills: [
       'setup-matt-pocock-skills', 'grill-with-docs', 'grilling', 'domain-modeling',
       'to-spec', 'to-tickets', 'codebase-design', 'research', 'handoff',
+      'grill-me', 'writing-for-agents', 'prototype', 'improve-codebase-architecture',
+      'triage', 'retro', 'teach', 'to-questionnaire', 'wait-what',
     ],
   });
 });
 
-test('scout additions bind every selected skill to its reviewed provider and exact commit', () => {
+test('web, product, and operations selections bind to exact providers and commits', () => {
   const selected = new Set(sources.flatMap((source) => source.skills));
   for (const name of [
     'performance', 'rtl-design', 'analytics', 'customer-research', 'todoist-cli',
@@ -214,7 +220,7 @@ test('scout additions bind every selected skill to its reviewed provider and exa
     {
       repo: 'addyosmani/web-quality-skills',
       ref: 'afa8da942115f2961fdbfa80807ea0b232ff6c00',
-      skills: ['performance'],
+      skills: ['performance', 'core-web-vitals', 'best-practices', 'seo'],
     },
     {
       repo: 'Baghlani/rtl-design',
@@ -224,7 +230,10 @@ test('scout additions bind every selected skill to its reviewed provider and exa
     {
       repo: 'coreyhaines31/marketingskills',
       ref: 'e85f3cbc2e4a79bf33b2a12e9bdd9087d414735b',
-      skills: ['analytics', 'customer-research'],
+      skills: [
+        'analytics', 'customer-research', 'copywriting', 'content-strategy',
+        'cro', 'onboarding', 'pricing', 'launch',
+      ],
     },
     {
       repo: 'Doist/todoist-cli',
@@ -306,7 +315,27 @@ test('first-party knowledge source selects only two reviewed packages at one imm
   ]);
 });
 
-test('one self source pins commit 1 and selects 59 globally unique names', () => {
+test('specification and verification selections keep their pinned package paths', () => {
+  assert.deepEqual(sources.filter((source) =>
+    ['warpdotdev/common-skills', 'mengto/skills'].includes(source.repo)), [
+    {
+      repo: 'warpdotdev/common-skills',
+      ref: '8792394ff1b655e0af451b8fabb68ef0cfcbd208',
+      path: '.agents/skills',
+      skills: ['write-product-spec', 'write-tech-spec'],
+    },
+    {
+      repo: 'mengto/skills',
+      ref: '5ea1661a0e05d82b054553daaa6baf6d0233c33c',
+      path: 'agent-skills/codex',
+      skills: ['iterate-until-verified'],
+    },
+  ]);
+  assert.equal(sources.some((source) => source.repo === 'google/elephant-goldfish-model'), false,
+    'EGM requires its full plugin; skills-only fetching would omit its runtime resources');
+});
+
+test('one self source pins commit 1 and the catalog selects 81 globally unique names', () => {
   const localSources = sources.filter((source) => source.repo === 'its-nix/kit');
   assert.equal(localSources.length, 1);
   assert.equal(localSources[0].ref, snapshotCommit);
@@ -316,6 +345,6 @@ test('one self source pins commit 1 and selects 59 globally unique names', () =>
   assert.notEqual(localSources[0].ref, head, 'self source must pin snapshot commit 1, not commit 2/HEAD');
 
   const selected = sources.flatMap((source) => source.skills);
-  assert.equal(selected.length, 59);
-  assert.equal(new Set(selected).size, 59, 'all 59 selected skill names must be globally unique');
+  assert.equal(selected.length, 81);
+  assert.equal(new Set(selected).size, 81, 'all 81 selected skill names must be globally unique');
 });

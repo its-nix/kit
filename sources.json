@@ -7,7 +7,7 @@
       "verification-before-completion",
       "requesting-code-review", "receiving-code-review", "using-git-worktrees",
       "finishing-a-development-branch", "subagent-driven-development",
-      "dispatching-parallel-agents", "diagnosing-superpowers"
+      "dispatching-parallel-agents", "diagnosing-superpowers", "writing-skills"
     ]
   },
   {
@@ -15,7 +15,9 @@
     "ref": "49dd158d1076134a641b33efb035946536778336",
     "skills": [
       "setup-matt-pocock-skills", "grill-with-docs", "grilling", "domain-modeling",
-      "to-spec", "to-tickets", "codebase-design", "research", "handoff"
+      "to-spec", "to-tickets", "codebase-design", "research", "handoff",
+      "grill-me", "writing-for-agents", "prototype", "improve-codebase-architecture",
+      "triage", "retro", "teach", "to-questionnaire", "wait-what"
     ]
   },
   {
@@ -84,7 +86,7 @@
   {
     "repo": "addyosmani/web-quality-skills",
     "ref": "afa8da942115f2961fdbfa80807ea0b232ff6c00",
-    "skills": ["performance"]
+    "skills": ["performance", "core-web-vitals", "best-practices", "seo"]
   },
   {
     "repo": "Baghlani/rtl-design",
@@ -94,7 +96,10 @@
   {
     "repo": "coreyhaines31/marketingskills",
     "ref": "e85f3cbc2e4a79bf33b2a12e9bdd9087d414735b",
-    "skills": ["analytics", "customer-research"]
+    "skills": [
+      "analytics", "customer-research", "copywriting", "content-strategy",
+      "cro", "onboarding", "pricing", "launch"
+    ]
   },
   {
     "repo": "Doist/todoist-cli",
@@ -122,6 +127,18 @@
     "ref": "1182c51c33ccb8a6c3b095bf551864fc5cb061c6",
     "path": "skills",
     "skills": ["nix-knowledge", "nix-document-design"]
+  },
+  {
+    "repo": "warpdotdev/common-skills",
+    "ref": "8792394ff1b655e0af451b8fabb68ef0cfcbd208",
+    "path": ".agents/skills",
+    "skills": ["write-product-spec", "write-tech-spec"]
+  },
+  {
+    "repo": "mengto/skills",
+    "ref": "5ea1661a0e05d82b054553daaa6baf6d0233c33c",
+    "path": "agent-skills/codex",
+    "skills": ["iterate-until-verified"]
   },
   {
     "local": "skills",
