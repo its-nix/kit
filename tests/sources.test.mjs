@@ -162,7 +162,7 @@ test('catalog expansion preserves pins and the selected debugging and TDD provid
   const addedRepositories = new Set([
     'addyosmani/web-quality-skills', 'Baghlani/rtl-design', 'coreyhaines31/marketingskills',
     'Doist/todoist-cli', 'magnus919/agent-skills', 'NousResearch/hermes-agent', 'its-nix/os',
-    'warpdotdev/common-skills', 'mengto/skills',
+    'warpdotdev/common-skills', 'mengto/skills', 'benjitaylor/skills', 'Leonxlnx/cook',
   ]);
   const unchanged = sources.filter((source) => source.repo && source.repo !== 'its-nix/kit'
     && !['obra/superpowers', 'mattpocock/skills'].includes(source.repo) && !addedRepositories.has(source.repo));
@@ -358,7 +358,24 @@ test('specification and verification selections keep their pinned package paths'
     'EGM requires its full plugin; skills-only fetching would omit its runtime resources');
 });
 
-test('one self source pins commit 1 and the catalog selects 75 globally unique names', () => {
+test('visual build skills use their complete pinned upstream trees', () => {
+  assert.deepEqual(sources.filter((source) =>
+    ['benjitaylor/skills', 'Leonxlnx/cook'].includes(source.repo)), [
+    {
+      repo: 'benjitaylor/skills',
+      ref: '299140fafd08df55a9c234e610c3f64af3f45531',
+      path: 'stageshow',
+      skills: ['stageshow'],
+    },
+    {
+      repo: 'Leonxlnx/cook',
+      ref: 'b23cac6fd9439dfddcab61b14808e7bf72549b46',
+      skills: ['cook'],
+    },
+  ]);
+});
+
+test('one self source pins commit 1 and the catalog selects 77 globally unique names', () => {
   const localSources = sources.filter((source) => source.repo === 'its-nix/kit');
   assert.equal(localSources.length, 1);
   assert.equal(localSources[0].ref, snapshotCommit);
@@ -368,6 +385,6 @@ test('one self source pins commit 1 and the catalog selects 75 globally unique n
   assert.notEqual(localSources[0].ref, head, 'self source must pin snapshot commit 1, not commit 2/HEAD');
 
   const selected = sources.flatMap((source) => source.skills);
-  assert.equal(selected.length, 75);
-  assert.equal(new Set(selected).size, 75, 'all 75 selected skill names must be globally unique');
+  assert.equal(selected.length, 77);
+  assert.equal(new Set(selected).size, 77, 'all 77 selected skill names must be globally unique');
 });
