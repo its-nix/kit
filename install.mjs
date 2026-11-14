@@ -1023,9 +1023,13 @@ function main() {
       copies.push([source, destination, name]); skillMappings.push(['Copy', name, source, destination]);
     }
   }
-  if (options.instructions) for (const agent of nativeAgents) {
-    const destination = instructionPath(agent);
-    if (destination) links.push([path.join(root, 'AGENTS.md'), destination]);
+  if (options.instructions && nativeAgents.length) {
+    const source = path.join(root, 'AGENTS.md');
+    links.push([source, path.join(options.prefix, '.agents/AGENTS.md')]);
+    for (const agent of nativeAgents) {
+      const destination = instructionPath(agent);
+      if (destination) links.push([source, destination]);
+    }
   }
 
   // Read-only preflight. Ancestors are checked again when writes occur.

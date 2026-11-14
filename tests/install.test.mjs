@@ -190,6 +190,9 @@ test('offline install is repeatable and uses the four native discovery/instructi
     assert.equal(fs.lstatSync(target).isSymbolicLink(), true);
     assert.equal(fs.realpathSync(target), f.skill);
   }
+  const sharedInstructions = path.join(f.prefix, '.agents/AGENTS.md');
+  assert.equal(fs.lstatSync(sharedInstructions).isSymbolicLink(), true);
+  assert.equal(fs.realpathSync(sharedInstructions), path.join(f.root, 'AGENTS.md'));
   for (const target of ['.codex/AGENTS.md', '.config/opencode/AGENTS.md', '.pi/agent/AGENTS.md', '.claude/CLAUDE.md']) {
     assert.equal(fs.realpathSync(path.join(f.prefix, target)), path.join(f.root, 'AGENTS.md'));
   }

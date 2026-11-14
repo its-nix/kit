@@ -112,7 +112,7 @@ The checked-in `AGENTS.md` applies when working in this repository. To use the s
 ./install.sh --apply --skills --instructions --agent codex --agent opencode
 ```
 
-This additionally links to `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, `~/.pi/agent/AGENTS.md`, or `~/.claude/CLAUDE.md` for the selected agents. Existing instruction files are preserved; merge guidance manually if you already have one. The Claude destination also works with releases that do not discover `AGENTS.md` directly.
+This links the checked-in `AGENTS.md` to `~/.agents/AGENTS.md` as a shared entry and to `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, `~/.pi/agent/AGENTS.md`, or `~/.claude/CLAUDE.md` for the selected agents. The shared entry is not itself a global instruction discovery path for these agents; each harness link points to the same checked-in file. Existing instruction files are preserved; merge guidance manually if you already have one. Claude Code still receives skill links under `~/.claude/skills/` rather than relying on unverified `.agents/skills/` discovery, and the Claude instruction link works with releases that do not discover `AGENTS.md` directly.
 
 `--prefix /some/directory` changes skill and instruction destinations, which is useful for inspecting an installation in a temporary directory. For Hermes specifically it is the profile home. It cannot redirect native MCP account configuration and cannot be combined with `--mcp`.
 
