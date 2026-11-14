@@ -140,6 +140,17 @@
     "skills": ["iterate-until-verified"]
   },
   {
+    "repo": "benjitaylor/skills",
+    "ref": "299140fafd08df55a9c234e610c3f64af3f45531",
+    "path": "stageshow",
+    "skills": ["stageshow"]
+  },
+  {
+    "repo": "Leonxlnx/cook",
+    "ref": "b23cac6fd9439dfddcab61b14808e7bf72549b46",
+    "skills": ["cook"]
+  },
+  {
     "local": "skills",
     "skills": ["watch"]
   }
