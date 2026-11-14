@@ -151,6 +151,12 @@
     "skills": ["cook"]
   },
   {
+    "repo": "pasha1442/ASD-SDE-80-Karpathy",
+    "ref": "0d8a1ab7da54ea5fc65e6b67379d589d36a0a7f9",
+    "path": "skills",
+    "skills": ["ste-explain"]
+  },
+  {
     "local": "skills",
     "skills": ["watch"]
   }

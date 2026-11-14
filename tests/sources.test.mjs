@@ -163,6 +163,7 @@ test('catalog expansion preserves pins and the selected debugging and TDD provid
     'addyosmani/web-quality-skills', 'Baghlani/rtl-design', 'coreyhaines31/marketingskills',
     'Doist/todoist-cli', 'magnus919/agent-skills', 'NousResearch/hermes-agent', 'its-nix/os',
     'warpdotdev/common-skills', 'mengto/skills', 'benjitaylor/skills', 'Leonxlnx/cook',
+    'pasha1442/ASD-SDE-80-Karpathy',
   ]);
   const unchanged = sources.filter((source) => source.repo && source.repo !== 'its-nix/kit'
     && !['obra/superpowers', 'mattpocock/skills'].includes(source.repo) && !addedRepositories.has(source.repo));
@@ -375,7 +376,17 @@ test('visual build skills use their complete pinned upstream trees', () => {
   ]);
 });
 
-test('one self source pins commit 1 and the catalog selects 77 globally unique names', () => {
+test('STE explanation skill uses the reviewed upstream package', () => {
+  assert.deepEqual(sources.filter((source) => source.repo === 'pasha1442/ASD-SDE-80-Karpathy'), [{
+    repo: 'pasha1442/ASD-SDE-80-Karpathy',
+    ref: '0d8a1ab7da54ea5fc65e6b67379d589d36a0a7f9',
+    path: 'skills',
+    skills: ['ste-explain'],
+  }]);
+  assert.equal(sources.filter((source) => source.skills.includes('ste-explain')).length, 1);
+});
+
+test('one self source pins commit 1 and the catalog selects 78 globally unique names', () => {
   const localSources = sources.filter((source) => source.repo === 'its-nix/kit');
   assert.equal(localSources.length, 1);
   assert.equal(localSources[0].ref, snapshotCommit);
@@ -385,6 +396,6 @@ test('one self source pins commit 1 and the catalog selects 77 globally unique n
   assert.notEqual(localSources[0].ref, head, 'self source must pin snapshot commit 1, not commit 2/HEAD');
 
   const selected = sources.flatMap((source) => source.skills);
-  assert.equal(selected.length, 77);
-  assert.equal(new Set(selected).size, 77, 'all 77 selected skill names must be globally unique');
+  assert.equal(selected.length, 78);
+  assert.equal(new Set(selected).size, 78, 'all 78 selected skill names must be globally unique');
 });
