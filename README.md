@@ -2,7 +2,7 @@
 
 The shared agent toolkit for [its-nix](https://github.com/its-nix).
 
-A curated, skills-first setup for Codex, OpenCode, Pi, Claude Code, and Hermes. The two priorities are specification engineering and verification loops: make the intended behavior explicit, then prove the implementation satisfies it. Research, design, video, and knowledge tools support that work.
+A curated, skills-first setup for Codex, OpenCode, Pi, Claude Code, Grok, AGY, and Hermes. The two priorities are specification engineering and verification loops: make the intended behavior explicit, then prove the implementation satisfies it. Research, design, video, and knowledge tools support that work.
 
 Start with reviewed skills and observe what earns its place. The catalog includes six reviewed Matt Pocock adaptations with plain skill names, the Nix-authored `nix-idea-to-mvp` workflow, and the first-party `watch` skill tracked under `skills/watch`. This repository has no separate orchestration framework or account service.
 
@@ -61,7 +61,7 @@ For third-party sources, the lock describes the bytes returned by the first succ
 
 Requirements: macOS or Linux, Bash, Node.js 24+, npm, and Git. Use your existing runtime manager. The optional tool installation uses an existing Homebrew installation on either platform; it does not install Homebrew or replace your Node runtime. Windows is not a supported installer target in v0.
 
-Clone the repository and keep the checkout at a stable path: the four original agents use symlinks back to it. Hermes receives detached directory snapshots instead; they do not track later cache changes, but they remain ordinary user-writable files rather than immutable storage.
+Clone the repository and keep the checkout at a stable path: the native agents use symlinks back to it. Hermes receives detached directory snapshots instead; they do not track later cache changes, but they remain ordinary user-writable files rather than immutable storage.
 
 ```bash
 # Clone the private repository using your GitHub login.
@@ -74,7 +74,7 @@ cd kit
 # Download missing selected skills, then link for these agents.
 ./install.sh --apply --skills --agent codex --agent opencode
 
-# Link for all four agents (even if an agent will be installed later).
+# Link for every default agent (even if an agent will be installed later).
 ./install.sh --apply --skills
 
 # Copy one exact skill into the default Hermes home (~/.hermes).
@@ -88,7 +88,7 @@ cd kit
 ./install.sh --apply --mcp --agent codex --agent opencode
 ```
 
-The actions are independent. For example, `--tools` installs tools only; combine `--skills --tools --mcp` to request all three actions. With no action flags, `--skills` is selected. Repeat `--skill NAME` to select an exact subset; omitting it selects all 78 skills. Unknown, duplicate, and malformed selectors fail before any mutation. The default agent set and `--agent all` remain Codex, OpenCode, Pi, and Claude Code. Hermes must be selected explicitly and cannot be mixed with native agent targets in one invocation because its profile-home semantics differ. MCP setup skips missing or unsupported agent executables and reports them. It fails if none of the selected agent CLIs is installed. In a combined invocation, staged skills and all destinations are validated before canonical cache/lock publication, and destination links and Hermes copies are deferred until tool and MCP commands succeed. A failure in that transaction restores the prior cache/lock state when the journaled identities still match; rerunning performs crash recovery first.
+The actions are independent. For example, `--tools` installs tools only; combine `--skills --tools --mcp` to request all three actions. With no action flags, `--skills` is selected. Repeat `--skill NAME` to select an exact subset; omitting it selects all 78 skills. Unknown, duplicate, and malformed selectors fail before any mutation. The default agent set and `--agent all` are Codex, OpenCode, Pi, Claude Code, Grok, and AGY. Hermes must be selected explicitly and cannot be mixed with native agent targets in one invocation because its profile-home semantics differ. MCP setup skips missing or unsupported agent executables and reports them. It fails if none of the selected agent CLIs is installed. In a combined invocation, staged skills and all destinations are validated before canonical cache/lock publication, and destination links and Hermes copies are deferred until tool and MCP commands succeed. A failure in that transaction restores the prior cache/lock state when the journaled identities still match; rerunning performs crash recovery first.
 
 Re-running the installer preserves existing skill files. Matching symlinks are left in place. For Hermes, an existing identical copied directory is also left untouched. The checkout root, `.agents`, `.agents/skills`, fetch staging, lock/guard/journal temporaries, cache publications, rollback paths, and destination ancestors are checked for symlink traversal immediately before mutation; a symlinked cache root is rejected. Destination prefixes are checked from a pinned trusted anchor: the installer canonicalizes only the existing home, temporary, or top-level platform directory (so standard macOS `/tmp` and `/var` aliases work), then rejects symlink components below that anchor. Reviewed self-hosted source and cache mismatches fail before cache, integrity-lock, or destination mutation. Hermes copies are staged and re-hashed against the lock immediately before commit, then final containment, identity, and hash are verified. A conflicting file, directory, or symlink (including a dangling one) stops the selected installation without replacing existing user files.
 
@@ -104,7 +104,7 @@ NixKit protects against accidental conflicts, interrupted processes, stale locks
 
 ### Instructions and discovery
 
-Codex, OpenCode, and current Pi discover skills under `~/.agents/skills/<name>/SKILL.md`. Claude Code gets links under `~/.claude/skills/<name>/SKILL.md`. For `--agent hermes`, the default profile home is `~/.hermes`; an explicit `--prefix DIR` overrides that profile home. Each full skill directory is copied to the profile's `skills/<name>`; no symlink back to this checkout is created.
+Codex, OpenCode, current Pi, and Grok discover skills under `~/.agents/skills/<name>/SKILL.md`. Grok does not get a second copy under `~/.grok/skills/`. Claude Code gets links under `~/.claude/skills/<name>/SKILL.md`. AGY, the Antigravity CLI and app, gets links under `~/.gemini/config/skills/<name>/SKILL.md`, the personal directory both surfaces read. The installer does not write `~/.gemini/skills/` or `~/.gemini/antigravity-cli/skills/`: the CLI gives those directories priority over `~/.gemini/config/skills/`, and the app does not read them. For `--agent hermes`, the default profile home is `~/.hermes`; an explicit `--prefix DIR` overrides that profile home. Each full skill directory is copied to the profile's `skills/<name>`; no symlink back to this checkout is created.
 
 The checked-in `AGENTS.md` applies when working in this repository. To use the same concise guidance globally:
 
@@ -112,7 +112,7 @@ The checked-in `AGENTS.md` applies when working in this repository. To use the s
 ./install.sh --apply --skills --instructions --agent codex --agent opencode
 ```
 
-This links the checked-in `AGENTS.md` to `~/.agents/AGENTS.md` as a shared entry and to `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, `~/.pi/agent/AGENTS.md`, or `~/.claude/CLAUDE.md` for the selected agents. The shared entry is not itself a global instruction discovery path for these agents; each harness link points to the same checked-in file. Existing instruction files are preserved; merge guidance manually if you already have one. Claude Code still receives skill links under `~/.claude/skills/` rather than relying on unverified `.agents/skills/` discovery, and the Claude instruction link works with releases that do not discover `AGENTS.md` directly.
+This links the checked-in `AGENTS.md` to `~/.agents/AGENTS.md` as a shared entry and to `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, `~/.pi/agent/AGENTS.md`, `~/.claude/CLAUDE.md`, `~/.grok/AGENTS.md`, or `~/.gemini/AGENTS.md` for the selected agents. The shared entry is not itself a global instruction discovery path for these agents; each harness link points to the same checked-in file. Grok loads `~/.grok/AGENTS.md` as a global instruction, and with Claude compatibility left on it also loads `~/.claude/CLAUDE.md`, so a default install contributes the same text twice in Grok. AGY loads `~/.gemini/AGENTS.md`. Existing instruction files are preserved; merge guidance manually if you already have one. Claude Code still receives skill links under `~/.claude/skills/` rather than relying on unverified `.agents/skills/` discovery, and the Claude instruction link works with releases that do not discover `AGENTS.md` directly.
 
 `--prefix /some/directory` changes skill and instruction destinations, which is useful for inspecting an installation in a temporary directory. For Hermes specifically it is the profile home. It cannot redirect native MCP account configuration and cannot be combined with `--mcp`.
 
@@ -167,7 +167,7 @@ Use each agent's native model-provider login. Use `gh auth login` for GitHub. Th
 
 For Google Drive and Docs, start with `gws auth setup`, or follow its manual OAuth-client setup if you do not use gcloud. Then run `gws auth login` and authorize only the services and scopes you need. Authenticate the Google account you intend to use; do not copy a browser token into an environment file. See [Google Workspace CLI authentication](https://github.com/googleworkspace/cli#authentication). The project is in the googleworkspace organization but is not an officially supported Google product.
 
-MCP registration uses the names `harness-supermemory` and `harness-exa`, so unrelated server entries keep their names and configuration. Re-registering intentionally manages those two names using the native CLI. Claude rejects duplicate additions, so existing Claude entries are preserved; inspect or remove them with its native commands if you want to change their URLs. Complete OAuth where the client requests it:
+MCP registration uses the names `harness-supermemory` and `harness-exa`, so unrelated server entries keep their names and configuration. Re-registering intentionally manages those two names using the native CLI. Claude rejects duplicate additions, so existing Claude entries are preserved; inspect or remove them with its native commands if you want to change their URLs. Grok's `mcp add` and AGY's `mcp add` update an existing server of the same name. Grok writes the user scope in `~/.grok/config.toml`. AGY writes `~/.gemini/config/mcp_config.json`, which the Antigravity app and CLI both load. Complete OAuth where the client requests it:
 
 | Agent | Supermemory login |
 | --- | --- |
@@ -175,6 +175,8 @@ MCP registration uses the names `harness-supermemory` and `harness-exa`, so unre
 | OpenCode | `opencode mcp auth harness-supermemory` |
 | Pi | `pi mcp login harness-supermemory` |
 | Claude Code | Open `/mcp` in the agent and authenticate the connection |
+| Grok | Complete the client prompt. The server is stored in `~/.grok/config.toml`. |
+| AGY | Complete the client prompt in `agy` or the Antigravity app. The server is stored in `~/.gemini/config/mcp_config.json`. |
 
 Exa's public endpoint supports rate-limited anonymous use; authenticate through the client if you need additional access. Do not assume a remote MCP grant in one agent is available in another. Both servers are registered through Streamable HTTP; legacy SSE setup instructions are not needed.
 
@@ -211,6 +213,6 @@ python3 -m compileall -q skills/watch/scripts skills/watch/tests
 bash -n install.sh
 ```
 
-Tests use temporary destinations and mock external commands to check read-only previews, exact subsets, integrity validation, detached Hermes copies and conflicts, repeat installs, download failure, package commands, and all four native MCP command shapes. They do not authenticate accounts or claim end-to-end behavior in every agent. Before calling a version supported, test skill discovery, a real CLI task, and an authenticated MCP call in that agent.
+Tests use temporary destinations and mock external commands to check read-only previews, exact subsets, integrity validation, detached Hermes copies and conflicts, repeat installs, download failure, package commands, and the native MCP command shapes for Codex, OpenCode, Pi, Claude Code, Grok, and AGY. They do not authenticate accounts or claim end-to-end behavior in every agent. Before calling a version supported, test skill discovery, a real CLI task, and an authenticated MCP call in that agent.
 
 The checked-in SHA-pinned GitHub Actions workflow runs the full test suite and Bash syntax check with Node.js 24.22.1 on Linux and macOS.

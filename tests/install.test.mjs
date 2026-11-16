@@ -181,19 +181,24 @@ test('preview does not fetch, create destinations, or expose environment values'
   assert.equal((result.stdout + result.stderr).includes('sentinel-secret-value'), false);
 });
 
-test('offline install is repeatable and uses the four native discovery/instruction paths', (t) => {
+test('offline install is repeatable and uses every default discovery and instruction path', (t) => {
   const f = fixture(t);
   const args = ['--apply', '--offline', '--instructions', '--prefix', f.prefix];
   for (let iteration = 0; iteration < 2; iteration++) assert.equal(f.run(args).status, 0);
-  for (const directory of ['.agents/skills', '.claude/skills']) {
+  for (const directory of ['.agents/skills', '.claude/skills', '.gemini/config/skills']) {
     const target = path.join(f.prefix, directory, 'sample-skill');
     assert.equal(fs.lstatSync(target).isSymbolicLink(), true);
     assert.equal(fs.realpathSync(target), f.skill);
   }
+  assert.equal(fs.existsSync(path.join(f.prefix, '.grok/skills')), false);
+  assert.equal(fs.existsSync(path.join(f.prefix, '.gemini/skills')), false);
   const sharedInstructions = path.join(f.prefix, '.agents/AGENTS.md');
   assert.equal(fs.lstatSync(sharedInstructions).isSymbolicLink(), true);
   assert.equal(fs.realpathSync(sharedInstructions), path.join(f.root, 'AGENTS.md'));
-  for (const target of ['.codex/AGENTS.md', '.config/opencode/AGENTS.md', '.pi/agent/AGENTS.md', '.claude/CLAUDE.md']) {
+  for (const target of [
+    '.codex/AGENTS.md', '.config/opencode/AGENTS.md', '.pi/agent/AGENTS.md', '.claude/CLAUDE.md',
+    '.grok/AGENTS.md', '.gemini/AGENTS.md',
+  ]) {
     assert.equal(fs.realpathSync(path.join(f.prefix, target)), path.join(f.root, 'AGENTS.md'));
   }
   assert.deepEqual(f.commands(), []);
@@ -630,14 +635,35 @@ test('offline install fails clearly when a selected skill is missing', (t) => {
   assert.equal(fs.existsSync(f.prefix), false);
 });
 
-test('MCP registration uses native commands for all four agents and does not fetch skills', (t) => {
+test('Grok and AGY MCP registration uses each native add command', (t) => {
   const f = fixture(t);
-  for (const name of ['codex', 'opencode', 'pi', 'claude']) f.mock(name);
+  f.mock('grok');
+  f.mock('agy');
+  const result = f.run(['--apply', '--mcp', '--agent', 'grok', '--agent', 'agy']);
+  assert.equal(result.status, 0, result.stderr);
+  const servers = [
+    ['harness-supermemory', 'https://mcp.supermemory.ai/mcp'],
+    ['harness-exa', 'https://mcp.exa.ai/mcp'],
+  ];
+  const adds = f.commands().filter((command) => command.args[1] === 'add');
+  assert.equal(adds.length, 4);
+  assert.equal(f.commands().some((command) => command.args.includes('get')), false);
+  for (const [name, url] of servers) {
+    assert.deepEqual(adds.find((command) => command.name === 'grok' && command.args.includes(name)).args,
+      ['mcp', 'add', '--transport', 'http', '--scope', 'user', name, url]);
+    assert.deepEqual(adds.find((command) => command.name === 'agy' && command.args.includes(name)).args,
+      ['mcp', 'add', '--type', 'http', name, url]);
+  }
+});
+
+test('MCP registration uses native commands for every default agent and does not fetch skills', (t) => {
+  const f = fixture(t);
+  for (const name of ['codex', 'opencode', 'pi', 'claude', 'grok', 'agy']) f.mock(name);
   const result = f.run(['--apply', '--mcp']);
   assert.equal(result.status, 0, result.stderr);
   const allCommands = f.commands();
   const commands = allCommands.filter((command) => command.args[1] === 'add');
-  assert.equal(commands.length, 8);
+  assert.equal(commands.length, 12);
   assert.equal(allCommands.filter((command) => command.args[1] === 'get').length, 2);
   for (const name of ['codex', 'opencode', 'pi']) {
     assert.deepEqual(commands.find((c) => c.name === name).args,
@@ -645,6 +671,10 @@ test('MCP registration uses native commands for all four agents and does not fet
   }
   assert.deepEqual(commands.find((c) => c.name === 'claude').args,
     ['mcp', 'add', '--transport', 'http', '--scope', 'user', 'harness-supermemory', 'https://mcp.supermemory.ai/mcp']);
+  assert.deepEqual(commands.find((c) => c.name === 'grok').args,
+    ['mcp', 'add', '--transport', 'http', '--scope', 'user', 'harness-supermemory', 'https://mcp.supermemory.ai/mcp']);
+  assert.deepEqual(commands.find((c) => c.name === 'agy').args,
+    ['mcp', 'add', '--type', 'http', 'harness-supermemory', 'https://mcp.supermemory.ai/mcp']);
   for (const command of commands) assert.ok(command.args.some((arg) => ['harness-supermemory', 'harness-exa'].includes(arg)));
 });
 
@@ -729,13 +759,64 @@ test('replacement of the pinned destination anchor aborts before destination wri
   assert.equal(fs.existsSync(path.join(f.root, '.nixkit-transaction.json')), false);
 });
 
-test('--agent all remains the original four agents and creates no Hermes destination', (t) => {
+test('AGY links global instructions at ~/.gemini/AGENTS.md', (t) => {
+  const f = fixture(t);
+  const result = f.run(['--apply', '--offline', '--instructions', '--agent', 'agy', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  for (const target of ['.gemini/AGENTS.md', '.agents/AGENTS.md']) {
+    assert.equal(fs.realpathSync(path.join(f.prefix, target)), path.join(f.root, 'AGENTS.md'));
+  }
+  assert.equal(fs.existsSync(path.join(f.prefix, '.gemini/GEMINI.md')), false);
+  assert.equal(fs.existsSync(path.join(f.prefix, '.codex')), false);
+});
+
+test('AGY installs skills under ~/.gemini/config/skills', (t) => {
+  const f = fixture(t);
+  const result = f.run(['--apply', '--offline', '--agent', 'agy', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  const destination = path.join(f.prefix, '.gemini/config/skills/sample-skill');
+  assert.equal(fs.lstatSync(destination).isSymbolicLink(), true);
+  assert.equal(fs.realpathSync(destination), f.skill);
+  assert.equal(fs.existsSync(path.join(f.prefix, '.agents/skills')), false);
+  assert.equal(fs.existsSync(path.join(f.prefix, '.gemini/skills')), false);
+  assert.equal(fs.existsSync(path.join(f.prefix, '.gemini/antigravity-cli/skills')), false);
+});
+
+test('Grok links global instructions at ~/.grok/AGENTS.md', (t) => {
+  const f = fixture(t);
+  const result = f.run(['--apply', '--offline', '--instructions', '--agent', 'grok', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  for (const target of ['.grok/AGENTS.md', '.agents/AGENTS.md']) {
+    assert.equal(fs.realpathSync(path.join(f.prefix, target)), path.join(f.root, 'AGENTS.md'));
+  }
+  assert.equal(fs.existsSync(path.join(f.prefix, '.codex')), false);
+  assert.equal(fs.existsSync(path.join(f.prefix, '.claude')), false);
+  assert.equal(fs.existsSync(path.join(f.prefix, '.grok/skills')), false);
+});
+
+test('Grok installs skills through the shared agents directory and not its private skills directory', (t) => {
+  const f = fixture(t);
+  const result = f.run(['--apply', '--offline', '--agent', 'grok', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  const shared = path.join(f.prefix, '.agents/skills/sample-skill');
+  assert.equal(fs.lstatSync(shared).isSymbolicLink(), true);
+  assert.equal(fs.realpathSync(shared), f.skill);
+  assert.equal(fs.existsSync(path.join(f.prefix, '.grok/skills')), false);
+  assert.equal(fs.existsSync(path.join(f.prefix, '.claude')), false);
+  assert.equal(fs.existsSync(path.join(f.prefix, '.gemini')), false);
+});
+
+test('--agent all installs every native agent and creates no Hermes or shadowed skill directory', (t) => {
   const f = fixture(t);
   const result = f.run(['--apply', '--offline', '--agent', 'all', '--prefix', f.prefix]);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(fs.existsSync(path.join(f.prefix, 'skills/sample-skill')), false);
-  assert.equal(fs.lstatSync(path.join(f.prefix, '.agents/skills/sample-skill')).isSymbolicLink(), true);
-  assert.equal(fs.lstatSync(path.join(f.prefix, '.claude/skills/sample-skill')).isSymbolicLink(), true);
+  for (const target of ['.agents/skills/sample-skill', '.claude/skills/sample-skill', '.gemini/config/skills/sample-skill']) {
+    assert.equal(fs.lstatSync(path.join(f.prefix, target)).isSymbolicLink(), true);
+  }
+  assert.equal(fs.existsSync(path.join(f.prefix, '.grok/skills')), false);
+  assert.equal(fs.existsSync(path.join(f.prefix, '.gemini/skills')), false);
+  assert.equal(fs.existsSync(path.join(f.prefix, '.gemini/antigravity-cli')), false);
 });
 
 test('Hermes and native agent targets cannot be mixed', (t) => {

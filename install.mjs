@@ -7,9 +7,12 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
-const defaultAgents = ['codex', 'opencode', 'pi', 'claude-code'];
+const defaultAgents = ['codex', 'opencode', 'pi', 'claude-code', 'grok', 'agy'];
 const supportedAgents = [...defaultAgents, 'hermes'];
-const binary = { codex: 'codex', opencode: 'opencode', pi: 'pi', 'claude-code': 'claude' };
+const binary = {
+  codex: 'codex', opencode: 'opencode', pi: 'pi', 'claude-code': 'claude',
+  grok: 'grok', agy: 'agy',
+};
 const lockPath = path.join(root, 'skills-lock.json');
 const lockGuardPath = `${lockPath}.lock`;
 const journalPath = path.join(root, '.nixkit-transaction.json');
@@ -40,7 +43,7 @@ When no action is specified, --skills is selected.
   --tools           Install the selected CLIs using Homebrew, npm, and uv
   --mcp             Register Supermemory and Exa with installed agent CLIs
   --instructions    Also link AGENTS.md into supported agents' user instructions
-  --agent NAME      codex, opencode, pi, claude-code, hermes, or all; repeat as needed
+  --agent NAME      codex, opencode, pi, claude-code, grok, agy, hermes, or all; repeat as needed
   --prefix DIR      Destination home (default: your home; Hermes: ~/.hermes)
   --offline         Use integrity-validated cached skill files; do not invoke npx
   --apply           Execute the plan
@@ -943,10 +946,27 @@ function finishTransaction(journal) {
   }
 }
 
+function mcpAddArgs(agent, name, url) {
+  if (agent === 'claude-code' || agent === 'grok') return ['mcp', 'add', '--transport', 'http', '--scope', 'user', name, url];
+  if (agent === 'agy') return ['mcp', 'add', '--type', 'http', name, url];
+  return ['mcp', 'add', name, '--url', url];
+}
+
+function skillRelativeRoot(agent) {
+  // Grok already reads ~/.agents/skills. A second link under ~/.grok/skills would shadow it.
+  // AGY's app and CLI both read ~/.gemini/config/skills. The CLI-only
+  // ~/.gemini/skills and ~/.gemini/antigravity-cli/skills directories take priority
+  // and are not read by the app, so this installer does not write them.
+  if (agent === 'claude-code') return '.claude/skills';
+  if (agent === 'agy') return '.gemini/config/skills';
+  return '.agents/skills';
+}
+
 function instructionPath(agent) {
   const locations = {
     codex: '.codex/AGENTS.md', opencode: '.config/opencode/AGENTS.md',
     pi: '.pi/agent/AGENTS.md', 'claude-code': '.claude/CLAUDE.md',
+    grok: '.grok/AGENTS.md', agy: '.gemini/AGENTS.md',
   };
   return locations[agent] ? path.join(options.prefix, locations[agent]) : null;
 }
@@ -1007,8 +1027,7 @@ function main() {
   };
   const skillExists = (name) => lstat(path.join(skillsRoot, name, 'SKILL.md'))?.isFile() ?? false;
   const nativeAgents = options.agents.filter((agent) => agent !== 'hermes');
-  const nativeDestinations = [...new Set(nativeAgents.map((agent) => path.join(options.prefix,
-    agent === 'claude-code' ? '.claude/skills' : '.agents/skills')))];
+  const nativeDestinations = [...new Set(nativeAgents.map((agent) => path.join(options.prefix, skillRelativeRoot(agent))))];
   const hermesDestination = options.agents.includes('hermes') ? path.join(options.prefix, 'skills') : null;
   const links = [];
   const copies = [];
@@ -1074,10 +1093,7 @@ function main() {
         if (existing.error) fail(`Could not check Claude MCP entry ${name}: ${existing.error.message}`);
         if (existing.status === 0) { console.log(`  Claude MCP entry ${name} already exists; preserving it.`); continue; }
       }
-      const args = agent === 'claude-code'
-        ? ['mcp', 'add', '--transport', 'http', '--scope', 'user', name, url]
-        : ['mcp', 'add', name, '--url', url];
-      run(binary[agent], args, os.homedir());
+      run(binary[agent], mcpAddArgs(agent, name, url), os.homedir());
     }
     console.log('Complete any requested OAuth flow in the native client. No credentials are stored in this repository.');
   };
