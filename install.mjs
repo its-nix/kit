@@ -952,6 +952,35 @@ function mcpAddArgs(agent, name, url) {
   return ['mcp', 'add', name, '--url', url];
 }
 
+function checkProjectLink(destination, relative) {
+  assertRepositoryMutationPath(destination, 'project skill link', { includeTarget: false });
+  const entry = lstat(destination);
+  if (!entry) return;
+  if (entry.isSymbolicLink() && fs.readlinkSync(destination) === relative) return;
+  fail(`Refusing to replace ${destination}. Keep it, or move it aside yourself before installing this link.`);
+}
+
+function commitProjectLinks(planned, journal) {
+  for (const item of planned) checkProjectLink(item.destination, item.relative);
+  for (const item of planned) {
+    if (!lstat(item.target)) fail(`Project skill is not in the checkout: ${item.target}`);
+    if (lstat(item.destination)) continue;
+    const parent = path.dirname(item.destination);
+    ensureRepositoryDirectory(parent);
+    checkProjectLink(item.destination, item.relative);
+    const temporary = path.join(parent, `.nixkit-link-${process.pid}-${randomBytes(6).toString('hex')}`);
+    assertRepositoryMutationPath(temporary, 'project skill link temporary', { includeTarget: false });
+    createOwnedObject(journal, root, temporary, () => fs.symlinkSync(item.relative, temporary));
+    const plannedObject = recordPlannedObject(journal, root, item.destination, plannedRenameIdentity(temporary));
+    checkProjectLink(item.destination, item.relative);
+    assertRepositoryMutationPath(item.destination, 'project skill link', { includeTarget: false });
+    fs.renameSync(temporary, item.destination); syncDirectory(parent);
+    plannedObject.identity = pathIdentity(item.destination, { fingerprint: true }); writeJournal(journal);
+    if (!sameIdentity(item.destination, plannedObject.identity)) fail(`Destination identity changed during project link commit: ${item.destination}`);
+    if (fs.readlinkSync(item.destination) !== item.relative) fail(`Project skill link is not relative: ${item.destination}`);
+  }
+}
+
 function skillRelativeRoot(agent) {
   // Grok already reads ~/.agents/skills. A second link under ~/.grok/skills would shadow it.
   // AGY's app and CLI both read ~/.gemini/config/skills. The CLI-only
@@ -1032,6 +1061,25 @@ function main() {
   const links = [];
   const copies = [];
   const skillMappings = [];
+  const projectLinks = [];
+  if (options.skills) {
+    for (const name of names) {
+      const source = sourceBySkill.get(name);
+      if (Object.hasOwn(source, 'local')) {
+        const sourceDirectory = path.join(root, source.local, name);
+        projectLinks.push({
+          destination: path.join(skillsRoot, name),
+          relative: path.relative(skillsRoot, sourceDirectory),
+          target: sourceDirectory,
+        });
+      }
+      projectLinks.push({
+        destination: path.join(root, '.claude/skills', name),
+        relative: `../../.agents/skills/${name}`,
+        target: path.join(skillsRoot, name),
+      });
+    }
+  }
   if (options.skills) {
     for (const directory of nativeDestinations) for (const name of names) {
       const source = skillSourcePath(name); const destination = path.join(directory, name);
@@ -1054,6 +1102,7 @@ function main() {
   // Read-only preflight. Ancestors are checked again when writes occur.
   for (const pair of links) checkLink(...pair);
   for (const [, destination] of copies) checkSafeDestination(destination);
+  for (const item of projectLinks) checkProjectLink(item.destination, item.relative);
 
   let mcpAgents = [];
   if (options.mcp) {
@@ -1115,6 +1164,7 @@ function main() {
         }
         preflightDestinations(links, copies, new Map(), transaction.destinationLock, reviewed);
         commitDestinations(links, copies, transaction.destinationLock, transaction.journal, reviewed);
+        commitProjectLinks(projectLinks, transaction.journal);
         finishTransaction(transaction.journal);
       } catch (error) {
         if (lstat(journalPath)) recoverTransaction();
@@ -1132,7 +1182,19 @@ function main() {
   if (options.apply) console.log('Selected actions completed. Restart active agents to discover added skills.');
 }
 
-if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
+function invokedDirectly() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    // Node records import.meta.url after resolving symlinks. argv keeps the
+    // path the caller typed, so /tmp and /private/tmp must compare as the same file.
+    return fs.realpathSync(entry) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (invokedDirectly()) {
   try { main(); }
   catch (error) { console.error(`Error: ${error.message}`); process.exitCode = 1; }
 }

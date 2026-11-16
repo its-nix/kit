@@ -181,6 +181,51 @@ test('preview does not fetch, create destinations, or expose environment values'
   assert.equal((result.stdout + result.stderr).includes('sentinel-secret-value'), false);
 });
 
+test('project setup leaves an unselected skill link alone and refuses a foreign Claude path', (t) => {
+  const f = fixture(t);
+  const kept = path.join(f.root, '.claude/skills/kept-skill');
+  fs.mkdirSync(path.dirname(kept), { recursive: true });
+  fs.symlinkSync('../../.agents/skills/kept-skill', kept);
+  const foreign = path.join(f.root, '.claude/skills/sample-skill');
+  fs.mkdirSync(foreign);
+  fs.writeFileSync(path.join(foreign, 'mine.txt'), 'keep');
+  const result = f.run(['--apply', '--offline', '--prefix', f.prefix]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Refusing to replace/);
+  assert.equal(fs.readlinkSync(kept), '../../.agents/skills/kept-skill');
+  assert.equal(fs.readFileSync(path.join(foreign, 'mine.txt'), 'utf8'), 'keep');
+});
+
+test('project setup links Claude at the downloaded skill with a relative path', (t) => {
+  const f = fixture(t);
+  const instructions = path.join(f.root, 'AGENTS.md');
+  const before = fs.readFileSync(instructions, 'utf8');
+  const args = ['--apply', '--offline', '--prefix', f.prefix];
+  assert.equal(f.run(args).status, 0);
+  assert.equal(f.run(args).status, 0);
+  const link = path.join(f.root, '.claude/skills/sample-skill');
+  assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
+  assert.equal(fs.readlinkSync(link), '../../.agents/skills/sample-skill');
+  assert.equal(path.isAbsolute(fs.readlinkSync(link)), false);
+  assert.equal(fs.realpathSync(link), f.skill);
+  assert.equal(fs.readFileSync(instructions, 'utf8'), before);
+});
+
+test('setup runs when the checkout path is a symlink', (t) => {
+  const f = fixture(t);
+  const alias = path.join(f.base, 'linked-checkout');
+  fs.symlinkSync(f.root, alias);
+  const result = spawnSync(process.execPath, [
+    path.join(alias, 'install.mjs'), '--apply', '--offline', '--prefix', f.prefix, '--skill', 'sample-skill',
+  ], {
+    cwd: alias, encoding: 'utf8',
+    env: { ...process.env, PATH: `${f.bin}${path.delimiter}${process.env.PATH}`, HARNESS_TEST_LOG: f.log },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Applying installation/);
+  assert.equal(fs.readlinkSync(path.join(f.root, '.claude/skills/sample-skill')), '../../.agents/skills/sample-skill');
+});
+
 test('offline install is repeatable and uses every default discovery and instruction path', (t) => {
   const f = fixture(t);
   const args = ['--apply', '--offline', '--instructions', '--prefix', f.prefix];
@@ -1374,6 +1419,21 @@ test('local preview is read-only and reports direct committed source', (t) => {
   assert.deepEqual(f.commands(), []);
 });
 
+test('project setup exposes a committed local skill through relative links', (t) => {
+  const f = localSourceFixture(t); f.mock('npx', { fail: true });
+  const result = f.run(['--apply', '--offline', '--agent', 'codex', '--skill', 'watch', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  const cache = path.join(f.root, '.agents/skills/watch');
+  assert.equal(fs.lstatSync(cache).isSymbolicLink(), true);
+  assert.equal(fs.readlinkSync(cache), '../../skills/watch');
+  assert.equal(fs.realpathSync(cache), f.localSkill);
+  const claude = path.join(f.root, '.claude/skills/watch');
+  assert.equal(fs.readlinkSync(claude), '../../.agents/skills/watch');
+  assert.equal(fs.realpathSync(claude), f.localSkill);
+  assert.equal(fs.existsSync(path.join(f.root, 'skills-lock.json')), false);
+  assert.deepEqual(f.commands(), []);
+});
+
 test('offline first local install needs no npx cache or integrity lock', (t) => {
   const f = localSourceFixture(t); f.mock('npx', { fail: true });
   const result = f.run(['--apply', '--offline', '--agent', 'codex', '--skill', 'watch', '--prefix', f.prefix]);
@@ -1381,7 +1441,9 @@ test('offline first local install needs no npx cache or integrity lock', (t) => 
   const destination = path.join(f.prefix, '.agents/skills/watch');
   assert.equal(fs.lstatSync(destination).isSymbolicLink(), true);
   assert.equal(fs.realpathSync(destination), f.localSkill);
-  assert.equal(fs.existsSync(path.join(f.root, '.agents/skills/watch')), false);
+  const projectSkill = path.join(f.root, '.agents/skills/watch');
+  assert.equal(fs.lstatSync(projectSkill).isSymbolicLink(), true);
+  assert.equal(fs.readlinkSync(projectSkill), '../../skills/watch');
   assert.equal(fs.existsSync(path.join(f.root, 'skills-lock.json')), false);
   assert.deepEqual(f.commands(), []);
 });
