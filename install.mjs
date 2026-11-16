@@ -7,9 +7,12 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
-const defaultAgents = ['codex', 'opencode', 'pi', 'claude-code'];
+const defaultAgents = ['codex', 'opencode', 'pi', 'claude-code', 'grok', 'agy'];
 const supportedAgents = [...defaultAgents, 'hermes'];
-const binary = { codex: 'codex', opencode: 'opencode', pi: 'pi', 'claude-code': 'claude' };
+const binary = {
+  codex: 'codex', opencode: 'opencode', pi: 'pi', 'claude-code': 'claude',
+  grok: 'grok', agy: 'agy',
+};
 const lockPath = path.join(root, 'skills-lock.json');
 const lockGuardPath = `${lockPath}.lock`;
 const journalPath = path.join(root, '.nixkit-transaction.json');
@@ -40,7 +43,7 @@ When no action is specified, --skills is selected.
   --tools           Install the selected CLIs using Homebrew, npm, and uv
   --mcp             Register Supermemory and Exa with installed agent CLIs
   --instructions    Also link AGENTS.md into supported agents' user instructions
-  --agent NAME      codex, opencode, pi, claude-code, hermes, or all; repeat as needed
+  --agent NAME      codex, opencode, pi, claude-code, grok, agy, hermes, or all; repeat as needed
   --prefix DIR      Destination home (default: your home; Hermes: ~/.hermes)
   --offline         Use integrity-validated cached skill files; do not invoke npx
   --apply           Execute the plan
@@ -943,10 +946,56 @@ function finishTransaction(journal) {
   }
 }
 
+function mcpAddArgs(agent, name, url) {
+  if (agent === 'claude-code' || agent === 'grok') return ['mcp', 'add', '--transport', 'http', '--scope', 'user', name, url];
+  if (agent === 'agy') return ['mcp', 'add', '--type', 'http', name, url];
+  return ['mcp', 'add', name, '--url', url];
+}
+
+function checkProjectLink(destination, relative) {
+  assertRepositoryMutationPath(destination, 'project skill link', { includeTarget: false });
+  const entry = lstat(destination);
+  if (!entry) return;
+  if (entry.isSymbolicLink() && fs.readlinkSync(destination) === relative) return;
+  fail(`Refusing to replace ${destination}. Keep it, or move it aside yourself before installing this link.`);
+}
+
+function commitProjectLinks(planned, journal) {
+  for (const item of planned) checkProjectLink(item.destination, item.relative);
+  for (const item of planned) {
+    if (!lstat(item.target)) fail(`Project skill is not in the checkout: ${item.target}`);
+    if (lstat(item.destination)) continue;
+    const parent = path.dirname(item.destination);
+    ensureRepositoryDirectory(parent);
+    checkProjectLink(item.destination, item.relative);
+    const temporary = path.join(parent, `.nixkit-link-${process.pid}-${randomBytes(6).toString('hex')}`);
+    assertRepositoryMutationPath(temporary, 'project skill link temporary', { includeTarget: false });
+    createOwnedObject(journal, root, temporary, () => fs.symlinkSync(item.relative, temporary));
+    const plannedObject = recordPlannedObject(journal, root, item.destination, plannedRenameIdentity(temporary));
+    checkProjectLink(item.destination, item.relative);
+    assertRepositoryMutationPath(item.destination, 'project skill link', { includeTarget: false });
+    fs.renameSync(temporary, item.destination); syncDirectory(parent);
+    plannedObject.identity = pathIdentity(item.destination, { fingerprint: true }); writeJournal(journal);
+    if (!sameIdentity(item.destination, plannedObject.identity)) fail(`Destination identity changed during project link commit: ${item.destination}`);
+    if (fs.readlinkSync(item.destination) !== item.relative) fail(`Project skill link is not relative: ${item.destination}`);
+  }
+}
+
+function skillRelativeRoot(agent) {
+  // Grok already reads ~/.agents/skills. A second link under ~/.grok/skills would shadow it.
+  // AGY's app and CLI both read ~/.gemini/config/skills. The CLI-only
+  // ~/.gemini/skills and ~/.gemini/antigravity-cli/skills directories take priority
+  // and are not read by the app, so this installer does not write them.
+  if (agent === 'claude-code') return '.claude/skills';
+  if (agent === 'agy') return '.gemini/config/skills';
+  return '.agents/skills';
+}
+
 function instructionPath(agent) {
   const locations = {
     codex: '.codex/AGENTS.md', opencode: '.config/opencode/AGENTS.md',
     pi: '.pi/agent/AGENTS.md', 'claude-code': '.claude/CLAUDE.md',
+    grok: '.grok/AGENTS.md', agy: '.gemini/AGENTS.md',
   };
   return locations[agent] ? path.join(options.prefix, locations[agent]) : null;
 }
@@ -1007,12 +1056,30 @@ function main() {
   };
   const skillExists = (name) => lstat(path.join(skillsRoot, name, 'SKILL.md'))?.isFile() ?? false;
   const nativeAgents = options.agents.filter((agent) => agent !== 'hermes');
-  const nativeDestinations = [...new Set(nativeAgents.map((agent) => path.join(options.prefix,
-    agent === 'claude-code' ? '.claude/skills' : '.agents/skills')))];
+  const nativeDestinations = [...new Set(nativeAgents.map((agent) => path.join(options.prefix, skillRelativeRoot(agent))))];
   const hermesDestination = options.agents.includes('hermes') ? path.join(options.prefix, 'skills') : null;
   const links = [];
   const copies = [];
   const skillMappings = [];
+  const projectLinks = [];
+  if (options.skills) {
+    for (const name of names) {
+      const source = sourceBySkill.get(name);
+      if (Object.hasOwn(source, 'local')) {
+        const sourceDirectory = path.join(root, source.local, name);
+        projectLinks.push({
+          destination: path.join(skillsRoot, name),
+          relative: path.relative(skillsRoot, sourceDirectory),
+          target: sourceDirectory,
+        });
+      }
+      projectLinks.push({
+        destination: path.join(root, '.claude/skills', name),
+        relative: `../../.agents/skills/${name}`,
+        target: path.join(skillsRoot, name),
+      });
+    }
+  }
   if (options.skills) {
     for (const directory of nativeDestinations) for (const name of names) {
       const source = skillSourcePath(name); const destination = path.join(directory, name);
@@ -1035,6 +1102,7 @@ function main() {
   // Read-only preflight. Ancestors are checked again when writes occur.
   for (const pair of links) checkLink(...pair);
   for (const [, destination] of copies) checkSafeDestination(destination);
+  for (const item of projectLinks) checkProjectLink(item.destination, item.relative);
 
   let mcpAgents = [];
   if (options.mcp) {
@@ -1074,10 +1142,7 @@ function main() {
         if (existing.error) fail(`Could not check Claude MCP entry ${name}: ${existing.error.message}`);
         if (existing.status === 0) { console.log(`  Claude MCP entry ${name} already exists; preserving it.`); continue; }
       }
-      const args = agent === 'claude-code'
-        ? ['mcp', 'add', '--transport', 'http', '--scope', 'user', name, url]
-        : ['mcp', 'add', name, '--url', url];
-      run(binary[agent], args, os.homedir());
+      run(binary[agent], mcpAddArgs(agent, name, url), os.homedir());
     }
     console.log('Complete any requested OAuth flow in the native client. No credentials are stored in this repository.');
   };
@@ -1099,6 +1164,7 @@ function main() {
         }
         preflightDestinations(links, copies, new Map(), transaction.destinationLock, reviewed);
         commitDestinations(links, copies, transaction.destinationLock, transaction.journal, reviewed);
+        commitProjectLinks(projectLinks, transaction.journal);
         finishTransaction(transaction.journal);
       } catch (error) {
         if (lstat(journalPath)) recoverTransaction();
@@ -1116,7 +1182,19 @@ function main() {
   if (options.apply) console.log('Selected actions completed. Restart active agents to discover added skills.');
 }
 
-if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
+function invokedDirectly() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    // Node records import.meta.url after resolving symlinks. argv keeps the
+    // path the caller typed, so /tmp and /private/tmp must compare as the same file.
+    return fs.realpathSync(entry) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (invokedDirectly()) {
   try { main(); }
   catch (error) { console.error(`Error: ${error.message}`); process.exitCode = 1; }
 }
