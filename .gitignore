@@ -1,4 +1,5 @@
 .DS_Store
+.worktrees/
 .agents/skills/*
 !.agents/skills/.gitkeep
 .nixkit-fetch-*
