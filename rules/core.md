@@ -24,12 +24,16 @@ Instead: add the failing test first, then the change.
 ### R-2 No speculative generality
 Build what the change needs now. Do not add an interface, option, parameter, config key, hook or
 abstraction layer for a need that no code in the diff has.
-Violation: a new parameter, option, interface or layer that no caller in the diff uses.
+Violation: the diff itself shows a new parameter, option, interface or layer is unused or speculative, for
+example a parameter its function never reads, or a description or comment saying it is for later. If a caller or
+consumer could exist outside the diff, such as an existing generic loader, it is not a violation.
 Instead: write the direct code, and abstract when a second real use appears.
 
 ### R-3 No dead code
 The diff leaves no code that cannot run or is never used.
-Violation: commented-out code, or a function, export or parameter the diff adds and nothing uses.
+Violation: commented-out code, or code the diff itself shows can never run, such as a branch after a return
+or a private function the diff adds that nothing in the shown file calls. Code that something outside the diff
+may use, such as an export, is not a violation.
 Instead: delete it. Version control keeps history.
 
 ### R-4 No visible duplication
