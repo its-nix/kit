@@ -8,10 +8,10 @@ Check your own change against the blocking rules in NixKit's `rules/` before a r
 ## Process
 
 1. Find the rules. Read `rules/manifest.json` in the NixKit checkout (for example `~/kit/rules/`, or the repository you installed NixKit from). Read each listed file.
-2. Get everything the PR would contain, committed or not: `git diff $(git merge-base <base> HEAD)`, where `<base>` is the branch the PR will target. This compares the merge base with your working tree, so it includes commits plus staged and unstaged edits to tracked files. Add new untracked files from `git ls-files --others --exclude-standard`.
+2. Get everything the PR would contain, in three parts, and read all three: what a commit would hold, `git diff --cached $(git merge-base <base> HEAD)` (commits plus the staged index, where `<base>` is the branch the PR will target); edits not yet staged, `git diff`; and new untracked files, `git ls-files --others --exclude-standard`. Reviewing the index and the unstaged delta separately means a staged change is never hidden by a later unstaged edit.
 3. For each blocking rule (`R-n`), look for its violation in the diff. Judge only from the diff and the code it shows, the same view the reviewer has.
 4. Report one line per violation: `R-<n> <file>:<line> <what is wrong>`. If there are none, say `no blocking violations`.
-5. Fix the violations you reported, unless the user told you to only report. Re-run the check, including step 2's command, so uncommitted fixes are checked too.
+5. Fix the violations you reported, unless the user told you to only report. Re-run the check with all three commands from step 2, so uncommitted fixes are checked too.
 
 ## Boundaries
 

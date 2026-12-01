@@ -31,9 +31,10 @@ Instead: write the direct code, and abstract when a second real use appears.
 
 ### R-3 No dead code
 The diff leaves no code that cannot run or is never used.
-Violation: commented-out code, or code the diff itself shows can never run, such as a branch after a return
-or a private function the diff adds that nothing in the shown file calls. Code that something outside the diff
-may use, such as an export, is not a violation.
+Violation: commented-out code, or code the diff itself shows can never run, such as statements after an
+unconditional return or throw, or a branch whose condition is a constant false. Never treat code as dead only
+because no caller appears in the diff: callers, overrides, exports, dynamic dispatch and framework hooks may
+be outside the shown lines.
 Instead: delete it. Version control keeps history.
 
 ### R-4 No visible duplication
