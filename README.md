@@ -22,6 +22,12 @@ Keep a requirement-to-evidence matrix. Run the repository's own checks and the r
 
 Set a repair budget appropriate to the task, preserve the acceptance criteria while fixing failures, and report unresolved gates when progress stops. A clean review and passing local tests do not establish staging or production acceptance. The [workflow guide](docs/specification-and-verification.md) explains the selected sources, companion-plugin boundary, and verification limits.
 
+## Engineering rules
+
+[rules/](rules/) is the shared engineering rulebook for implementers and the Nix reviewer. It has a small **blocking** tier of objective rules (`R-n`) and an **advisory** tier of principles such as SOLID and KISS (`A-n`). The shared [AGENTS.md](AGENTS.md) points every harness at it, and the `self-review` skill checks your own diff against the blocking rules before you open a PR. The reviewer reads the same files from this repository, so there is one source. Hermes does not receive `AGENTS.md` from the installer; read `rules/core.md` manually when working through Hermes.
+
+To add a skill's principles, add one short `rules/<skill>.md`, list it in `rules/manifest.json`, and keep the whole rulebook within 12 KB (blocking rules within 6 KB). Do not copy third-party skill text into it.
+
 ## What is selected
 
 | Area | Upstream selection |

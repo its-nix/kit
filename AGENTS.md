@@ -11,3 +11,4 @@
 - Obsidian and Google Drive hold source documents. QMD searches selected local collections; it does not automatically search Drive. Supermemory supplies remembered context, not a replacement for original sources.
 - Keep credentials in native login stores or the user's selected secret manager. Do not put secrets in Git, chat, logs, notes, or memory.
 - This harness installs skill files. Do not assume native plugin hooks, automatic memory capture, subagents, or an application UI are present. Check the current harness's actual capabilities.
+- Follow the shared engineering rules in `rules/` (read `rules/core.md`). Before opening a PR, check your own diff against the blocking rules with the `self-review` skill. The Nix reviewer enforces the same rules.
