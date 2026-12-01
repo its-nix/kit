@@ -1,0 +1,4 @@
+{
+  "files": ["core.md"],
+  "blocking": ["R-1", "R-2", "R-3", "R-4"]
+}
