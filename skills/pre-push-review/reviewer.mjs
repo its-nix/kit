@@ -1,14 +1,15 @@
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, mkdirSync, openSync, closeSync, writeFileSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 
 import { git, identity } from './provenance.mjs';
 
 function passing(report) {
-  const verdicts = [...report.matchAll(/^\s*\**Ready to merge[?:]?\**\s*:?[ \t]*(Yes|No|With fixes)\**[. \t]*$/gim)];
-  if (verdicts.length !== 1 || verdicts[0][1].toLowerCase() !== 'yes')
-    throw Object.assign(new Error('Review requires attention:\n' + report), { rejected: verdicts.length === 1 });
+  const lines = report.split('\n').filter(line => /^[\s>*_#`-]*Ready to merge\b/i.test(line));
+  const verdict = lines.length === 1 && /^\s*\**Ready to merge[?:]?\**\s*:?[ \t]*(Yes|No|With fixes)\**[. \t]*$/i.exec(lines[0]);
+  if (!verdict || verdict[1].toLowerCase() !== 'yes')
+    throw Object.assign(new Error('Review requires attention:\n' + report), { rejected: true });
 }
 
 export function assessment(events, builders) {
@@ -31,24 +32,42 @@ export function upstreamTemplate() {
 
 function snapshot(head, cwd) {
   if (!head) return;
-  const files = git(['ls-tree', '-r', '-z', '--full-tree', head]).split('\0').filter(Boolean)
-    .map(line => /^(100644|100755) blob ([a-f0-9]+)\t([\s\S]+)$/.exec(line)).filter(Boolean);
-  if (!files.length) return;
-  const blobs = git(['cat-file', '--batch'], { input: files.map(file => file[2]).join('\n') + '\n',
-    encoding: null, maxBuffer: 128 * 1024 * 1024 });
-  let offset = 0;
-  for (const [, , oid, path] of files) {
+  // Write exact committed blobs, including files hidden by export-ignore. Stream
+  // unusually large blobs directly to disk and batch small files together.
+  const files = git(['ls-tree', '-rlz', '--full-tree', head]).split('\0').filter(Boolean)
+    .map(line => /^(100644|100755) blob ([a-f0-9]+) +([0-9]+)\t([\s\S]+)$/.exec(line)).filter(Boolean);
+  let batch = [];
+  let bytes = 0;
+  function flush() {
+    if (!batch.length) return;
+    const data = git(['cat-file', '--batch'], { input: batch.map(item => item.oid).join('\n') + '\n', encoding: null });
+    let offset = 0;
+    for (const { oid, size, file } of batch) {
+      const end = data.indexOf(10, offset);
+      if (data.subarray(offset, end).toString() !== oid + ' blob ' + size) throw new Error('Incomplete Git snapshot');
+      writeFileSync(file, data.subarray(end + 1, end + 1 + size), { flag: 'wx', mode: 0o400 });
+      offset = end + size + 2;
+    }
+    batch = [];
+    bytes = 0;
+  }
+  for (const [, , oid, length, path] of files) {
     if (path.split('/').some(part => !part || ['.', '..', '.git'].includes(part.toLowerCase())))
       throw new Error('Unsafe path in snapshot');
-    const end = blobs.indexOf(10, offset);
-    const [id, type, size] = blobs.subarray(offset, end).toString().split(' ');
-    if (id !== oid || type !== 'blob' || !/^\d+$/.test(size)) throw new Error('Incomplete Git snapshot');
     const file = join(cwd, path);
     mkdirSync(dirname(file), { recursive: true });
-    offset = end + 1;
-    writeFileSync(file, blobs.subarray(offset, offset + Number(size)), { flag: 'wx', mode: 0o400 });
-    offset += Number(size) + 1;
+    const size = Number(length);
+    if (size > 8 * 1024 * 1024) {
+      const fd = openSync(file, 'wx', 0o400);
+      try { execFileSync('git', ['--no-replace-objects', 'cat-file', 'blob', oid], { stdio: ['ignore', fd, 'pipe'] }); }
+      finally { closeSync(fd); }
+    } else {
+      batch.push({ oid, size, file });
+      bytes += size + 100;
+      if (bytes > 8 * 1024 * 1024) flush();
+    }
   }
+  flush();
 }
 
 export async function review(prompt, builders, head) {

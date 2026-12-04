@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assessment } from '../skills/pre-push-review/reviewer.mjs';
+import { assessment, review } from '../skills/pre-push-review/reviewer.mjs';
 
 const response = (model, text, result = text) => [
   { type: 'assistant', message: { model, content: [{ type: 'text', text }] } },
@@ -16,6 +16,7 @@ test('requires an unambiguous passing upstream verdict and a different actual mo
     response('claude-sonnet-5-5', good, 'different final output'),
     response('claude-sonnet-5-5', good).slice(0, 1),
     response('unknown', good),
+    response('claude-sonnet-5-5', good + '\nReady to merge? No, unresolved data loss'),
     response('claude-sonnet-5-5', good + '\n**Ready to merge:** No')
   ]) assert.throws(() => assessment(events, ['gpt-6.2-astra']));
   assert.throws(() => assessment(response('claude-sonnet-5-5', good), ['anthropic/claude-sonnet-5-5']));
@@ -36,7 +37,9 @@ test('Git push enforces native evidence, rejection, cache invalidation and exist
   const gate = fileURLToPath(new URL('../skills/pre-push-review/gate.mjs', import.meta.url));
   for (const path of ['src', 'bin', '.agents/skills/requesting-code-review', '.codex/sessions'])
     mkdirSync(join(home, path), { recursive: true });
-  const env = { ...process.env, HOME: home, PATH: join(home, 'bin') + ':' + process.env.PATH, GIT_CONFIG_NOSYSTEM: '1' };
+  const env = { ...process.env, HOME: home, PATH: join(home, 'bin') + ':' + process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', TEST_PARENT_SECRET: 'must-not-reach-reviewer' };
+  delete env.CODEX_HOME;
+  delete env.CLAUDE_CONFIG_DIR;
   const run = (binary, args, cwd = src) => execFileSync(binary, args, { cwd, env, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
   const git = (...args) => run('git', args);
   const cmd = (...args) => run(process.execPath, [gate, ...args]);
@@ -44,6 +47,8 @@ test('Git push enforces native evidence, rejection, cache invalidation and exist
   file('.agents/skills/requesting-code-review/code-reviewer.md', 'Review [DESCRIPTION] [BASE_SHA]..[HEAD_SHA] against [PLAN_OR_REQUIREMENTS]');
   file('bin/claude', `#!/bin/sh
 cat >/dev/null
+printf '%s\n' "$@" > "$HOME/flags"
+test -z "$TEST_PARENT_SECRET" && test -f one && test ! -d .git || exit 8
 echo call >> "$HOME/calls"
 cat "$HOME/response"
 `, 0o755);
@@ -87,6 +92,11 @@ cat "$HOME/response"
   cmd('review', 'origin', 'feature');
   git('push', 'origin', 'feature');
   assert.equal(readFileSync(join(home, 'calls'), 'utf8'), 'call\ncall\n');
+  const flags = readFileSync(join(home, 'flags'), 'utf8').split('\n');
+  for (const flag of ['--safe-mode', '--restricted', '--strict-mcp-config', '--no-session-persistence'])
+    assert.ok(flags.includes(flag));
+  assert.equal(flags[flags.indexOf('--tools') + 1], 'Read,Glob,Grep');
+  assert.equal(flags[flags.indexOf('--permission-mode') + 1], 'dontAsk');
   const approved = git('rev-parse', 'HEAD');
   add('two');
   verdict('No');
@@ -97,7 +107,9 @@ cat "$HOME/response"
   git('push', 'origin', 'feature');
   const linked = join(home, 'linked');
   git('worktree', 'add', '--detach', linked, 'HEAD');
-  run(process.execPath, [gate, 'review', 'origin', 'feature'], linked);
+  git('--git-dir=' + remote, 'update-ref', '-d', 'refs/heads/feature');
+  run('git', ['push', 'origin', 'HEAD:refs/heads/feature'], linked);
+  assert.equal(git('--git-dir=' + remote, 'rev-parse', 'feature'), git('rev-parse', 'HEAD'));
   git('tag', 'fixture-tag');
   assert.throws(() => git('push', 'origin', 'fixture-tag'), /Only branch updates/);
   assert.throws(() => git('push', '--force', 'origin', 'HEAD~2:refs/heads/feature'), /Non-fast-forward/);
@@ -143,4 +155,8 @@ cat "$HOME/response"
   assert.throws(() => git('--git-dir=' + remote, 'rev-parse', '--verify', 'refs/heads/feature'));
   cmd('uninstall');
   assert.equal(readFileSync(join(src, '.git/hooks/pre-push'), 'utf8'), prior);
+});
+
+test('all modeled reviewer families excluded blocks before inference', async () => {
+  await assert.rejects(review('unused', ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']), /No eligible/);
 });

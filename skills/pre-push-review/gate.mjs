@@ -111,19 +111,24 @@ async function run([action, remote, branch, base, requirements, ...sessions]) {
     const url = branch;
     const input = readFileSync(0, 'utf8');
     const backup = join(root, 'hooks/pre-push.before-nixkit');
-    if (existsSync(backup) && (lstatSync(backup).mode & 0o111))
-      execFileSync(backup, [remote, url], { input, stdio: ['pipe', 'inherit', 'inherit'] });
     if (urlFor(remote) !== url) throw new Error('Push destination differs from registered remote');
     for (const line of input.trim().split('\n').filter(Boolean)) {
       const parts = line.split(' ');
       if (parts.length !== 4) throw new Error('Malformed Git pre-push input');
       await check(url, parts[2], parts[1], parts[3]);
     }
+    if (existsSync(backup) && (lstatSync(backup).mode & 0o111))
+      execFileSync(backup, [remote, url], { input, stdio: ['pipe', 'inherit', 'inherit'] });
   } else if (action === 'install' || action === 'uninstall') {
     const path = command(['rev-parse', '--path-format=absolute', '--git-path', 'hooks/pre-push']);
     if (dirname(path) !== join(root, 'hooks')) throw new Error('Existing hooks manager: chain this gate in its pre-push entry');
     mkdirSync(dirname(path), { recursive: true });
-    const entry = fileURLToPath(import.meta.url).replaceAll("'", "'\\''");
+    const source = realpathSync(fileURLToPath(import.meta.url));
+    const worktrees = git(['worktree', 'list', '--porcelain', '-z']).split('\0')
+      .filter(field => field.startsWith('worktree ')).map(field => field.slice(9));
+    if (action === 'install' && [root, ...worktrees].some(path => source.startsWith(path + '/')))
+      throw new Error('Install a trusted copy of pre-push-review outside every worktree of this repository');
+    const entry = source.replaceAll("'", "'\\''");
     const marker = '#!/bin/sh\n# Managed by NixKit pre-push-review v1\n';
     const wrapper = marker + "exec node '" + entry + "' pre-push \"$@\"\n";
     const backup = path + '.before-nixkit';

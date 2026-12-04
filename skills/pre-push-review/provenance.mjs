@@ -33,11 +33,11 @@ export function transcript(id, claude = false) {
   throw new Error('Local Codex session missing: ' + id);
 }
 
-function claudeEdits(id, root) {
+function claudeEdits(id, root, since) {
   const calls = new Map();
   const events = [];
   for (const row of transcript(id, true)) {
-    if (row.sessionId !== id || !Array.isArray(row.message?.content)) continue;
+    if ((since && row.timestamp < since) || row.sessionId !== id || !Array.isArray(row.message?.content)) continue;
     for (const block of row.message.content) {
       if (row.type === 'assistant' && block.type === 'tool_use' && ['Write', 'Edit'].includes(block.name))
         calls.set(block.id, { model: identity(row.message.model), path: block.input.file_path });
@@ -69,7 +69,7 @@ export function prove(base, head, sessions, worktree, since) {
   const events = [];
   for (const session of new Set(sessions)) {
     if (session.startsWith('claude:')) {
-      events.push(...claudeEdits(session.slice(7), root));
+      events.push(...claudeEdits(session.slice(7), root, since));
       continue;
     }
     let model;
@@ -77,6 +77,7 @@ export function prove(base, head, sessions, worktree, since) {
     if (records[0]?.payload?.id !== session || records[0].payload.model_provider !== 'openai') throw new Error('Session identity mismatch');
     for (const { type, payload, timestamp } of records) {
       if (type === 'turn_context') model = payload.model;
+      if (since && timestamp < since) continue;
       if (type === 'event_msg' && /rerout/i.test(payload.type)) throw new Error('Rerouted model identity needs verification');
       if (type !== 'event_msg' || payload.type !== 'item_completed' || payload.item?.type !== 'FileChange' ||
           payload.item.status !== 'completed') continue;
