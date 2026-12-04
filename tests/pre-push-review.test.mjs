@@ -1,0 +1,184 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { assessment, review } from '../skills/pre-push-review/reviewer.mjs';
+
+const response = (model, text, result = text) => [
+  { type: 'assistant', message: { model, content: [{ type: 'text', text }] } },
+  { type: 'result', subtype: 'success', is_error: false, result }
+];
+const good = '### Assessment\n**Ready to merge:** Yes\n\n**Reasoning:** Tests cover the behavior.';
+test('accepts the upstream verdict from a different underlying model', () => {
+  assert.equal(assessment(response('claude-sonnet-5-5', good), ['gpt-6.2-astra']).model, 'claude-sonnet-5-5');
+});
+test('requires an unambiguous passing upstream verdict and a different actual model', () => {
+  for (const events of [
+    response('claude-sonnet-5-5', good.replace('Yes', 'With fixes')),
+    response('claude-sonnet-5-5', good, 'different final output'),
+    response('claude-sonnet-5-5', good).slice(0, 1),
+    response('unknown', good),
+    response('claude-sonnet-5-5', good + '\nReady to merge? No, unresolved data loss'),
+    response('claude-sonnet-5-5', good + '\n**Ready to merge:** No')
+  ]) assert.throws(() => assessment(events, ['gpt-6.2-astra']));
+  assert.throws(() => assessment(response('claude-sonnet-5-5', good), ['anthropic/claude-sonnet-5-5']));
+  assert.throws(() => assessment(response('claude-sonnet-5-5', good), []));
+});
+
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+
+test('Git push enforces native evidence, rejection, cache invalidation and existing hooks', t => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'nixkit-push-test-')));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const src = join(home, 'src');
+  const remote = join(home, 'remote.git');
+  const gate = fileURLToPath(new URL('../skills/pre-push-review/gate.mjs', import.meta.url));
+  for (const path of ['src', 'bin', '.agents/skills/requesting-code-review', '.codex/sessions'])
+    mkdirSync(join(home, path), { recursive: true });
+  const env = { ...process.env, HOME: home, PATH: join(home, 'bin') + ':' + process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', TEST_PARENT_SECRET: 'must-not-reach-reviewer' };
+  delete env.CODEX_HOME;
+  delete env.CLAUDE_CONFIG_DIR;
+  const run = (binary, args, cwd = src) => execFileSync(binary, args, { cwd, env, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+  const git = (...args) => run('git', args);
+  const cmd = (...args) => run(process.execPath, [gate, ...args]);
+  const file = (path, content, mode) => writeFileSync(join(home, path), content, { mode });
+  file('.agents/skills/requesting-code-review/code-reviewer.md', 'Review [DESCRIPTION] [BASE_SHA]..[HEAD_SHA] against [PLAN_OR_REQUIREMENTS]');
+  file('bin/claude', `#!/bin/sh
+cat >/dev/null
+printf '%s\n' "$@" > "$HOME/flags"
+test -z "$TEST_PARENT_SECRET" && test -f one && test ! -d .git || exit 8
+echo call >> "$HOME/calls"
+cat "$HOME/response"
+`, 0o755);
+  const verdict = (answer, model = 'claude-sonnet-5-5') => {
+    const text = '**Ready to merge?** ' + answer;
+    file('response', response(model, text).map(row => JSON.stringify(row)).join('\n'));
+  };
+  git('init', '-b', 'main');
+  git('config', 'user.name', 'fixture');
+  git('config', 'user.email', 'fixture@localhost');
+  git('commit', '--allow-empty', '-m', 'base');
+  git('init', '--bare', remote);
+  git('remote', 'add', 'origin', remote);
+  git('push', 'origin', 'main');
+  git('switch', '-c', 'feature');
+  const prior = '#!/bin/sh\ncat >> "$HOME/hook-input"\n';
+  file('src/.git/hooks/pre-push', prior, 0o755);
+  cmd('install');
+  cmd('install');
+  const id = '00000000-0000-0000-0000-000000000001';
+  const records = [{ type: 'session_meta', payload: { id, model_provider: 'openai' } },
+    { type: 'turn_context', payload: { model: 'gpt-6.2-sol' } }];
+  function add(name) {
+    file('src/' + name, name + '\n');
+    git('add', name);
+    git('commit', '-m', name);
+    records.push({ type: 'event_msg', timestamp: new Date().toISOString(),
+      payload: { type: 'item_completed', item: { type: 'FileChange', status: 'completed',
+        changes: { [join(src, name)]: { type: 'add', content: name + '\n' } } } } });
+    file('.codex/sessions/rollout-test-' + id + '.jsonl', records.map(row => JSON.stringify(row)).join('\n'));
+  }
+  file('requirements', 'Add the requested fixtures.');
+  add('one');
+  cmd('register', 'origin', 'feature', 'main', join(home, 'requirements'), id);
+  verdict('unreadable');
+  assert.throws(() => cmd('review', 'origin', 'feature'), /Unreadable independent review verdict/);
+  verdict('With fixes');
+  assert.throws(() => git('push', 'origin', 'feature'), /Review requires attention/);
+  assert.throws(() => git('--git-dir=' + remote, 'rev-parse', '--verify', 'refs/heads/feature'));
+  verdict('Yes');
+  assert.throws(() => cmd('review', 'origin', 'feature'), /previous independent review/i);
+  add('fix-one');
+  cmd('review', 'origin', 'feature');
+  git('push', 'origin', 'feature');
+  assert.equal(readFileSync(join(home, 'calls'), 'utf8'), 'call\ncall\ncall\n');
+  const flags = readFileSync(join(home, 'flags'), 'utf8').split('\n');
+  for (const flag of ['--safe-mode', '--restricted', '--strict-mcp-config', '--no-session-persistence'])
+    assert.ok(flags.includes(flag));
+  assert.equal(flags[flags.indexOf('--tools') + 1], 'Read,Glob,Grep');
+  assert.equal(flags[flags.indexOf('--permission-mode') + 1], 'dontAsk');
+  const approved = git('rev-parse', 'HEAD');
+  add('two');
+  verdict('No');
+  assert.throws(() => git('push', 'origin', 'feature'), /Review requires attention/);
+  assert.equal(git('--git-dir=' + remote, 'rev-parse', 'feature'), approved);
+  verdict('Yes');
+  add('fix-two');
+  git('push', 'origin', 'feature');
+  const linked = join(home, 'linked');
+  git('worktree', 'add', '--detach', linked, 'HEAD');
+  git('--git-dir=' + remote, 'update-ref', '-d', 'refs/heads/feature');
+  run('git', ['push', 'origin', 'HEAD:refs/heads/feature'], linked);
+  assert.equal(git('--git-dir=' + remote, 'rev-parse', 'feature'), git('rev-parse', 'HEAD'));
+  const github = 'https://github.com/example/fixture.git';
+  git('remote', 'add', 'hosted', github);
+  // Keep the push URL canonical while routing Git transport to this fixture.
+  file('bin/git', `#!/bin/sh
+if test "$2" = ls-remote; then exec "$FIXTURE_GIT" -c "url.$FIXTURE_REMOTE.insteadOf=$FIXTURE_URL" "$@"; fi
+exec "$FIXTURE_GIT" "$@"
+`, 0o755);
+  env.FIXTURE_GIT = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+  env.FIXTURE_REMOTE = remote;
+  env.FIXTURE_URL = github;
+  file('bin/gh', '#!/bin/sh\ncat "$HOME/prs"\n', 0o755);
+  cmd('register', 'hosted', 'feature', 'missing-base', join(home, 'requirements'), id);
+  file('prs', JSON.stringify([{ baseRefName: 'main', isCrossRepository: false }]));
+  cmd('review', 'hosted', 'feature');
+  file('prs', JSON.stringify([{ baseRefName: 'retargeted', isCrossRepository: false }]));
+  assert.throws(() => cmd('review', 'hosted', 'feature'), /retargeted/);
+  file('prs', JSON.stringify(Array(2).fill({ baseRefName: 'main', isCrossRepository: false })));
+  assert.throws(() => cmd('review', 'hosted', 'feature'), /Multiple PR bases/);
+  rmSync(join(home, 'prs'));
+  assert.throws(() => cmd('review', 'hosted', 'feature'), /gh pr list/);
+  git('tag', 'fixture-tag');
+  assert.throws(() => git('push', 'origin', 'fixture-tag'), /Only branch updates/);
+  assert.throws(() => git('push', '--force', 'origin', 'HEAD~2:refs/heads/feature'), /Non-fast-forward/);
+  assert.throws(() => git('push', 'origin', 'feature:refs/heads/other', 'feature:refs/heads/third'), /Register the requirements/);
+  assert.throws(() => git('--git-dir=' + remote, 'rev-parse', '--verify', 'refs/heads/other'));
+  assert.match(readFileSync(join(home, 'hook-input'), 'utf8'), /refs\/heads\/feature/);
+  // Reuse the native transcript on the next branch after the original work is in main.
+  const previousTip = git('rev-parse', 'HEAD');
+  git('--git-dir=' + remote, 'update-ref', 'refs/heads/main', previousTip);
+  git('switch', '-c', 'continued');
+  const claudeId = '00000000-0000-0000-0000-000000000002';
+  cmd('begin', 'origin', 'continued', 'main', join(home, 'requirements'), id, 'claude:' + claudeId);
+  mkdirSync(join(home, '.claude/projects/fixture'), { recursive: true });
+  const time = new Date().toISOString();
+  const nativePath = join(src, 'one');
+  const rows = [
+    { type: 'assistant', message: { model: 'claude-sonnet-5-5', content: [{ type: 'tool_use', name: 'Edit', id: 'edit', input: { file_path: nativePath } }] } },
+    { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'edit' }] },
+      toolUseResult: { filePath: nativePath, originalFile: 'one\n', oldString: 'one', newString: 'new', replaceAll: true, userModified: false } }
+  ];
+  const claudeFile = '.claude/projects/fixture/' + claudeId + '.jsonl';
+  const writeTranscript = () => file(claudeFile, rows.map(row => JSON.stringify({ ...row, sessionId: claudeId, timestamp: time })).join('\n'));
+  writeTranscript();
+  file('src/one', 'new\n');
+  git('add', 'one');
+  git('commit', '-m', 'continue');
+  verdict('Yes'); // same Claude model must block even when it returns a pass
+  assert.throws(() => git('push', 'origin', 'continued'), /ineligible reviewer/);
+  verdict('Yes', 'claude-opus-5-5');
+  rows[1].toolUseResult.userModified = true;
+  writeTranscript();
+  assert.throws(() => git('push', 'origin', 'continued'), /evidence does not cover/);
+  rows[1].toolUseResult.userModified = false;
+  writeTranscript();
+  git('push', 'origin', 'continued');
+  git('switch', 'feature');
+  git('--git-dir=' + remote, 'update-ref', 'refs/heads/main', git('rev-list', '--max-parents=0', 'HEAD'));
+  file('src/unobserved', 'outside session\n');
+  git('add', 'unobserved');
+  git('commit', '-m', 'unobserved');
+  assert.throws(() => git('push', 'origin', 'feature'), /evidence does not cover/);
+  git('push', 'origin', ':refs/heads/feature');
+  assert.throws(() => git('--git-dir=' + remote, 'rev-parse', '--verify', 'refs/heads/feature'));
+  cmd('uninstall');
+  assert.equal(readFileSync(join(src, '.git/hooks/pre-push'), 'utf8'), prior);
+});
+
+test('all modeled reviewer families excluded blocks before inference', async () => {
+  await assert.rejects(review('unused', ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']), /No eligible/);
+});
