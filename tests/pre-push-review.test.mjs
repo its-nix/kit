@@ -1,0 +1,102 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { assessment } from '../skills/pre-push-review/reviewer.mjs';
+
+const response = (model, text, result = text) => [
+  { type: 'assistant', message: { model, content: [{ type: 'text', text }] } },
+  { type: 'result', subtype: 'success', is_error: false, result }
+];
+const good = '### Assessment\n**Ready to merge:** Yes\n\n**Reasoning:** Tests cover the behavior.';
+test('accepts the upstream verdict from a different underlying model', () => {
+  assert.equal(assessment(response('claude-sonnet-5-5', good), ['gpt-6.2-astra']).model, 'claude-sonnet-5-5');
+});
+test('requires an unambiguous passing upstream verdict and a different actual model', () => {
+  for (const events of [
+    response('claude-sonnet-5-5', good.replace('Yes', 'With fixes')),
+    response('claude-sonnet-5-5', good, 'different final output'),
+    response('claude-sonnet-5-5', good).slice(0, 1),
+    response('unknown', good),
+    response('claude-sonnet-5-5', good + '\n**Ready to merge:** No')
+  ]) assert.throws(() => assessment(events, ['gpt-6.2-astra']));
+  assert.throws(() => assessment(response('claude-sonnet-5-5', good), ['anthropic/claude-sonnet-5-5']));
+  assert.throws(() => assessment(response('claude-sonnet-5-5', good), []));
+});
+
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+
+test('Git push enforces native evidence, rejection, cache invalidation and existing hooks', t => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'nixkit-push-test-')));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const src = join(home, 'src');
+  const remote = join(home, 'remote.git');
+  const gate = fileURLToPath(new URL('../skills/pre-push-review/gate.mjs', import.meta.url));
+  for (const path of ['src', 'bin', '.agents/skills/requesting-code-review', '.codex/sessions'])
+    mkdirSync(join(home, path), { recursive: true });
+  const env = { ...process.env, HOME: home, PATH: join(home, 'bin') + ':' + process.env.PATH, GIT_CONFIG_NOSYSTEM: '1' };
+  const run = (binary, args, cwd = src) => execFileSync(binary, args, { cwd, env, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+  const git = (...args) => run('git', args);
+  const cmd = (...args) => run(process.execPath, [gate, ...args]);
+  const file = (path, content, mode) => writeFileSync(join(home, path), content, { mode });
+  file('.agents/skills/requesting-code-review/code-reviewer.md', 'Review [BASE_SHA]..[HEAD_SHA] against [PLAN_OR_REQUIREMENTS]');
+  file('bin/claude', `#!/bin/sh
+cat >/dev/null
+echo call >> "$HOME/calls"
+cat "$HOME/response"
+`, 0o755);
+  const verdict = (answer, model = 'claude-sonnet-5-5') => {
+    const text = '**Ready to merge?** ' + answer;
+    file('response', response(model, text).map(row => JSON.stringify(row)).join('\n'));
+  };
+  git('init', '-b', 'main');
+  git('config', 'user.name', 'fixture');
+  git('config', 'user.email', 'fixture@localhost');
+  git('commit', '--allow-empty', '-m', 'base');
+  git('init', '--bare', remote);
+  git('remote', 'add', 'origin', remote);
+  git('push', 'origin', 'main');
+  git('switch', '-c', 'feature');
+  const prior = '#!/bin/sh\ncat >> "$HOME/hook-input"\n';
+  file('src/.git/hooks/pre-push', prior, 0o755);
+  cmd('install');
+  cmd('install');
+  const id = '00000000-0000-0000-0000-000000000001';
+  const records = [{ type: 'session_meta', payload: { id, model_provider: 'openai' } },
+    { type: 'turn_context', payload: { model: 'gpt-6.2-sol' } }];
+  function add(name) {
+    file('src/' + name, name + '\n');
+    git('add', name);
+    git('commit', '-m', name);
+    records.push({ type: 'event_msg', timestamp: new Date().toISOString(),
+      payload: { type: 'item_completed', item: { type: 'FileChange', status: 'completed',
+        changes: { [join(src, name)]: { type: 'add', content: name + '\n' } } } } });
+    file('.codex/sessions/rollout-test-' + id + '.jsonl', records.map(row => JSON.stringify(row)).join('\n'));
+  }
+  file('requirements', 'Add the requested fixtures.');
+  add('one');
+  cmd('register', 'origin', 'feature', 'main', join(home, 'requirements'), id);
+  verdict('With fixes');
+  assert.throws(() => git('push', 'origin', 'feature'), /Review requires attention/);
+  assert.throws(() => git('--git-dir=' + remote, 'rev-parse', '--verify', 'refs/heads/feature'));
+  verdict('Yes');
+  cmd('review', 'origin', 'feature');
+  git('push', 'origin', 'feature');
+  assert.equal(readFileSync(join(home, 'calls'), 'utf8'), 'call\ncall\n');
+  const approved = git('rev-parse', 'HEAD');
+  add('two');
+  verdict('No');
+  assert.throws(() => git('push', 'origin', 'feature'), /Review requires attention/);
+  assert.equal(git('--git-dir=' + remote, 'rev-parse', 'feature'), approved);
+  verdict('Yes');
+  git('push', 'origin', 'feature');
+  assert.match(readFileSync(join(home, 'hook-input'), 'utf8'), /refs\/heads\/feature/);
+  file('src/unobserved', 'outside session\n');
+  git('add', 'unobserved');
+  git('commit', '-m', 'unobserved');
+  assert.throws(() => git('push', 'origin', 'feature'), /evidence does not cover/);
+  cmd('uninstall');
+  assert.equal(readFileSync(join(src, '.git/hooks/pre-push'), 'utf8'), prior);
+});

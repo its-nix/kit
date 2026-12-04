@@ -158,6 +158,6 @@
   },
   {
     "local": "skills",
-    "skills": ["watch", "self-review"]
+    "skills": ["watch", "self-review", "pre-push-review"]
   }
 ]
