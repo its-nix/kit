@@ -2,7 +2,15 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join, relative, isAbsolute, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
-import { identity } from './reviewer.mjs';
+export function identity(model) {
+  // Only accept concrete model IDs whose provider and alias rules we understand.
+  const id = String(model).replace(/^(?:anthropic|openai)\//, '').replace(/-\d{8}$/, '');
+  if (!/^(?:claude-(?:opus|sonnet|haiku|fable)-\d+(?:-\d+)*|gpt-\d+(?:\.\d+)?-(?:astra|sol|terra|luna))$/.test(id))
+    throw new Error('Unverified model identity: ' + model);
+  return id;
+}
+
+
 
 export function git(args, options = {}) {
   return execFileSync('git', ['--no-replace-objects', ...args], {
@@ -12,7 +20,7 @@ export function git(args, options = {}) {
 
 export function transcript(id, claude = false) {
   if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) throw new Error('Invalid session ID');
-  const dirs = [join(homedir(), claude ? '.claude/projects' : '.codex/sessions')];
+  const dirs = [claude ? join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects') : join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'sessions')];
   while (dirs.length) {
     const dir = dirs.pop();
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -55,8 +63,9 @@ function claudeEdits(id, root) {
 // Replay native completed edits against an isolated Git index. The worktree and real index
 // are never modified. Shell edits, opaque imports and unsupported record types cannot
 // supply missing bytes. If the committed tree cannot be reconstructed, the push blocks.
-export function prove(base, head, sessions) {
-  const root = realpathSync(git(['rev-parse', '--show-toplevel']).trim());
+export function prove(base, head, sessions, worktree) {
+  const root = realpathSync(worktree || git(['rev-parse', '--show-toplevel']).trim());
+  if (git(['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: root }).trim() !== git(['rev-parse', '--path-format=absolute', '--git-common-dir']).trim()) throw new Error('Implementation checkout belongs to a different repository');
   const events = [];
   for (const session of new Set(sessions)) {
     if (session.startsWith('claude:')) {
@@ -90,6 +99,7 @@ export function prove(base, head, sessions) {
       expected.push(git(['rev-parse', sha + '^{tree}']).trim());
       parent = sha;
     }
+    const changedPaths = new Set(git(['log', '--format=', '--name-only', '--no-renames', '-z', base + '..' + head]).split('\0').filter(Boolean));
     let reached = 0;
     function match(tree) {
       while (reached < expected.length && expected[reached] === tree) reached++;
@@ -97,9 +107,11 @@ export function prove(base, head, sessions) {
     index(['read-tree', base]);
     match(index(['write-tree']).trim());
     for (const event of events.sort((a, b) => a.timestamp.localeCompare(b.timestamp))) {
+      if (reached === expected.length) break;
       models.add(event.model);
       for (const [absolute, change] of event.changes) {
         const path = relative(root, absolute);
+        if (!changedPaths.has(path)) continue;
         if (!/^[a-zA-Z0-9_./ @+-]+$/.test(path) || path.startsWith('-') || path.includes('\n'))
           throw new Error('Unsupported path in model evidence');
         if (change.type === 'add') {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assessment } from '../skills/pre-push-review/reviewer.mjs';
+import { assessment, confirmedCodexModel } from '../skills/pre-push-review/reviewer.mjs';
 
 const response = (model, text, result = text) => [
   { type: 'assistant', message: { model, content: [{ type: 'text', text }] } },
@@ -41,7 +41,7 @@ test('Git push enforces native evidence, rejection, cache invalidation and exist
   const git = (...args) => run('git', args);
   const cmd = (...args) => run(process.execPath, [gate, ...args]);
   const file = (path, content, mode) => writeFileSync(join(home, path), content, { mode });
-  file('.agents/skills/requesting-code-review/code-reviewer.md', 'Review [BASE_SHA]..[HEAD_SHA] against [PLAN_OR_REQUIREMENTS]');
+  file('.agents/skills/requesting-code-review/code-reviewer.md', 'Review [DESCRIPTION] [BASE_SHA]..[HEAD_SHA] against [PLAN_OR_REQUIREMENTS]');
   file('bin/claude', `#!/bin/sh
 cat >/dev/null
 echo call >> "$HOME/calls"
@@ -82,6 +82,8 @@ cat "$HOME/response"
   assert.throws(() => git('push', 'origin', 'feature'), /Review requires attention/);
   assert.throws(() => git('--git-dir=' + remote, 'rev-parse', '--verify', 'refs/heads/feature'));
   verdict('Yes');
+  assert.throws(() => cmd('review', 'origin', 'feature'), /previous independent review/i);
+  add('fix-one');
   cmd('review', 'origin', 'feature');
   git('push', 'origin', 'feature');
   assert.equal(readFileSync(join(home, 'calls'), 'utf8'), 'call\ncall\n');
@@ -91,12 +93,31 @@ cat "$HOME/response"
   assert.throws(() => git('push', 'origin', 'feature'), /Review requires attention/);
   assert.equal(git('--git-dir=' + remote, 'rev-parse', 'feature'), approved);
   verdict('Yes');
+  add('fix-two');
   git('push', 'origin', 'feature');
+  const linked = join(home, 'linked');
+  git('worktree', 'add', '--detach', linked, 'HEAD');
+  run(process.execPath, [gate, 'review', 'origin', 'feature'], linked);
+  git('tag', 'fixture-tag');
+  assert.throws(() => git('push', 'origin', 'fixture-tag'), /Only branch updates/);
+  assert.throws(() => git('push', '--force', 'origin', 'HEAD~2:refs/heads/feature'), /Non-fast-forward/);
+  assert.throws(() => git('push', 'origin', 'feature:refs/heads/other', 'feature:refs/heads/third'), /Register the requirements/);
+  assert.throws(() => git('--git-dir=' + remote, 'rev-parse', '--verify', 'refs/heads/other'));
   assert.match(readFileSync(join(home, 'hook-input'), 'utf8'), /refs\/heads\/feature/);
   file('src/unobserved', 'outside session\n');
   git('add', 'unobserved');
   git('commit', '-m', 'unobserved');
   assert.throws(() => git('push', 'origin', 'feature'), /evidence does not cover/);
+  git('push', 'origin', ':refs/heads/feature');
+  assert.throws(() => git('--git-dir=' + remote, 'rev-parse', '--verify', 'refs/heads/feature'));
   cmd('uninstall');
   assert.equal(readFileSync(join(src, '.git/hooks/pre-push'), 'utf8'), prior);
+});
+
+test('a configured Codex model alone cannot certify a same-provider review', () => {
+  assert.equal(confirmedCodexModel('thread_id=ours requested model gpt-6.2-sol', 'ours', 'gpt-6.2-sol'), false);
+  const line = 'INFO session_loop{thread_id=ours}: codex_core::session: server reported model gpt-6.2-sol (matches requested model)';
+  assert.equal(confirmedCodexModel(line, 'other', 'gpt-6.2-sol'), false);
+  assert.equal(confirmedCodexModel(line, 'ours', 'gpt-6.2-sol'), true);
+  assert.equal(confirmedCodexModel(line + '\nthread_id=ours server reported model other while requested model was gpt-6.2-sol', 'ours', 'gpt-6.2-sol'), false);
 });

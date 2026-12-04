@@ -52,8 +52,9 @@ test('total size is at most 12288 bytes and blocking rules at most 6144 bytes', 
   assert.ok(blocking <= MAX_BLOCKING_BYTES, `blocking rules are ${blocking} bytes`);
 });
 
-test('AGENTS.md links rules/ and the self-review step', () => {
+test('AGENTS.md links rules/ and the Superpowers review gate', () => {
   const agents = fs.readFileSync(path.join(repository, 'AGENTS.md'), 'utf8');
   assert.match(agents, /rules\//);
-  assert.match(agents, /self-review/);
+  assert.match(agents, /Superpowers/);
+  assert.match(agents, /pre-push-review/);
 });
