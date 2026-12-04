@@ -83,6 +83,8 @@ cat "$HOME/response"
   file('requirements', 'Add the requested fixtures.');
   add('one');
   cmd('register', 'origin', 'feature', 'main', join(home, 'requirements'), id);
+  verdict('unreadable');
+  assert.throws(() => cmd('review', 'origin', 'feature'), /Unreadable independent review verdict/);
   verdict('With fixes');
   assert.throws(() => git('push', 'origin', 'feature'), /Review requires attention/);
   assert.throws(() => git('--git-dir=' + remote, 'rev-parse', '--verify', 'refs/heads/feature'));
@@ -91,7 +93,7 @@ cat "$HOME/response"
   add('fix-one');
   cmd('review', 'origin', 'feature');
   git('push', 'origin', 'feature');
-  assert.equal(readFileSync(join(home, 'calls'), 'utf8'), 'call\ncall\n');
+  assert.equal(readFileSync(join(home, 'calls'), 'utf8'), 'call\ncall\ncall\n');
   const flags = readFileSync(join(home, 'flags'), 'utf8').split('\n');
   for (const flag of ['--safe-mode', '--restricted', '--strict-mcp-config', '--no-session-persistence'])
     assert.ok(flags.includes(flag));
@@ -110,6 +112,26 @@ cat "$HOME/response"
   git('--git-dir=' + remote, 'update-ref', '-d', 'refs/heads/feature');
   run('git', ['push', 'origin', 'HEAD:refs/heads/feature'], linked);
   assert.equal(git('--git-dir=' + remote, 'rev-parse', 'feature'), git('rev-parse', 'HEAD'));
+  const github = 'https://github.com/example/fixture.git';
+  git('remote', 'add', 'hosted', github);
+  // Keep the push URL canonical while routing Git transport to this fixture.
+  file('bin/git', `#!/bin/sh
+if test "$2" = ls-remote; then exec "$FIXTURE_GIT" -c "url.$FIXTURE_REMOTE.insteadOf=$FIXTURE_URL" "$@"; fi
+exec "$FIXTURE_GIT" "$@"
+`, 0o755);
+  env.FIXTURE_GIT = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+  env.FIXTURE_REMOTE = remote;
+  env.FIXTURE_URL = github;
+  file('bin/gh', '#!/bin/sh\ncat "$HOME/prs"\n', 0o755);
+  cmd('register', 'hosted', 'feature', 'missing-base', join(home, 'requirements'), id);
+  file('prs', JSON.stringify([{ baseRefName: 'main', isCrossRepository: false }]));
+  cmd('review', 'hosted', 'feature');
+  file('prs', JSON.stringify([{ baseRefName: 'retargeted', isCrossRepository: false }]));
+  assert.throws(() => cmd('review', 'hosted', 'feature'), /retargeted/);
+  file('prs', JSON.stringify(Array(2).fill({ baseRefName: 'main', isCrossRepository: false })));
+  assert.throws(() => cmd('review', 'hosted', 'feature'), /Multiple PR bases/);
+  rmSync(join(home, 'prs'));
+  assert.throws(() => cmd('review', 'hosted', 'feature'), /gh pr list/);
   git('tag', 'fixture-tag');
   assert.throws(() => git('push', 'origin', 'fixture-tag'), /Only branch updates/);
   assert.throws(() => git('push', '--force', 'origin', 'HEAD~2:refs/heads/feature'), /Non-fast-forward/);
