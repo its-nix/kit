@@ -3,7 +3,7 @@ name: self-review
 description: Use before opening a PR to check your own diff against the shared blocking engineering rules.
 ---
 
-Check your own change against the blocking rules in NixKit's `rules/` before a reviewer does. The Nix reviewer enforces the same text, so every violation you fix here saves a review round.
+Check your own change against the blocking rules in NixKit's `rules/` before a reviewer does. Include relevant project rules when requesting an independent Superpowers review.
 
 ## Process
 

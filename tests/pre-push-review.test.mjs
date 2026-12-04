@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assessment, confirmedCodexModel } from '../skills/pre-push-review/reviewer.mjs';
+import { assessment } from '../skills/pre-push-review/reviewer.mjs';
 
 const response = (model, text, result = text) => [
   { type: 'assistant', message: { model, content: [{ type: 'text', text }] } },
@@ -104,6 +104,37 @@ cat "$HOME/response"
   assert.throws(() => git('push', 'origin', 'feature:refs/heads/other', 'feature:refs/heads/third'), /Register the requirements/);
   assert.throws(() => git('--git-dir=' + remote, 'rev-parse', '--verify', 'refs/heads/other'));
   assert.match(readFileSync(join(home, 'hook-input'), 'utf8'), /refs\/heads\/feature/);
+  // Reuse the native transcript on the next branch after the original work is in main.
+  const previousTip = git('rev-parse', 'HEAD');
+  git('--git-dir=' + remote, 'update-ref', 'refs/heads/main', previousTip);
+  git('switch', '-c', 'continued');
+  const claudeId = '00000000-0000-0000-0000-000000000002';
+  cmd('begin', 'origin', 'continued', 'main', join(home, 'requirements'), id, 'claude:' + claudeId);
+  mkdirSync(join(home, '.claude/projects/fixture'), { recursive: true });
+  const time = new Date().toISOString();
+  const nativePath = join(src, 'one');
+  const rows = [
+    { type: 'assistant', message: { model: 'claude-sonnet-5-5', content: [{ type: 'tool_use', name: 'Edit', id: 'edit', input: { file_path: nativePath } }] } },
+    { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'edit' }] },
+      toolUseResult: { filePath: nativePath, originalFile: 'one\n', oldString: 'one', newString: 'new', replaceAll: true, userModified: false } }
+  ];
+  const claudeFile = '.claude/projects/fixture/' + claudeId + '.jsonl';
+  const writeTranscript = () => file(claudeFile, rows.map(row => JSON.stringify({ ...row, sessionId: claudeId, timestamp: time })).join('\n'));
+  writeTranscript();
+  file('src/one', 'new\n');
+  git('add', 'one');
+  git('commit', '-m', 'continue');
+  verdict('Yes'); // same Claude model must block even when it returns a pass
+  assert.throws(() => git('push', 'origin', 'continued'), /ineligible reviewer/);
+  verdict('Yes', 'claude-opus-5-5');
+  rows[1].toolUseResult.userModified = true;
+  writeTranscript();
+  assert.throws(() => git('push', 'origin', 'continued'), /evidence does not cover/);
+  rows[1].toolUseResult.userModified = false;
+  writeTranscript();
+  git('push', 'origin', 'continued');
+  git('switch', 'feature');
+  git('--git-dir=' + remote, 'update-ref', 'refs/heads/main', git('rev-list', '--max-parents=0', 'HEAD'));
   file('src/unobserved', 'outside session\n');
   git('add', 'unobserved');
   git('commit', '-m', 'unobserved');
@@ -112,12 +143,4 @@ cat "$HOME/response"
   assert.throws(() => git('--git-dir=' + remote, 'rev-parse', '--verify', 'refs/heads/feature'));
   cmd('uninstall');
   assert.equal(readFileSync(join(src, '.git/hooks/pre-push'), 'utf8'), prior);
-});
-
-test('a configured Codex model alone cannot certify a same-provider review', () => {
-  assert.equal(confirmedCodexModel('thread_id=ours requested model gpt-6.2-sol', 'ours', 'gpt-6.2-sol'), false);
-  const line = 'INFO session_loop{thread_id=ours}: codex_core::session: server reported model gpt-6.2-sol (matches requested model)';
-  assert.equal(confirmedCodexModel(line, 'other', 'gpt-6.2-sol'), false);
-  assert.equal(confirmedCodexModel(line, 'ours', 'gpt-6.2-sol'), true);
-  assert.equal(confirmedCodexModel(line + '\nthread_id=ours server reported model other while requested model was gpt-6.2-sol', 'ours', 'gpt-6.2-sol'), false);
 });

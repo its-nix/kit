@@ -63,7 +63,7 @@ function claudeEdits(id, root) {
 // Replay native completed edits against an isolated Git index. The worktree and real index
 // are never modified. Shell edits, opaque imports and unsupported record types cannot
 // supply missing bytes. If the committed tree cannot be reconstructed, the push blocks.
-export function prove(base, head, sessions, worktree) {
+export function prove(base, head, sessions, worktree, since) {
   const root = realpathSync(worktree || git(['rev-parse', '--show-toplevel']).trim());
   if (git(['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: root }).trim() !== git(['rev-parse', '--path-format=absolute', '--git-common-dir']).trim()) throw new Error('Implementation checkout belongs to a different repository');
   const events = [];
@@ -107,6 +107,7 @@ export function prove(base, head, sessions, worktree) {
     index(['read-tree', base]);
     match(index(['write-tree']).trim());
     for (const event of events.sort((a, b) => a.timestamp.localeCompare(b.timestamp))) {
+      if (since && event.timestamp < since) continue;
       if (reached === expected.length) break;
       models.add(event.model);
       for (const [absolute, change] of event.changes) {
