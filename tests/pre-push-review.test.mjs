@@ -150,7 +150,7 @@ cat "$HOME/response"
   cmd('register', 'origin', 'feature', 'main', join(home, 'requirements'), id);
   assert.equal(cmd('attest', 'origin', 'feature'), attested);
   // A review against another base does not attest the retargeted change.
-  git('--git-dir=' + remote, 'update-ref', 'refs/heads/retargeted', git('rev-parse', 'HEAD~1'));
+  git('--git-dir=' + remote, 'update-ref', 'refs/heads/retargeted', git('--git-dir=' + remote, 'rev-parse', 'main'));
   cmd('register', 'origin', 'feature', 'retargeted', join(home, 'requirements'), id);
   assert.throws(() => cmd('attest', 'origin', 'feature'), /No passing independent review/);
   cmd('register', 'origin', 'feature', 'main', join(home, 'requirements'), id);
