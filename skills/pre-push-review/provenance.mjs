@@ -34,10 +34,10 @@ export function transcript(id, claude = false) {
   throw new Error('Local Codex session missing: ' + id);
 }
 
-// Claude Code's Edit deletes the newline after a removed string when the replacement is empty and
-// the string does not already end with one, so replay must do the same to reproduce the file.
+// When the replacement is empty and the removed string does not end with a newline but is followed by
+// one in the file, Claude Code's Edit deletes that newline too. Replay must do the same.
 export function claudeEdit(before, oldString, newString, replaceAll) {
-  const target = newString === '' && !oldString.endsWith('\n') && before.includes(oldString + '\n')
+  const target = oldString !== '' && newString === '' && !oldString.endsWith('\n') && before.includes(oldString + '\n')
     ? oldString + '\n' : oldString;
   return replaceAll ? before.replaceAll(target, () => newString) : before.replace(target, () => newString);
 }
