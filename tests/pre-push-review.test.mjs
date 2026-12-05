@@ -149,6 +149,12 @@ cat "$HOME/response"
   assert.throws(() => cmd('attest', 'origin', 'feature'), /No passing independent review/);
   cmd('register', 'origin', 'feature', 'main', join(home, 'requirements'), id);
   assert.equal(cmd('attest', 'origin', 'feature'), attested);
+  // A review against another base does not attest the retargeted change.
+  git('--git-dir=' + remote, 'update-ref', 'refs/heads/retargeted', git('rev-parse', 'HEAD~1'));
+  cmd('register', 'origin', 'feature', 'retargeted', join(home, 'requirements'), id);
+  assert.throws(() => cmd('attest', 'origin', 'feature'), /No passing independent review/);
+  cmd('register', 'origin', 'feature', 'main', join(home, 'requirements'), id);
+  git('--git-dir=' + remote, 'update-ref', '-d', 'refs/heads/retargeted');
   const stateRoot = join(home, '.local/state/nixkit/pre-push-review');
   const decisions = join(stateRoot, readdirSync(stateRoot)[0], 'decisions');
   const passing = readdirSync(decisions).map(name => JSON.parse(readFileSync(join(decisions, name), 'utf8')))

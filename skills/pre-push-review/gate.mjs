@@ -118,15 +118,17 @@ async function run([action, remote, branch, base, requirements, ...sessions]) {
     const ref = 'refs/heads/' + branch;
     const registration = specFile(url, ref);
     if (!existsSync(registration)) throw new Error('Register the requirements before attesting ' + ref);
-    const { requirements } = load(registration);
+    const { requirements, base: intended } = load(registration);
     const head = command(['rev-parse', '--verify', ref]);
+    const base = target(url, ref, intended);
+    const start = command(['merge-base', base.sha, head]);
     const template = hash(upstreamTemplate());
     const decisions = join(state, 'decisions');
     const lines = new Set((existsSync(decisions) ? readdirSync(decisions) : []).filter(name => /^[a-f0-9]{64}$/.test(name))
       .map(name => load(join(decisions, name))).filter(receipt => receipt.passed === true)
       .map(receipt => [receipt.reviewer, parseIdentity(receipt.identity)])
       .filter(([, id]) => id.version === 3 && id.url === url && id.ref === ref && id.head === head &&
-        id.requirements === requirements && id.template === template)
+        id.base === base.branch && id.start === start && id.requirements === requirements && id.template === template)
       .map(([reviewer, id]) => 'Independent-review: APPROVE by ' + reviewer + ' at ' + head + ' builders=' + id.builders.join(',')));
     if (!lines.size) throw new Error('No passing independent review for ' + head + '; run review first');
     if (lines.size > 1) throw new Error('Ambiguous independent reviews for ' + head + '; run review for the current base');
