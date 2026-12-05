@@ -109,16 +109,23 @@ async function run([action, remote, branch, base, requirements, ...sessions]) {
     await check(urlFor(remote), ref, head, '0'.repeat(head.length));
   } else if (action === 'attest') {
     // Print the passing review of the branch head as one line for the PR description and launch receipts.
+    // Only receipts for the current registration and reviewer template count, and they must agree.
     const url = urlFor(remote);
     const ref = 'refs/heads/' + branch;
     const head = command(['rev-parse', '--verify', ref]);
+    const registration = specFile(url, ref);
+    if (!existsSync(registration)) throw new Error('Register the requirements before attesting ' + ref);
+    const { requirements } = load(registration);
+    const template = hash(upstreamTemplate());
     const decisions = join(state, 'decisions');
-    const passed = (existsSync(decisions) ? readdirSync(decisions) : []).filter(name => /^[a-f0-9]{64}$/.test(name))
+    const lines = new Set((existsSync(decisions) ? readdirSync(decisions) : []).filter(name => /^[a-f0-9]{64}$/.test(name))
       .map(name => load(join(decisions, name))).filter(receipt => receipt.passed === true)
-      .map(receipt => ({ reviewer: receipt.reviewer, identity: JSON.parse(receipt.identity) }))
-      .find(({ identity }) => identity[1] === url && identity[2] === ref && identity[5] === head);
-    if (!passed) throw new Error('No passing independent review for ' + head + '; run review first');
-    console.log('Independent-review: APPROVE by ' + passed.reviewer + ' at ' + head + ' builders=' + passed.identity[6].join(','));
+      .map(receipt => [receipt.reviewer, JSON.parse(receipt.identity)])
+      .filter(([, id]) => id[0] === 3 && id[1] === url && id[2] === ref && id[5] === head && id[7] === requirements && id[8] === template)
+      .map(([reviewer, id]) => 'Independent-review: APPROVE by ' + reviewer + ' at ' + head + ' builders=' + id[6].join(',')));
+    if (!lines.size) throw new Error('No passing independent review for ' + head + '; run review first');
+    if (lines.size > 1) throw new Error('Ambiguous independent reviews for ' + head + '; run review for the current base');
+    console.log([...lines][0]);
   } else if (action === 'pre-push') {
     const url = branch;
     const input = readFileSync(0, 'utf8');

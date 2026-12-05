@@ -216,10 +216,10 @@ exec "$FIXTURE_GIT" "$@"
   git('push', 'origin', 'continued');
   // Newer Claude Code records omit originalFile; the exact edit replays on the reconstructed content.
   const later = new Date(Date.parse(time) + 1000).toISOString();
-  const omitted = (id, oldString, newString) => [
+  const omitted = (id, oldString, newString, replaceAll = false) => [
     { type: 'assistant', timestamp: later, message: { model: 'claude-sonnet-5-5', content: [{ type: 'tool_use', name: 'Edit', id, input: { file_path: nativePath } }] } },
     { type: 'user', timestamp: later, message: { content: [{ type: 'tool_result', tool_use_id: id }] },
-      toolUseResult: { filePath: nativePath, originalFile: null, oldString, newString, replaceAll: false, userModified: false } }
+      toolUseResult: { filePath: nativePath, originalFile: null, oldString, newString, replaceAll, userModified: false } }
   ];
   rows.push(...omitted('missing', 'absent', 'newer'));
   writeTranscript();
@@ -229,6 +229,19 @@ exec "$FIXTURE_GIT" "$@"
   assert.throws(() => git('push', 'origin', 'continued'), /Unattributed Claude pre-edit content/);
   rows.splice(-2, 2, ...omitted('present', 'new', 'newer'));
   writeTranscript();
+  git('push', 'origin', 'continued');
+  // An ambiguous single replacement fails closed; replaceAll replays every occurrence.
+  rows.push(...omitted('ambiguous', 'e', 'a'));
+  writeTranscript();
+  file('src/one', 'nawer\n');
+  git('add', 'one');
+  git('commit', '-m', 'ambiguous edit');
+  assert.throws(() => git('push', 'origin', 'continued'), /Unattributed Claude pre-edit content/);
+  rows.splice(-2, 2, ...omitted('every', 'e', 'a', true));
+  writeTranscript();
+  file('src/one', 'nawar\n');
+  git('add', 'one');
+  git('commit', '--amend', '-m', 'replace every occurrence');
   git('push', 'origin', 'continued');
   git('switch', 'feature');
   git('--git-dir=' + remote, 'update-ref', 'refs/heads/main', git('rev-list', '--max-parents=0', 'HEAD'));

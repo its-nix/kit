@@ -23,7 +23,7 @@ This skill selects patterns. The methods stay in the skills that already own the
 Work through these in order. Stop at the first answer that fits.
 
 1. **Do it directly** when one agent can finish it in one sitting, the acceptance check is cheap to run, and a mistake is cheap to undo. This is the default. Most tasks end here.
-2. **Add a fresh-context verifier** (builder–verifier) when the change is consequential: it alters behavior others depend on, persisted state, money, security, deployment or an external contract. Where a host enforces this, as NixKit `pre-push-review` does at push, it is not optional.
+2. **Add a fresh-context verifier** (builder–verifier) when the change is consequential: it alters behavior others depend on, persisted state, money, security, deployment or an external contract. Where a host enforces this, as NixKit `pre-push-review` does at push wherever its hook is installed, it is not optional.
 3. **Run in parallel** only the parts that share no files, state or ordering and each have their own acceptance check.
 4. **Generate N candidates** only when quality varies a lot between attempts and an automated evaluation can rank them.
 5. **Ask a council** only for a high-impact decision that is expensive to reverse and where informed models could reasonably disagree.
@@ -37,7 +37,7 @@ Compose patterns only when each one answers a different named risk (see [composi
 - **Fix the acceptance checks before work starts.** Each delegate gets objective checks it can run: a command, a test, a measurable observation or a rendered artifact to inspect. Keep them fixed while repairing failures.
 - **Keep ownership.** Delegating a part never delegates the outcome. The owner integrates the results, runs the acceptance checks on the combined result and reports. A delegate's "done" is a claim, not evidence.
 - **Brief like a peer.** State the goal, what is already ruled out, where to look and the exact output you need. A brief you cannot write clearly means you do not understand the task well enough to delegate it.
-- **Record the pattern.** Where the host records orchestration (for example a launch record or a PR line `Orchestration: <pattern>[+<pattern>]`), name the patterns you used, so their cost and results can be compared later.
+- **Record the pattern.** Where the host records orchestration (for example a launch record or a PR line), name the patterns you used in the [record grammar](references/patterns.md#record-names), so their cost and results can be compared later.
 
 ## Keep coordination cheap
 

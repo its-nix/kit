@@ -128,7 +128,8 @@ export function prove(base, head, sessions, worktree, since) {
           index(['update-index', '--add', '--cacheinfo', '100644', oid, path]);
         } else if (change.type === 'replace' || change.type === 'edit') {
           const before = index(['show', ':' + path]);
-          if (change.type === 'replace' ? before !== change.before : !before.includes(change.oldString))
+          const occurrences = change.type === 'edit' ? before.split(change.oldString).length - 1 : 0;
+          if (change.type === 'replace' ? before !== change.before : !occurrences || (!change.replaceAll && occurrences > 1))
             throw new Error('Unattributed Claude pre-edit content');
           const content = change.type === 'replace' ? change.content : change.replaceAll
             ? before.replaceAll(change.oldString, () => change.newString)

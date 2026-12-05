@@ -1,6 +1,10 @@
 # Orchestration patterns
 
-Each pattern lists when it pays, when it does not, the cheapest correct form, and its record name for `Orchestration:` lines. `direct` (one agent, no delegation) is the baseline every other pattern must beat.
+Each pattern lists when it pays, when it does not, the cheapest correct form, and its record name. `direct` (one agent, no delegation) is the baseline every other pattern must beat.
+
+## Record names
+
+Hosts that record orchestration use this one vocabulary: `direct`, `builder-verifier`, `parallel`, `best-of-n`, `council`, `specialist-review`. A record is one name or several joined by `+` in the order used, with no spaces, for example `Orchestration: parallel+builder-verifier`. `direct` is never combined with another name. Verbatim forwarding applies to every delegation and has no record name.
 
 ## Builder–verifier
 
