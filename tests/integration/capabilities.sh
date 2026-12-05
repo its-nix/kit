@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# Reproduce the catalog's "verified" capability evidence end to end, at the versions catalog.json pins.
+# Needs network, Docker, Node.js 22+, npm, pnpm, jq and Google Chrome (Lighthouse), and the
+# market-research skill installed in this checkout. Not part of CI. The synthetic-monitoring step probes
+# the live https://meabeclick.com, so a site change or outage fails that step without a catalog fault.
+# Usage: bash tests/integration/capabilities.sh [WORK_DIR]
+set -euo pipefail
+
+kit="$(cd "$(dirname "$0")/../.." && pwd)"
+catalog="$kit/skills/capabilities/catalog.json"
+work="${1:-$(mktemp -d)}"
+mkdir -p "$work"
+work="$(cd "$work" && pwd)"
+pg=nixkit-validate-pg mail=nixkit-validate-mail stripe=nixkit-validate-stripe
+pg_port=55433 smtp_port=51026 mail_port=58026 stripe_port=12112 app_port=4174
+postgres_image=postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+meabeclick_commit=03f382072ed19901a1d9c71d327cea0943d767b8
+preview_pid=""
+
+# The pinned version or install command of a cataloged tool, so the checks cannot drift from the claims.
+tool() { jq -er --arg name "$1" --arg field "$2" 'first(.capabilities[].tools[] | select(.name == $name) | .[$field])' "$catalog"; }
+v() { tool "$1" version; }
+# Fail unless the app resolved an npm package at the cataloged version.
+npm_pinned() { test "$(npm ls "$1" --depth=0 --json | jq -r --arg p "$1" '.dependencies[$p].version')" = "$(v "${2:-$1}")"; }
+browser="npx --yes agent-browser@$(v agent-browser)"
+
+# Preflight: fail before the long run when a prerequisite is missing.
+for command in docker node npm pnpm jq curl git python3 openssl; do
+  command -v "$command" >/dev/null || { echo "missing prerequisite: $command" >&2; exit 1; }
+done
+[ "$(node -p 'process.versions.node.split(".")[0]')" -ge 22 ] || { echo "Node.js 22 or newer is required" >&2; exit 1; }
+docker info >/dev/null 2>&1 || { echo "Docker is not running" >&2; exit 1; }
+scripts="$kit/.agents/skills/market-research/scripts"
+[ -d "$scripts" ] || { echo "market-research is not installed: run ./install.sh --skills --skill market-research --apply first" >&2; exit 1; }
+
+cleanup() {
+  [ -n "$preview_pid" ] && kill "$preview_pid" 2>/dev/null || true
+  $browser close >/dev/null 2>&1 || true
+  docker rm -f "$pg" "$mail" "$stripe" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+step() { printf '\n== %s\n' "$*"; }
+psql_app() { docker exec "$pg" psql -U postgres -d app -Atc "$1"; }
+
+step "Services: Postgres 17, Mailpit $(v Mailpit), stripe-mock $(v stripe-mock)"
+cleanup
+docker run -d --name "$pg" -e POSTGRES_PASSWORD=localonly -e POSTGRES_DB=app -p "$pg_port:5432" "$postgres_image" >/dev/null
+docker run -d --name "$mail" -p "$smtp_port:1025" -p "$mail_port:8025" "axllent/mailpit:v$(v Mailpit)" >/dev/null
+docker run -d --name "$stripe" -p "$stripe_port:12111" "stripe/stripe-mock:v$(v stripe-mock)" >/dev/null
+until docker exec "$pg" pg_isready -U postgres -d app >/dev/null 2>&1; do sleep 1; done
+
+step "saas-starter and auth-onboarding: sv $(v sv) with Drizzle, Better Auth, Playwright and adapter-node"
+cd "$work"
+rm -rf app
+# Run the catalog's own lines, as `capability.mjs install launch-saas` prints them.
+# The sv line scaffolds the app and leaves the shell in it; the npm pins hold sv's range-resolved add-ons.
+export npm_config_yes=true
+eval "$(tool sv usage)"
+for name in better-auth @playwright/test drizzle-kit "stripe (Node SDK)" nodemailer; do eval "$(tool "$name" install)"; done
+npm_pinned better-auth
+npm_pinned @playwright/test
+npm_pinned drizzle-kit
+npm_pinned stripe "stripe (Node SDK)"
+npm_pinned nodemailer
+test "$(npm ls drizzle-orm --depth=0 --json | jq -r '.dependencies["drizzle-orm"].version')" = \
+  "$(tool drizzle-kit install | grep -o 'drizzle-orm@[0-9.]*' | cut -d@ -f2)"
+cat > .env <<EOF
+DATABASE_URL="postgres://postgres:localonly@localhost:$pg_port/app"
+ORIGIN="http://localhost:$app_port"
+BETTER_AUTH_SECRET="$(openssl rand -base64 32)"
+EOF
+cp "$kit/tests/integration/fixtures/auth.ts" src/lib/server/auth.ts
+cp "$kit/tests/integration/fixtures/auth-flow.e2e.ts" src/routes/auth-flow.e2e.ts
+cp "$kit/tests/integration/fixtures/payments-check.mjs" payments-check.mjs
+# The sed and the agent-browser selectors below target the sv 1.7.1 templates and Better Auth demo pages.
+sed -i.bak "s/port: 4173/port: $app_port/; s/npm run preview'/npm run preview -- --port $app_port'/" playwright.config.ts
+
+step "database-migrations: drizzle-kit generate and migrate"
+# npm install prunes SvelteKit's generated node_modules/$app/tsconfig, which the auth CLI needs.
+npx svelte-kit sync
+npm run auth:schema
+npm run db:generate
+npm run db:migrate
+test "$(psql_app "select count(*) from drizzle.__drizzle_migrations")" = 1
+
+step "critical-flow-tests: Playwright sign-up, sign-in and refused password"
+npx playwright install chromium
+SMTP_URL="smtp://localhost:$smtp_port" npx playwright test --reporter=line
+
+step "transactional-email and browser-acceptance: verification mail through nodemailer to Mailpit, driven by agent-browser"
+# Start vite directly, not through npm, so cleanup stops the process that holds the port.
+SMTP_URL="smtp://localhost:$smtp_port" node node_modules/vite/bin/vite.js preview --port "$app_port" >preview.log 2>&1 &
+preview_pid=$!
+until curl -sf "localhost:$app_port" >/dev/null; do sleep 1; done
+email="verify-$(date +%s)@example.test"
+$browser open "http://localhost:$app_port/demo/better-auth/login"
+$browser fill 'input[name=email]' "$email"
+$browser fill 'input[name=password]' "verification passphrase"
+$browser fill 'input[name=name]' "Verify Me"
+$browser find role button click --name Register
+$browser wait --text "Hi, Verify Me!"
+$browser set viewport 390 844
+$browser screenshot "$work/acceptance-phone.png"
+sleep 2
+message="$(curl -s "localhost:$mail_port/api/v1/search?query=to:$email" | jq -r '.messages[0].ID')"
+link="$(curl -s "localhost:$mail_port/api/v1/message/$message" | jq -r .Text | grep -o 'http[^ ]*')"
+test "$(psql_app "select email_verified from \"user\" where email='$email'")" = f
+$browser open "$link"
+sleep 2
+test "$(psql_app "select email_verified from \"user\" where email='$email'")" = t
+echo "email verified through the mailed link"
+
+step "payments: Stripe SDK $(v "stripe (Node SDK)") against stripe-mock"
+STRIPE_MOCK_PORT="$stripe_port" node payments-check.mjs
+
+step "database-migrations: restic $(v restic) backup, refused failed dump, restore"
+docker exec "$pg" apk add -q curl
+docker exec "$pg" sh -euc "$(tool restic install)"
+docker exec "$pg" restic version | grep -q "^restic $(v restic) "
+docker exec -e RESTIC_PASSWORD=localonly "$pg" sh -euc '
+  restic -r /tmp/repo init -q
+  restic -r /tmp/repo backup -q --stdin-from-command --stdin-filename app.dump -- pg_dump -U postgres -Fc app
+  if restic -r /tmp/repo backup -q --stdin-from-command --stdin-filename app.dump -- pg_dump -U postgres -Fc missing; then
+    echo "a failed dump was saved" >&2; exit 1
+  fi
+  test "$(restic -r /tmp/repo snapshots --json | grep -o "\"id\"" | wc -l)" -eq 1
+  createdb -U postgres restored
+  restic -r /tmp/repo dump latest app.dump | pg_restore -U postgres -d restored --no-owner
+  test "$(psql -U postgres -d restored -Atc "select count(*) from \"user\"")" -ge 2'
+echo "restored users and refused the failed dump"
+
+step "security-audit: gitleaks $(v gitleaks), Semgrep $(v Semgrep), OSV-Scanner $(v OSV-Scanner)"
+git init -q && git add -A && git -c user.name=validate -c user.email=validate@example.test commit -qm init
+docker run --rm -v "$PWD:/src" "zricethezav/gitleaks:v$(v gitleaks)" git --redact /src
+docker run --rm -v "$PWD:/src" -w /src "semgrep/semgrep:$(v Semgrep)" semgrep scan --config p/javascript \
+  --config p/typescript --config p/secrets --exclude node_modules --exclude .svelte-kit --exclude build --metrics off --error
+# Exit 1 means vulnerabilities were found; any other failure is a scanner error. The starter is expected
+# to report exactly the esbuild dev-server advisory that drizzle-kit pulls in.
+osv=0
+docker run --rm -v "$PWD:/src" "ghcr.io/google/osv-scanner:v$(v OSV-Scanner)" scan source --format json \
+  --lockfile /src/package-lock.json > "$work/osv.json" || osv=$?
+[ "$osv" -le 1 ] || exit "$osv"
+test "$(jq -r '[.results[].packages[].vulnerabilities[].id] | unique | join(",")' "$work/osv.json")" = GHSA-67mh-4wv8-2f99
+echo "OSV-Scanner found only the expected esbuild advisory"
+
+step "seo: Lighthouse $(v Lighthouse) against the starter"
+npx --yes "lighthouse@$(v Lighthouse)" "http://localhost:$app_port/" --only-categories=seo,performance \
+  --chrome-flags=--headless=new --output=json --output-path="$work/lighthouse.json" --quiet
+jq -r '"seo=\(.categories.seo.score) performance=\(.categories.performance.score)"' "$work/lighthouse.json"
+# The bare starter scores SEO 0.82 (no title or meta description); fail on a broken run, not on that gap.
+jq -e '.categories.seo.score >= 0.8 and .categories.performance.score >= 0.9' "$work/lighthouse.json" >/dev/null
+
+dotenvx="npx --yes @dotenvx/dotenvx@$(v dotenvx)"
+step "deployment: dotenvx $(v dotenvx) encrypts and decrypts an environment file"
+printf 'API_TOKEN="not-a-real-token"\n' > .env.production
+$dotenvx encrypt -f .env.production
+test "$($dotenvx run -q -f .env.production -- node -p 'process.env.API_TOKEN')" = not-a-real-token
+mv .env.keys "$work/env.keys"
+without_key="$($dotenvx run -q -f .env.production -- node -p 'process.env.API_TOKEN' 2>/dev/null)"
+case "$without_key" in encrypted:*) ;; *) echo "decrypted without the key" >&2; exit 1 ;; esac
+echo "decrypts only with the key"
+
+step "saas-starter: next-forge $(v next-forge) scaffold and workspace tests"
+cd "$work"
+rm -rf nf
+npx --yes "next-forge@$(v next-forge)" init --name nf --package-manager pnpm --disable-git
+(cd nf && pnpm turbo run test)
+
+step "market-research and customer-discovery: bundled sizing and sample-size scripts"
+python3 -I "$scripts/market_sizer.py" --sample --method both --output json | grep -q 'TRIANGULATION'
+python3 -I "$scripts/sample_size_planner.py" --population 20000 --confidence 0.95 --moe 0.05 --output json | grep -q '"n_with_fpc": 377'
+echo "sizer flags divergence; planner returns 377"
+
+step "synthetic-monitoring: MeaBeclick's public monitor against production and Supercheck $(v "Supercheck CLI") validation"
+rm -rf meabeclick
+git init -q meabeclick
+git -C meabeclick fetch -q --depth 1 https://github.com/its-nix/meabeclick "$meabeclick_commit"
+git -C meabeclick checkout -q FETCH_HEAD
+mkdir -p app/monitor
+cp meabeclick/monitoring/supercheck/public.pw.ts meabeclick/monitoring/supercheck/playwright.config.mjs app/monitor/
+(cd app && npx playwright test --config monitor/playwright.config.mjs --reporter=line)
+(cd meabeclick && npx --yes "--package=@supercheck/cli@$(v "Supercheck CLI")" supercheck config validate --offline)
+
+step "All verified capability checks passed. Evidence: $work"
