@@ -1005,6 +1005,18 @@ test('symlinked prefix ancestors are rejected before creating partial or outside
   assert.equal(fs.existsSync(path.join(f.root, '.nixkit-transaction.json')), false);
 });
 
+test('a failed tool command stops before skill destinations are committed', (t) => {
+  const f = fixture(t);
+  f.mock('brew', { fail: true });
+  for (const name of ['npm', 'uv', 'agent-browser']) f.mock(name);
+  const result = f.run(['--apply', '--offline', '--skills', '--tools', '--agent', 'hermes', '--prefix', f.prefix]);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /brew failed \(42\)/);
+  assert.deepEqual(f.commands().map(({ name }) => name), ['brew']);
+  assert.equal(fs.existsSync(f.prefix), false);
+  assert.equal(fs.existsSync(path.join(f.root, '.nixkit-transaction.json')), false);
+});
+
 test('cache mutation by an external tool is caught before Hermes destination commit', (t) => {
   const f = fixture(t);
   const mutation = `fs.writeFileSync(${JSON.stringify(path.join(f.skill, 'SKILL.md'))},'mutated by tool');\n`;
