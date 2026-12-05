@@ -200,7 +200,7 @@ exec "$FIXTURE_GIT" "$@"
       toolUseResult: { filePath: nativePath, originalFile: 'one\n', oldString: 'one', newString: 'new', replaceAll: true, userModified: false } }
   ];
   const claudeFile = '.claude/projects/fixture/' + claudeId + '.jsonl';
-  const writeTranscript = () => file(claudeFile, rows.map(row => JSON.stringify({ ...row, sessionId: claudeId, timestamp: time })).join('\n'));
+  const writeTranscript = () => file(claudeFile, rows.map(row => JSON.stringify({ timestamp: time, ...row, sessionId: claudeId })).join('\n'));
   writeTranscript();
   file('src/one', 'new\n');
   git('add', 'one');
@@ -212,6 +212,22 @@ exec "$FIXTURE_GIT" "$@"
   writeTranscript();
   assert.throws(() => git('push', 'origin', 'continued'), /evidence does not cover/);
   rows[1].toolUseResult.userModified = false;
+  writeTranscript();
+  git('push', 'origin', 'continued');
+  // Newer Claude Code records omit originalFile; the exact edit replays on the reconstructed content.
+  const later = new Date(Date.parse(time) + 1000).toISOString();
+  const omitted = (id, oldString, newString) => [
+    { type: 'assistant', timestamp: later, message: { model: 'claude-sonnet-5-5', content: [{ type: 'tool_use', name: 'Edit', id, input: { file_path: nativePath } }] } },
+    { type: 'user', timestamp: later, message: { content: [{ type: 'tool_result', tool_use_id: id }] },
+      toolUseResult: { filePath: nativePath, originalFile: null, oldString, newString, replaceAll: false, userModified: false } }
+  ];
+  rows.push(...omitted('missing', 'absent', 'newer'));
+  writeTranscript();
+  file('src/one', 'newer\n');
+  git('add', 'one');
+  git('commit', '-m', 'omitted original');
+  assert.throws(() => git('push', 'origin', 'continued'), /Unattributed Claude pre-edit content/);
+  rows.splice(-2, 2, ...omitted('present', 'new', 'newer'));
   writeTranscript();
   git('push', 'origin', 'continued');
   git('switch', 'feature');

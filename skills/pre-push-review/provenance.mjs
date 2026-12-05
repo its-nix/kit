@@ -48,7 +48,12 @@ function claudeEdits(id, root, since) {
           result.filePath !== call.path || !resolve(call.path).startsWith(root + '/')) continue;
       let change;
       if (result.type === 'create') change = { type: 'add', content: result.content };
-      else {
+      else if (typeof result.originalFile !== 'string' && result.content === undefined) {
+        // Newer Claude Code records omit large pre-edit files; replay the exact edit on the reconstructed content.
+        if (typeof result.oldString !== 'string' || !result.oldString || typeof result.newString !== 'string')
+          throw new Error('Missing Claude pre-edit content');
+        change = { type: 'edit', oldString: result.oldString, newString: result.newString, replaceAll: result.replaceAll === true };
+      } else {
         if (typeof result.originalFile !== 'string') throw new Error('Missing Claude pre-edit content');
         const content = result.content ?? (result.replaceAll
           ? result.originalFile.replaceAll(result.oldString, () => result.newString)
@@ -121,9 +126,14 @@ export function prove(base, head, sessions, worktree, since) {
           if (index(['ls-files', '-z', '--', path])) throw new Error('Addition overlaps reviewed base');
           const oid = index(['hash-object', '-w', '--stdin'], change.content).trim();
           index(['update-index', '--add', '--cacheinfo', '100644', oid, path]);
-        } else if (change.type === 'replace') {
-          if (index(['show', ':' + path]) !== change.before) throw new Error('Unattributed Claude pre-edit content');
-          const oid = index(['hash-object', '-w', '--stdin'], change.content).trim();
+        } else if (change.type === 'replace' || change.type === 'edit') {
+          const before = index(['show', ':' + path]);
+          if (change.type === 'replace' ? before !== change.before : !before.includes(change.oldString))
+            throw new Error('Unattributed Claude pre-edit content');
+          const content = change.type === 'replace' ? change.content : change.replaceAll
+            ? before.replaceAll(change.oldString, () => change.newString)
+            : before.replace(change.oldString, () => change.newString);
+          const oid = index(['hash-object', '-w', '--stdin'], content).trim();
           const mode = index(['ls-files', '-s', '--', path]).split(' ')[0];
           if (!['100644', '100755'].includes(mode)) throw new Error('Unsupported file mode');
           index(['update-index', '--cacheinfo', mode, oid, path]);
