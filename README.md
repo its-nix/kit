@@ -41,7 +41,6 @@ To add a skill's principles, add one short `rules/<skill>.md`, list it in `rules
 | Current documentation | Context7 find-docs |
 | Video | First-party local-only Watch; Remotion best practices; Auto-Editor |
 | Knowledge and operations | Obsidian Markdown; QMD; Google Workspace Drive/Docs; Todoist CLI; technical project management; customer research, analytics, copywriting, content strategy, conversion optimization, onboarding, pricing, launches, and social content planning |
-| Memory and web search | Supermemory and Exa remote MCP servers |
 
 The exact 80 selected skills and their sources are in [sources.json](sources.json): 77 commit-pinned skills and the committed first-party `watch`, `self-review` and `pre-push-review` trees. This includes prerequisites, the seven self-pinned snapshots, and Auto-Editor's effects, export, and transcription helpers. Equivalent accessibility, debugging, and TDD candidates are semantically deduplicated: NixKit keeps one reviewed provider for each capability.
 
@@ -89,12 +88,11 @@ cd kit
 
 # Optional: install the selected CLIs and the browser runtime.
 ./install.sh --apply --tools
-
-# Optional: register the two MCP servers using native agent commands.
-./install.sh --apply --mcp --agent codex --agent opencode
 ```
 
-The actions are independent. For example, `--tools` installs tools only; combine `--skills --tools --mcp` to request all three actions. With no action flags, `--skills` is selected. Repeat `--skill NAME` to select an exact subset; omitting it selects all 80 skills. Unknown, duplicate, and malformed selectors fail before any mutation. The default agent set and `--agent all` are Codex, OpenCode, Pi, Claude Code, Grok, and AGY. Hermes must be selected explicitly and cannot be mixed with native agent targets in one invocation because its profile-home semantics differ. MCP setup skips missing or unsupported agent executables and reports them. It fails if none of the selected agent CLIs is installed. In a combined invocation, staged skills and all destinations are validated before canonical cache/lock publication, and destination links and Hermes copies are deferred until tool and MCP commands succeed. A failure in that transaction restores the prior cache/lock state when the journaled identities still match; rerunning performs crash recovery first.
+Use `--tools` for tools only and `--skills --tools` to install both. With no action flags, `--skills` is selected. Repeat `--skill NAME` to select an exact subset. Omitting it selects all 80 skills. Unknown, duplicate, and malformed selectors fail before any mutation. The default agent set and `--agent all` are Codex, OpenCode, Pi, Claude Code, Grok, and AGY. Run Hermes separately because its profile home has different semantics. In a combined invocation, the installer validates staged skills and destinations before publishing the cache and lock, and waits for tool installation to succeed before creating destination links or Hermes copies. A failure in that transaction restores the prior cache and lock when the journaled identities still match. Rerunning performs crash recovery first.
+
+Remove `--mcp` from existing setup scripts. If it was the only action, remove that invocation. Manage any previously registered `harness-supermemory` and `harness-exa` entries in the harness that owns them.
 
 Re-running the installer preserves existing skill files. Matching symlinks are left in place. For Hermes, an existing identical copied directory is also left untouched. The checkout root, `.agents`, `.agents/skills`, fetch staging, lock/guard/journal temporaries, cache publications, rollback paths, and destination ancestors are checked for symlink traversal immediately before mutation; a symlinked cache root is rejected. Destination prefixes are checked from a pinned trusted anchor: the installer canonicalizes only the existing home, temporary, or top-level platform directory (so standard macOS `/tmp` and `/var` aliases work), then rejects symlink components below that anchor. Reviewed self-hosted source and cache mismatches fail before cache, integrity-lock, or destination mutation. Hermes copies are staged and re-hashed against the lock immediately before commit, then final containment, identity, and hash are verified. A conflicting file, directory, or symlink (including a dangling one) stops the selected installation without replacing existing user files.
 
@@ -122,7 +120,7 @@ The checked-in `AGENTS.md` applies when working in this repository. To use the s
 
 This links the checked-in `AGENTS.md` to `~/.agents/AGENTS.md` as a shared entry and to `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, `~/.pi/agent/AGENTS.md`, `~/.claude/CLAUDE.md`, `~/.grok/AGENTS.md`, or `~/.gemini/AGENTS.md` for the selected agents. The shared entry is not itself a global instruction discovery path for these agents; each harness link points to the same checked-in file. Grok loads `~/.grok/AGENTS.md` as a global instruction, and with Claude compatibility left on it also loads `~/.claude/CLAUDE.md`, so a default install contributes the same text twice in Grok. AGY loads `~/.gemini/AGENTS.md`. Existing instruction files are preserved; merge guidance manually if you already have one. Claude Code still receives skill links under `~/.claude/skills/` rather than relying on unverified `.agents/skills/` discovery, and the Claude instruction link works with releases that do not discover `AGENTS.md` directly.
 
-`--prefix /some/directory` changes skill and instruction destinations, which is useful for inspecting an installation in a temporary directory. For Hermes specifically it is the profile home. It cannot redirect native MCP account configuration and cannot be combined with `--mcp`.
+`--prefix /some/directory` changes skill and instruction destinations, which is useful for inspecting an installation in a temporary directory. For Hermes it sets the profile home.
 
 ```bash
 # Offline install (tracked local skills work on first use; upstream skills need cache + lock).
@@ -133,7 +131,7 @@ Restart active agents after adding skills. Use the host's skill loader or read a
 
 ### Skill files versus plugins
 
-This installation supplies selected skill files, including the seven local snapshots and all supporting files. It does not install Superpowers' native bootstrap hooks, Caveman's proxy/model routing, Ponytail's UI extensions, or Supermemory's automatic conversation capture.
+This installation supplies selected skill files, including the seven local snapshots and all supporting files. It does not install Superpowers' native bootstrap hooks, Caveman's proxy/model routing, or Ponytail's UI extensions.
 
 Full native plugins remain an upstream option. Avoid installing the same skills through both routes. Some skills request subagents or interactive browser capabilities; use a documented sequential fallback when one exists, and report unsupported capabilities rather than pretending they ran. Matt's engineering skills also need `setup-matt-pocock-skills` once in each project where you use them.
 
@@ -152,6 +150,8 @@ The skill ignores yt-dlp user configuration; does not enable netrc or SponsorBlo
 Downstream Nix OS integration must be updated before pinning a NixKit revision containing local sources: map `local: skills` plus skill `watch` to repository `its-nix/kit`, revision equal to the pinned NixKit commit, and `skill_path` `skills/watch` for approval evidence. `sources.json` deliberately contains no circular self-commit SHA. This change does not modify or install into Nix OS profiles.
 
 ## Tools
+
+Prefer skills backed by CLIs and reuse tools already installed. Use the native CLI for its authentication and account configuration.
 
 `--tools` runs the following upstream installers:
 
@@ -175,19 +175,6 @@ Use each agent's native model-provider login. Use `gh auth login` for GitHub. Th
 
 For Google Drive and Docs, start with `gws auth setup`, or follow its manual OAuth-client setup if you do not use gcloud. Then run `gws auth login` and authorize only the services and scopes you need. Authenticate the Google account you intend to use; do not copy a browser token into an environment file. See [Google Workspace CLI authentication](https://github.com/googleworkspace/cli#authentication). The project is in the googleworkspace organization but is not an officially supported Google product.
 
-MCP registration uses the names `harness-supermemory` and `harness-exa`, so unrelated server entries keep their names and configuration. Re-registering intentionally manages those two names using the native CLI. Claude rejects duplicate additions, so existing Claude entries are preserved; inspect or remove them with its native commands if you want to change their URLs. Grok's `mcp add` and AGY's `mcp add` update an existing server of the same name. Grok writes the user scope in `~/.grok/config.toml`. AGY writes `~/.gemini/config/mcp_config.json`, which the Antigravity app and CLI both load. Complete OAuth where the client requests it:
-
-| Agent | Supermemory login |
-| --- | --- |
-| Codex | `codex mcp login harness-supermemory` |
-| OpenCode | `opencode mcp auth harness-supermemory` |
-| Pi | `pi mcp login harness-supermemory` |
-| Claude Code | Open `/mcp` in the agent and authenticate the connection |
-| Grok | Complete the client prompt. The server is stored in `~/.grok/config.toml`. |
-| AGY | Complete the client prompt in `agy` or the Antigravity app. The server is stored in `~/.gemini/config/mcp_config.json`. |
-
-Exa's public endpoint supports rate-limited anonymous use; authenticate through the client if you need additional access. Do not assume a remote MCP grant in one agent is available in another. Both servers are registered through Streamable HTTP; legacy SSE setup instructions are not needed.
-
 Context7 can start without a key. For additional access, use `ctx7 login` or an optional `CONTEXT7_API_KEY`. [.env.example](.env.example) documents that optional variable; it is not loaded automatically. Keep real values in your existing secret manager or an ignored local file, and expose them only to the process that needs them. Do not globally export every account key in shell startup files. In particular, `GH_TOKEN` overrides GitHub CLI's saved login.
 
 The choice of secret manager, personal/work account separation, and unattended automation remains user configuration. Environment injection is not a security sandbox. No account is authenticated, vault indexed, Drive folder synchronized, or memory written by this installer.
@@ -202,7 +189,7 @@ qmd update
 qmd search "your question"
 ```
 
-Use `qmd embed` when you want semantic search. QMD searches selected local collections. Access Drive through `gws` and export particular documents locally when useful; there is no automatic Drive-to-Obsidian sync. Original documents remain the source of truth; Supermemory provides remembered context.
+Use `qmd embed` when you want semantic search. QMD searches selected local collections. Access Drive through `gws` and export particular documents locally when useful. Original documents remain the source of truth.
 
 ## Updating and removal
 
@@ -210,7 +197,7 @@ To update a third-party source, review its upstream changes, change its SHA in `
 
 To update a self-pinned snapshot, copy the complete reviewed skill directory (including support files) into `skills/<name>/`, update `skills/snapshots.json` and its tests, and commit those bytes first. In a second commit, set the `its-nix/kit` ref in `sources.json`, the installer's reviewed snapshot ref, and the test's expected pin to the first commit's full SHA. This two-commit sequence avoids a commit attempting to pin itself. Then clear only the affected cache/lock entries and explicitly reinstall as above. To update the direct local `watch` source, review and commit `skills/watch`; native links see the checkout revision directly, while an existing differing Hermes copy fails closed until you move it aside and reinstall.
 
-To remove an upstream skill, remove only its installed symlinks or Hermes copied directory, then its checkout cache and lock entry (and its manifest selection when appropriate). For a local skill, remove only installed links/copies and its manifest/source in a reviewed commit; it has no cache or lock entry. Remove MCP entries with the native client's `mcp remove` command using the two managed names. Package removal is left to the original package manager, since those tools may be used outside this harness.
+To remove an upstream skill, remove only its installed symlinks or Hermes copied directory, then its checkout cache and lock entry (and its manifest selection when appropriate). For a local skill, remove only installed links/copies and its manifest/source in a reviewed commit; it has no cache or lock entry. Package removal is left to the original package manager, since those tools may be used outside this harness.
 
 ## Verification
 
@@ -221,6 +208,6 @@ python3 -m compileall -q skills/watch/scripts skills/watch/tests
 bash -n install.sh
 ```
 
-Tests use temporary destinations and mock external commands to check read-only previews, exact subsets, integrity validation, detached Hermes copies and conflicts, repeat installs, download failure, package commands, and the native MCP command shapes for Codex, OpenCode, Pi, Claude Code, Grok, and AGY. They do not authenticate accounts or claim end-to-end behavior in every agent. Before calling a version supported, test skill discovery, a real CLI task, and an authenticated MCP call in that agent.
+Tests use temporary destinations and mock external commands to check read-only previews, exact subsets, integrity validation, detached Hermes copies and conflicts, repeat installs, download failure, and package commands. Before calling a harness version supported, test skill discovery and a real CLI task in that harness.
 
 The checked-in SHA-pinned GitHub Actions workflow runs the full test suite and Bash syntax check with Node.js 24.22.1 on Linux and macOS.

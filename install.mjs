@@ -9,10 +9,6 @@ import { spawnSync } from 'node:child_process';
 const root = path.dirname(fileURLToPath(import.meta.url));
 const defaultAgents = ['codex', 'opencode', 'pi', 'claude-code', 'grok', 'agy'];
 const supportedAgents = [...defaultAgents, 'hermes'];
-const binary = {
-  codex: 'codex', opencode: 'opencode', pi: 'pi', 'claude-code': 'claude',
-  grok: 'grok', agy: 'agy',
-};
 const lockPath = path.join(root, 'skills-lock.json');
 const lockGuardPath = `${lockPath}.lock`;
 const journalPath = path.join(root, '.nixkit-transaction.json');
@@ -24,7 +20,7 @@ const reviewedSnapshotNames = [
   'to-spec', 'writing-for-agents', 'nix-idea-to-mvp',
 ];
 const options = {
-  apply: false, skills: false, tools: false, mcp: false,
+  apply: false, skills: false, tools: false,
   instructions: false, offline: false, prefix: os.homedir(), prefixExplicit: false,
   agents: [], selectedSkills: [],
 };
@@ -41,7 +37,6 @@ When no action is specified, --skills is selected.
   --skills          Fetch pinned upstream skills and install them for selected agents
   --skill NAME      Install one exact skill; repeat to select a subset (default: all)
   --tools           Install the selected CLIs using Homebrew, npm, and uv
-  --mcp             Register Supermemory and Exa with installed agent CLIs
   --instructions    Also link AGENTS.md into supported agents' user instructions
   --agent NAME      codex, opencode, pi, claude-code, grok, agy, hermes, or all; repeat as needed
   --prefix DIR      Destination home (default: your home; Hermes: ~/.hermes)
@@ -54,10 +49,8 @@ Examples:
   ./install.sh --apply --skills --agent hermes --skill writing-plans
   ./install.sh --apply --skills --agent codex --agent opencode
   ./install.sh --apply --tools
-  ./install.sh --apply --mcp --agent codex
 
---prefix changes skill/instruction destinations only. MCP registration uses the current
-user's native agent configuration, so it cannot be combined with --prefix.
+--prefix changes skill/instruction destinations only.
 Existing conflicting files and links are never replaced.`);
 }
 
@@ -65,7 +58,7 @@ function parse(args) {
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
     if (arg === '--help' || arg === '-h') { help(); return false; }
-    if (['--apply', '--skills', '--tools', '--mcp', '--instructions', '--offline'].includes(arg)) {
+    if (['--apply', '--skills', '--tools', '--instructions', '--offline'].includes(arg)) {
       options[arg.slice(2)] = true;
     } else if (arg === '--agent' || arg === '--prefix' || arg === '--skill') {
       const value = args[++index];
@@ -77,18 +70,16 @@ function parse(args) {
       else fail(`Unknown agent: ${value}`);
     } else fail(`Unknown option: ${arg}`);
   }
-  if (!options.skills && !options.tools && !options.mcp) options.skills = true;
+  if (!options.skills && !options.tools) options.skills = true;
   options.agents = [...new Set(options.agents.length ? options.agents : defaultAgents)];
   const hasHermes = options.agents.includes('hermes');
   const hasNative = options.agents.some((agent) => agent !== 'hermes');
   if (hasHermes && hasNative) fail('Hermes and native agent targets cannot be mixed; run separate commands because --prefix has different home semantics.');
   if (hasHermes && !options.prefixExplicit) options.prefix = path.join(os.homedir(), '.hermes');
-  if (options.mcp && options.prefix !== os.homedir()) fail('--mcp cannot be combined with a different --prefix');
   return true;
 }
 
 function available(command) {
-  if (!command) return false;
   return (process.env.PATH ?? '').split(path.delimiter).some((directory) => {
     try { fs.accessSync(path.join(directory, command), fs.constants.X_OK); return true; }
     catch { return false; }
@@ -946,12 +937,6 @@ function finishTransaction(journal) {
   }
 }
 
-function mcpAddArgs(agent, name, url) {
-  if (agent === 'claude-code' || agent === 'grok') return ['mcp', 'add', '--transport', 'http', '--scope', 'user', name, url];
-  if (agent === 'agy') return ['mcp', 'add', '--type', 'http', name, url];
-  return ['mcp', 'add', name, '--url', url];
-}
-
 function checkProjectLink(destination, relative) {
   assertRepositoryMutationPath(destination, 'project skill link', { includeTarget: false });
   const entry = lstat(destination);
@@ -1104,13 +1089,6 @@ function main() {
   for (const [, destination] of copies) checkSafeDestination(destination);
   for (const item of projectLinks) checkProjectLink(item.destination, item.relative);
 
-  let mcpAgents = [];
-  if (options.mcp) {
-    mcpAgents = options.agents.filter((agent) => available(binary[agent]));
-    const absent = options.agents.filter((agent) => !available(binary[agent]));
-    if (absent.length) console.log(`MCP registration skipped for absent or unsupported CLIs: ${absent.join(', ')}`);
-    if (!mcpAgents.length) fail('No selected agent CLI is installed for MCP registration.');
-  }
   if (options.apply && options.tools && !available('brew')) fail('--tools requires Homebrew on macOS or Linux. See README.md for manual alternatives.');
 
   console.log(options.apply ? 'Applying installation.' : 'Preview only. Add --apply to execute.');
@@ -1132,20 +1110,6 @@ function main() {
     run('uv', ['tool', 'install', '--python', '3.12', 'auto-editor==29.3.1']);
     run('agent-browser', ['install']);
   };
-  const performMcp = () => {
-    if (!options.mcp) return;
-    for (const agent of mcpAgents) for (const [name, url] of [
-      ['harness-supermemory', 'https://mcp.supermemory.ai/mcp'], ['harness-exa', 'https://mcp.exa.ai/mcp'],
-    ]) {
-      if (options.apply && agent === 'claude-code') {
-        const existing = spawnSync('claude', ['mcp', 'get', name], { cwd: os.homedir(), stdio: 'ignore', timeout: 15000 });
-        if (existing.error) fail(`Could not check Claude MCP entry ${name}: ${existing.error.message}`);
-        if (existing.status === 0) { console.log(`  Claude MCP entry ${name} already exists; preserving it.`); continue; }
-      }
-      run(binary[agent], mcpAddArgs(agent, name, url), os.homedir());
-    }
-    console.log('Complete any requested OAuth flow in the native client. No credentials are stored in this repository.');
-  };
 
   if (options.instructions) console.log(`Link shared instructions for: ${nativeAgents.join(', ') || 'no supported instruction target'}`);
   if (options.apply && options.skills) {
@@ -1154,7 +1118,7 @@ function main() {
       try {
         transaction = fetchMissing(upstreamNames, selectedUpstreamSources, sourceBySkill, skillsRoot, links, copies, reviewed);
         for (const [name, sha256] of localHashes) transaction.destinationLock.skills[name] = { sha256 };
-        performTools(); performMcp();
+        performTools();
         validateReviewedCache(skillsRoot, reviewed);
         validateIntegrity(upstreamNames, sourceBySkill, skillsRoot, transaction.lock);
         for (const [name, expected] of localHashes) {
@@ -1172,7 +1136,7 @@ function main() {
       }
     });
   } else {
-    performTools(); performMcp();
+    performTools();
     if (options.apply && options.instructions) withLockGuard(() => {
       const journal = newJournal(lstat(lockPath) ? fs.readFileSync(lockPath, 'utf8') : null);
       try { commitDestinations(links, [], { skills: {} }, journal, reviewed); finishTransaction(journal); }
