@@ -59,7 +59,12 @@ cat "$HOME/response"
   git('init', '-b', 'main');
   git('config', 'user.name', 'fixture');
   git('config', 'user.email', 'fixture@localhost');
-  git('commit', '--allow-empty', '-m', 'base');
+  // Git pathspec [id] would also match the existing static route i.
+  const routes = 'app/(shop)/products';
+  mkdirSync(join(src, routes, 'i'), { recursive: true });
+  file('src/' + routes + '/i/page.tsx', 'static\n');
+  git('add', routes);
+  git('commit', '-m', 'base');
   git('init', '--bare', remote);
   git('remote', 'add', 'origin', remote);
   git('push', 'origin', 'main');
@@ -73,7 +78,7 @@ cat "$HOME/response"
     { type: 'turn_context', payload: { model: 'gpt-6.2-sol' } }];
   function add(name) {
     file('src/' + name, name + '\n');
-    git('add', name);
+    git('--literal-pathspecs', 'add', '--', name);
     git('commit', '-m', name);
     records.push({ type: 'event_msg', timestamp: new Date().toISOString(),
       payload: { type: 'item_completed', item: { type: 'FileChange', status: 'completed',
@@ -100,7 +105,8 @@ cat "$HOME/response"
   assert.equal(flags[flags.indexOf('--tools') + 1], 'Read,Glob,Grep');
   assert.equal(flags[flags.indexOf('--permission-mode') + 1], 'dontAsk');
   const approved = git('rev-parse', 'HEAD');
-  add('two');
+  mkdirSync(join(src, routes, '[id]'));
+  add(routes + '/[id]/page.tsx');
   verdict('No');
   assert.throws(() => git('push', 'origin', 'feature'), /Review requires attention/);
   assert.equal(git('--git-dir=' + remote, 'rev-parse', 'feature'), approved);

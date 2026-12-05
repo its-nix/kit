@@ -88,7 +88,7 @@ export function prove(base, head, sessions, worktree, since) {
   }
   const directory = mkdtempSync(join(tmpdir(), 'nixkit-index-'));
   const env = { ...process.env, GIT_INDEX_FILE: join(directory, 'index') };
-  const index = (args, input) => git(args, { cwd: root, env, input });
+  const index = (args, input) => git(['--literal-pathspecs', ...args], { cwd: root, env, input });
   const models = new Set();
   try {
     const commits = git(['rev-list', '--reverse', '--parents', base + '..' + head]).trim().split('\n');
@@ -114,7 +114,7 @@ export function prove(base, head, sessions, worktree, since) {
       for (const [absolute, change] of event.changes) {
         const path = relative(root, absolute);
         if (!changedPaths.has(path)) continue;
-        if (!/^[a-zA-Z0-9_./ @+-]+$/.test(path) || path.startsWith('-') || path.includes('\n'))
+        if (!/^[a-zA-Z0-9_./ @+()\[\]-]+$/.test(path) || path.startsWith('-') || path.includes('\n'))
           throw new Error('Unsupported path in model evidence');
         if (change.type === 'add') {
           if (index(['ls-files', '-z', '--', path])) throw new Error('Addition overlaps reviewed base');
