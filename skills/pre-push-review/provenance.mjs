@@ -34,6 +34,14 @@ export function transcript(id, claude = false) {
   throw new Error('Local Codex session missing: ' + id);
 }
 
+// Claude Code's Edit deletes the newline after a removed string when the replacement is empty and
+// the string does not already end with one, so replay must do the same to reproduce the file.
+export function claudeEdit(before, oldString, newString, replaceAll) {
+  const target = newString === '' && !oldString.endsWith('\n') && before.includes(oldString + '\n')
+    ? oldString + '\n' : oldString;
+  return replaceAll ? before.replaceAll(target, () => newString) : before.replace(target, () => newString);
+}
+
 function claudeEdits(id, root, since) {
   const calls = new Map();
   const events = [];
@@ -56,9 +64,7 @@ function claudeEdits(id, root, since) {
         change = { type: 'edit', oldString: result.oldString, newString: result.newString, replaceAll: result.replaceAll === true };
       } else {
         if (typeof result.originalFile !== 'string') throw new Error('Missing Claude pre-edit content');
-        const content = result.content ?? (result.replaceAll
-          ? result.originalFile.replaceAll(result.oldString, () => result.newString)
-          : result.originalFile.replace(result.oldString, () => result.newString));
+        const content = result.content ?? claudeEdit(result.originalFile, result.oldString, result.newString, result.replaceAll);
         change = { type: 'replace', before: result.originalFile, content };
       }
       events.push({ timestamp: row.timestamp, model: call.model, changes: [[call.path, change]] });
@@ -132,9 +138,8 @@ export function prove(base, head, sessions, worktree, since) {
           const occurrences = change.type === 'edit' ? before.split(change.oldString).length - 1 : 0;
           if (change.type === 'replace' ? before !== change.before : !occurrences || (!change.replaceAll && occurrences > 1))
             throw new Error('Unattributed Claude pre-edit content');
-          const content = change.type === 'replace' ? change.content : change.replaceAll
-            ? before.replaceAll(change.oldString, () => change.newString)
-            : before.replace(change.oldString, () => change.newString);
+          const content = change.type === 'replace' ? change.content
+            : claudeEdit(before, change.oldString, change.newString, change.replaceAll);
           const oid = index(['hash-object', '-w', '--stdin'], content).trim();
           const mode = index(['ls-files', '-s', '--', path]).split(' ')[0];
           if (!['100644', '100755'].includes(mode)) throw new Error('Unsupported file mode');

@@ -4,7 +4,19 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { prove } from '../skills/pre-push-review/provenance.mjs';
+import { claudeEdit, prove } from '../skills/pre-push-review/provenance.mjs';
+
+test('replays a Claude deletion the way Claude Code applies it, including the trailing newline', () => {
+  const before = 'a,\n  b,\n  c\n';
+  // Deleting a line written with its leading newline: Claude Code also drops the newline after it.
+  assert.equal(claudeEdit(before, '\n  b,', '', false), 'a,  c\n');
+  // A deletion that already ends with a newline, or any non-empty replacement, is a plain replace.
+  assert.equal(claudeEdit(before, '  b,\n', '', false), 'a,\n  c\n');
+  assert.equal(claudeEdit(before, '\n  b,', 'X', false), 'a,X\n  c\n');
+  // Without a following newline there is nothing extra to remove.
+  assert.equal(claudeEdit('a b', ' b', '', false), 'a');
+  assert.equal(claudeEdit('x\ny\nx\ny\n', 'x', '', true), 'y\ny\n');
+});
 
 test('a Codex no-op edit with an empty diff does not block replay, and a real diff is still required', t => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'nixkit-provenance-test-')));
