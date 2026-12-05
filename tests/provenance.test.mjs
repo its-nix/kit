@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { prove } from '../skills/pre-push-review/provenance.mjs';
+
+test('a Codex no-op edit with an empty diff does not block replay, and a real diff is still required', t => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'nixkit-provenance-test-')));
+  const previous = { cwd: process.cwd(), codex: process.env.CODEX_HOME };
+  t.after(() => {
+    process.chdir(previous.cwd);
+    if (previous.codex === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previous.codex;
+    rmSync(home, { recursive: true, force: true });
+  });
+  const src = join(home, 'src');
+  const sessions = join(home, 'codex', 'sessions');
+  mkdirSync(src, { recursive: true });
+  mkdirSync(sessions, { recursive: true });
+  process.env.CODEX_HOME = join(home, 'codex');
+  process.chdir(src);
+  const git = (...args) => execFileSync('git', args, { cwd: src, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'fixture');
+  git('config', 'user.email', 'fixture@localhost');
+  writeFileSync(join(src, 'a.txt'), 'one\n');
+  git('add', 'a.txt');
+  git('commit', '-q', '-m', 'base');
+  const base = git('rev-parse', 'HEAD');
+  writeFileSync(join(src, 'a.txt'), 'two\n');
+  git('commit', '-q', '-am', 'change');
+  const head = git('rev-parse', 'HEAD');
+
+  const id = '00000000-0000-0000-0000-000000000002';
+  const update = (unified_diff, timestamp) => ({ type: 'event_msg', timestamp, payload: { type: 'item_completed',
+    item: { type: 'FileChange', status: 'completed', changes: { [join(src, 'a.txt')]: { type: 'update', unified_diff } } } } });
+  const write = rows => writeFileSync(join(sessions, 'rollout-test-' + id + '.jsonl'), rows.map(row => JSON.stringify(row)).join('\n'));
+  const meta = [{ type: 'session_meta', payload: { id, model_provider: 'openai' } }, { type: 'turn_context', payload: { model: 'gpt-6.2-sol' } }];
+
+  write([...meta, update('', '2026-12-06T00:00:01.000Z'), update('@@ -1 +1 @@\n-one\n+two\n', '2026-12-06T00:00:02.000Z')]);
+  assert.deepEqual(prove(base, head, [id], src), ['gpt-6.2-sol']);
+
+  // An empty diff alone supplies no bytes, so the committed change stays unproven.
+  write([...meta, update('', '2026-12-06T00:00:01.000Z')]);
+  assert.throws(() => prove(base, head, [id], src), /does not cover the outgoing tree/);
+});

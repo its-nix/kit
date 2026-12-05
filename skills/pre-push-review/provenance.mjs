@@ -140,6 +140,8 @@ export function prove(base, head, sessions, worktree, since) {
           if (!['100644', '100755'].includes(mode)) throw new Error('Unsupported file mode');
           index(['update-index', '--cacheinfo', mode, oid, path]);
         } else if (change.type === 'update' && !change.move_path) {
+          // Codex records a no-op edit as a completed update with an empty diff; it changes no bytes.
+          if (typeof change.unified_diff === 'string' && !change.unified_diff.trim()) continue;
           const patch = '--- a/' + path + '\n+++ b/' + path + '\n' + change.unified_diff;
           index(['apply', '--cached', '--unidiff-zero', '--whitespace=nowarn', '-'], patch);
         } else if (change.type === 'delete') {
