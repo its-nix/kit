@@ -4,8 +4,9 @@ import { join, relative, isAbsolute, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 export function identity(model) {
   // Only accept concrete model IDs whose provider and alias rules we understand.
-  const id = String(model).replace(/^(?:anthropic|openai|opencode-go)\//, '').replace(/-\d{8}$/, '');
-  if (!/^(?:claude-(?:opus|sonnet|haiku|fable)-\d+(?:-\d+)*|gpt-\d+(?:\.\d+)?-(?:astra|sol|terra|luna)|deepseek-v4-pro)$/.test(id))
+  const id = String(model).replace(/^(?:anthropic|openai|opencode(?:-go)?)\//, '').replace(/-\d{8}$/, '')
+    .replace(/^deepseek-v4\.1-flash-free$/, 'deepseek-v4.1-flash');
+  if (!/^(?:claude-(?:opus|sonnet|haiku|fable)-\d+(?:-\d+)*|gpt-\d+(?:\.\d+)?-(?:astra|sol|terra|luna)|deepseek-v4-pro|deepseek-v4\.1-flash)$/.test(id))
     throw new Error('Unverified model identity: ' + model);
   return id;
 }

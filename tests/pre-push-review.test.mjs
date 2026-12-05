@@ -223,10 +223,12 @@ exec "$FIXTURE_GIT" "$@"
 });
 
 test('all modeled reviewer families excluded blocks before inference', async () => {
-  await assert.rejects(review('unused', ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'deepseek-v4-pro']), /No eligible/);
+  await assert.rejects(review('unused', [
+    'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'deepseek-v4-pro', 'opencode/deepseek-v4.1-flash-free'
+  ]), /No eligible/);
 });
 
-test('a provider outage can fall back, but a rejection cannot', t => {
+test('provider outages can fall back to OpenCode Go and then Flash Free, but a rejection cannot', t => {
   const bin = mkdtempSync(join(tmpdir(), 'nixkit-review-bin-'));
   t.after(() => rmSync(bin, { recursive: true, force: true }));
   const env = { ...process.env, PATH: bin + ':' + process.env.PATH };
@@ -243,15 +245,33 @@ test('a provider outage can fall back, but a rejection cannot', t => {
       { type: 'idle', outcome: 'succeeded' }
     ]
   });
+  const flashEvidence = evidence.replaceAll('deepseek-v4-pro', 'deepseek-v4.1-flash-free').replaceAll('opencode-go', 'opencode');
   writeFileSync(join(bin, 'opencode'), `#!/bin/sh
 case "$2:$3" in
   run:--archived)
     test "$(cat)" = 'review prompt' || exit 1
     test "$OPENCODE_CONFIG" = "$XDG_CONFIG_HOME/opencode.json" || exit 1
+    case "$*" in
+      *opencode-go/deepseek-v4-pro)
+        if test -e '${join(bin, 'go-limit')}'; then
+          printf '%s\\n' '{"type":"step_start","sessionID":"ses_quota"}' '{"type":"error","sessionID":"ses_quota","error":{"type":"provider.go-limit","status":429}}'
+          exit 1
+        fi ;;
+      *opencode/deepseek-v4.1-flash-free)
+        test -e '${join(bin, 'go-limit')}' || exit 3 ;;
+      *) exit 3 ;;
+    esac
     printf '%s\\n' '{"type":"step_finish","sessionID":"ses_test","part":{"reason":"stop"}}' ;;
-  session:export) cat <<'JSON'
+  session:export)
+    if test -e '${join(bin, 'go-limit')}'; then
+      cat <<'JSON'
+${flashEvidence}
+JSON
+    else
+      cat <<'JSON'
 ${evidence}
 JSON
+    fi
     ;;
   session:delete) exit 0 ;;
   *) exit 2 ;;
@@ -264,8 +284,16 @@ ${events.map(event => JSON.stringify(event)).join('\n')}
 JSON
 exit ${status}
 `, { mode: 0o755 });
-  claude([{ type: 'result', is_error: true, result: "You've hit your 5-hour limit" }], 1);
+  const quota = "You've hit your 5-hour limit";
+  claude([
+    { type: 'system', subtype: 'init' },
+    { type: 'rate_limit_event' },
+    { type: 'assistant', error: 'rate_limit', message: { model: '<synthetic>', content: [{ type: 'text', text: quota }] } },
+    { type: 'result', is_error: true, result: quota }
+  ], 1);
   assert.equal(run().trim(), 'deepseek-v4-pro');
+  writeFileSync(join(bin, 'go-limit'), '');
+  assert.equal(run().trim(), 'deepseek-v4.1-flash');
   claude(response('claude-sonnet-5-5', good.replace('Yes', 'No')), 0);
   assert.throws(run, /Review requires attention/);
   claude([{ type: 'result', is_error: true, result: 'Malformed reply' }], 1);

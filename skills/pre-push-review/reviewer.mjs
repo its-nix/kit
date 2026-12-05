@@ -31,19 +31,20 @@ export function assessment(events, builders) {
 }
 
 const openCodeAgent = 'nixkit-review';
-const openCodeProvider = 'opencode-go';
-const openCodeModel = 'deepseek-v4-pro';
+const openCodeGo = { providerID: 'opencode-go', id: 'deepseek-v4-pro' };
+const openCodeFree = { providerID: 'opencode', id: 'deepseek-v4.1-flash-free' };
 const openCodeReadTools = ['read', 'glob', 'grep'];
 
-export function openCodeAssessment({ info, messages }, builders, session, prompt) {
+export function openCodeAssessment({ info, messages }, builders, session, prompt, expected = openCodeGo) {
   const idle = messages?.at(-1);
   if (info?.id !== session || info.outcome !== 'succeeded' || idle?.type !== 'idle' || idle.outcome !== 'succeeded')
     throw new Error('OpenCode reviewer did not complete');
   const [user, ...responses] = messages.slice(0, -1);
   if (user?.type !== 'user' || user.text !== prompt || user.files?.length)
     throw new Error('OpenCode reviewer did not receive the exact review prompt');
-  const eligible = model => model?.id === openCodeModel && model.providerID === openCodeProvider;
-  if (!builders.length || builders.map(identity).includes(openCodeModel) || !eligible(info.model)
+  const eligible = model => model?.id === expected.id && model.providerID === expected.providerID;
+  const reviewer = identity(expected.id);
+  if (!builders.length || builders.map(identity).includes(reviewer) || !eligible(info.model)
     || !responses.length || responses.some(response => response.type !== 'assistant'
       || response.agent !== openCodeAgent || !eligible(response.model)))
     throw new Error('Missing, conflicting or ineligible OpenCode reviewer identity');
@@ -54,7 +55,7 @@ export function openCodeAssessment({ info, messages }, builders, session, prompt
   if (final.finish !== 'stop') throw new Error('OpenCode reviewer did not finish its assessment');
   const report = final.content.filter(part => part.type === 'text').map(part => part.text).join('\n');
   passing(report);
-  return { model: openCodeModel, report };
+  return { model: reviewer, report };
 }
 
 export function upstreamTemplate() {
@@ -110,17 +111,21 @@ function reviewWithClaude(builders, head, options) {
   if (head) args.push('--allowedTools', 'Read,Glob,Grep');
   if (families.length > 1) args.push('--fallback-model', families.slice(1).join(','));
   const run = spawnSync('claude', args, options);
-  if (run.status === 0) return assessment(run.stdout.trim().split('\n').map(line => JSON.parse(line)), builders);
   if (run.error?.code === 'ENOENT') return;
-  let reason;
-  try { reason = JSON.parse(run.stdout?.trim().split('\n').at(-1)); } catch {}
-  if (reason?.type === 'result' && reason.is_error
+  let events;
+  try { events = (run.stdout || '').trim().split('\n').map(line => JSON.parse(line)); } catch {}
+  const reason = events?.at(-1);
+  if (reason?.type === 'result' && reason.is_error === true
+    && events.every(event => ['system', 'rate_limit_event'].includes(event.type) || event === reason
+      || (event.type === 'assistant' && event.message?.model === '<synthetic>'
+        && Array.isArray(event.message.content) && event.message.content.length === 1
+        && event.message.content[0].type === 'text' && event.message.content[0].text === reason.result))
     && /not logged in|rate limit|usage limit|hit your .*limit|usage_limit_reached/i.test(reason.result)) return;
+  if (run.status === 0 && events) return assessment(events, builders);
   throw new Error('Claude review failed to complete');
 }
 
 function reviewWithOpenCode(builders, head, options) {
-  if (builders.map(identity).includes(openCodeModel)) throw new Error('No eligible verified reviewer available on this host');
   const configHome = join(options.cwd, 'config');
   mkdirSync(configHome);
   const config = join(configHome, 'opencode.json');
@@ -134,19 +139,32 @@ function reviewWithOpenCode(builders, head, options) {
   const prompt = options.input + (head ? '\nThe exact committed files are in the tree/ directory.\n' : '');
   const command = (args, input, timeout = options.timeout) => spawnSync('opencode',
     ['--standalone', ...args], { ...options, input, env, timeout });
+  const implementedBy = builders.map(identity);
+  for (const reviewer of [openCodeGo, openCodeFree]) {
+    if (implementedBy.includes(identity(reviewer.id))) continue;
+    const result = runOpenCodeReview(command, prompt, builders, reviewer);
+    if (result) return result;
+  }
+  throw new Error('No eligible verified reviewer available on this host');
+}
+
+function runOpenCodeReview(command, prompt, builders, reviewer) {
   const run = command(['run', '--archived', '--agent', openCodeAgent, '--format', 'json',
-    '--model', openCodeProvider + '/' + openCodeModel], prompt);
+    '--model', reviewer.providerID + '/' + reviewer.id], prompt);
   if (run.error?.code === 'ENOENT') throw new Error('No eligible verified reviewer available on this host');
   const events = (run.stdout || '').trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
   const session = events[0]?.sessionID;
   if (!/^ses_[A-Za-z0-9]+$/.test(session ?? '') || events.some(event => event.sessionID !== session))
     throw new Error('Missing or conflicting OpenCode review session');
   try {
-    if (run.status !== 0 || events.at(-1)?.type !== 'step_finish' || events.at(-1).part.reason !== 'stop'
+    const last = events.at(-1);
+    if (reviewer === openCodeGo && last.type === 'error' && last.error?.type === 'provider.go-limit'
+      && last.error.status === 429 && events.slice(0, -1).every(event => event.type === 'step_start')) return;
+    if (run.status !== 0 || last.type !== 'step_finish' || last.part?.reason !== 'stop'
       || events.some(event => event.type === 'error')) throw new Error('OpenCode review failed to complete');
     const exported = command(['session', 'export', session], undefined, 30000);
     if (exported.status !== 0) throw new Error('Cannot verify the OpenCode review transcript');
-    return openCodeAssessment(JSON.parse(exported.stdout), builders, session, prompt);
+    return openCodeAssessment(JSON.parse(exported.stdout), builders, session, prompt, reviewer);
   } finally {
     if (command(['session', 'delete', session], undefined, 30000).status !== 0)
       console.error('Could not delete archived OpenCode review session ' + session);
