@@ -7,7 +7,7 @@ description: Use when deciding whether to split, delegate, parallelize, compare 
 
 Choose how much coordination a task deserves. The goal is a verified business outcome per unit of time and cost, not agent activity. Every extra agent adds a brief, a handoff, a context the coordinator cannot see, and a result that must be checked. Spend that only where it buys accuracy, speed or risk reduction you can name.
 
-This skill selects patterns. The methods stay in the skills that already own them; read the named skill before you follow it:
+This skill selects patterns. The methods stay in the skills that already own them; read the named skill before you follow it. If a named skill or plugin is not installed in the current harness, say so and follow the pattern description in [references/patterns.md](references/patterns.md) instead:
 
 | Need | Owning skill |
 | --- | --- |

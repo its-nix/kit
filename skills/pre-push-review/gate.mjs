@@ -22,6 +22,10 @@ function save(file, value) {
 const load = path => JSON.parse(readFileSync(path, 'utf8'));
 const specFile = (url, ref) => join(state, 'requirements', hash(JSON.stringify([url, ref])));
 const urlFor = remote => command(['remote', 'get-url', '--push', remote]);
+// One layout for the receipt identity, shared by the writer (check) and the reader (attest).
+const IDENTITY = ['version', 'url', 'ref', 'base', 'start', 'head', 'builders', 'requirements', 'template'];
+const identityOf = fields => JSON.stringify(IDENTITY.map(key => key === 'version' ? 3 : fields[key]));
+const parseIdentity = text => Object.fromEntries(JSON.parse(text).map((value, i) => [IDENTITY[i], value]));
 
 function target(url, ref, intended) {
   const repo = /^(?:https:\/\/(?:git@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com(?::22)?\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i.exec(url);
@@ -60,7 +64,7 @@ async function check(url, ref, head, old) {
   const template = upstreamTemplate();
   for (const field of ['DESCRIPTION', 'PLAN_OR_REQUIREMENTS', 'BASE_SHA', 'HEAD_SHA'])
     if (!template.includes('[' + field + ']')) throw new Error('Unsupported upstream template: missing ' + field);
-  const identity = JSON.stringify([3, url, ref, base.branch, start, head, builders, spec.requirements, hash(template)]);
+  const identity = identityOf({ url, ref, base: base.branch, start, head, builders, requirements: spec.requirements, template: hash(template) });
   const receipt = join(state, 'decisions', hash(identity));
   if (existsSync(receipt) && load(receipt).identity === identity) {
     if (load(receipt).passed !== true) throw new Error('Previous independent review requires changes: ' + load(receipt).report);
@@ -112,17 +116,18 @@ async function run([action, remote, branch, base, requirements, ...sessions]) {
     // Only receipts for the current registration and reviewer template count, and they must agree.
     const url = urlFor(remote);
     const ref = 'refs/heads/' + branch;
-    const head = command(['rev-parse', '--verify', ref]);
     const registration = specFile(url, ref);
     if (!existsSync(registration)) throw new Error('Register the requirements before attesting ' + ref);
     const { requirements } = load(registration);
+    const head = command(['rev-parse', '--verify', ref]);
     const template = hash(upstreamTemplate());
     const decisions = join(state, 'decisions');
     const lines = new Set((existsSync(decisions) ? readdirSync(decisions) : []).filter(name => /^[a-f0-9]{64}$/.test(name))
       .map(name => load(join(decisions, name))).filter(receipt => receipt.passed === true)
-      .map(receipt => [receipt.reviewer, JSON.parse(receipt.identity)])
-      .filter(([, id]) => id[0] === 3 && id[1] === url && id[2] === ref && id[5] === head && id[7] === requirements && id[8] === template)
-      .map(([reviewer, id]) => 'Independent-review: APPROVE by ' + reviewer + ' at ' + head + ' builders=' + id[6].join(',')));
+      .map(receipt => [receipt.reviewer, parseIdentity(receipt.identity)])
+      .filter(([, id]) => id.version === 3 && id.url === url && id.ref === ref && id.head === head &&
+        id.requirements === requirements && id.template === template)
+      .map(([reviewer, id]) => 'Independent-review: APPROVE by ' + reviewer + ' at ' + head + ' builders=' + id.builders.join(',')));
     if (!lines.size) throw new Error('No passing independent review for ' + head + '; run review first');
     if (lines.size > 1) throw new Error('Ambiguous independent reviews for ' + head + '; run review for the current base');
     console.log([...lines][0]);

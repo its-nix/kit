@@ -61,7 +61,7 @@ test('requires OpenCode to attest the prompt, model, allowed tools and final ver
 });
 
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -136,8 +136,28 @@ cat "$HOME/response"
   add('fix-one');
   assert.throws(() => cmd('attest', 'origin', 'feature'), /No passing independent review/);
   cmd('review', 'origin', 'feature');
-  assert.equal(cmd('attest', 'origin', 'feature'),
-    'Independent-review: APPROVE by claude-sonnet-5-5 at ' + git('rev-parse', 'HEAD') + ' builders=gpt-6.2-sol');
+  const attested = 'Independent-review: APPROVE by claude-sonnet-5-5 at ' + git('rev-parse', 'HEAD') + ' builders=gpt-6.2-sol';
+  assert.equal(cmd('attest', 'origin', 'feature'), attested);
+  // Only receipts for the current reviewer template and requirements count, and they must agree.
+  const templatePath = '.agents/skills/requesting-code-review/code-reviewer.md';
+  const template = readFileSync(join(home, templatePath), 'utf8');
+  file(templatePath, template + ' changed');
+  assert.throws(() => cmd('attest', 'origin', 'feature'), /No passing independent review/);
+  file(templatePath, template);
+  file('other-requirements', 'Different requirements.');
+  cmd('register', 'origin', 'feature', 'main', join(home, 'other-requirements'), id);
+  assert.throws(() => cmd('attest', 'origin', 'feature'), /No passing independent review/);
+  cmd('register', 'origin', 'feature', 'main', join(home, 'requirements'), id);
+  assert.equal(cmd('attest', 'origin', 'feature'), attested);
+  const stateRoot = join(home, '.local/state/nixkit/pre-push-review');
+  const decisions = join(stateRoot, readdirSync(stateRoot)[0], 'decisions');
+  const passing = readdirSync(decisions).map(name => JSON.parse(readFileSync(join(decisions, name), 'utf8')))
+    .find(receipt => receipt.passed && receipt.identity.includes(git('rev-parse', 'HEAD')));
+  const conflicting = join(decisions, 'f'.repeat(64));
+  writeFileSync(conflicting, JSON.stringify({ ...passing, reviewer: 'gpt-6.2-astra' }));
+  assert.throws(() => cmd('attest', 'origin', 'feature'), /Ambiguous independent reviews/);
+  rmSync(conflicting);
+  assert.throws(() => cmd('attest', 'origin', 'unregistered'), /Register the requirements/);
   git('push', 'origin', 'feature');
   assert.equal(readFileSync(join(home, 'calls'), 'utf8'), 'call\ncall\ncall\n');
   const flags = readFileSync(join(home, 'flags'), 'utf8').split('\n');
@@ -243,6 +263,13 @@ exec "$FIXTURE_GIT" "$@"
   git('add', 'one');
   git('commit', '--amend', '-m', 'replace every occurrence');
   git('push', 'origin', 'continued');
+  // A replayable edit cannot vouch for an unobserved change beside it: the replayed tree must equal the head tree.
+  rows.push(...omitted('beside', 'nawar', 'final'));
+  writeTranscript();
+  file('src/one', 'final\nunobserved\n');
+  git('add', 'one');
+  git('commit', '-m', 'edit beside an unobserved change');
+  assert.throws(() => git('push', 'origin', 'continued'), /evidence does not cover/);
   git('switch', 'feature');
   git('--git-dir=' + remote, 'update-ref', 'refs/heads/main', git('rev-list', '--max-parents=0', 'HEAD'));
   file('src/unobserved', 'outside session\n');

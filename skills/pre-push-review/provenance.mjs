@@ -50,8 +50,9 @@ function claudeEdits(id, root, since) {
       if (result.type === 'create') change = { type: 'add', content: result.content };
       else if (typeof result.originalFile !== 'string' && result.content === undefined) {
         // Newer Claude Code records omit large pre-edit files; replay the exact edit on the reconstructed content.
-        if (typeof result.oldString !== 'string' || !result.oldString || typeof result.newString !== 'string')
+        if (typeof result.oldString !== 'string' || typeof result.newString !== 'string')
           throw new Error('Missing Claude pre-edit content');
+        if (!result.oldString) throw new Error('Claude edit without pre-edit content or a string to replace');
         change = { type: 'edit', oldString: result.oldString, newString: result.newString, replaceAll: result.replaceAll === true };
       } else {
         if (typeof result.originalFile !== 'string') throw new Error('Missing Claude pre-edit content');
