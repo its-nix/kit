@@ -11,4 +11,5 @@
 - Obsidian and Google Drive hold source documents. Use QMD for indexed local collections and the Google Workspace CLI for Drive.
 - Keep credentials in native login stores or the user's selected secret manager. Do not put secrets in Git, chat, logs, notes, or memory.
 - This harness installs skill files. Do not assume native plugin hooks, automatic memory capture, subagents, or an application UI are present. Check the current harness's actual capabilities.
+- Work directly by default. Before splitting, delegating, parallelizing or comparing work across agents or models, use the `orchestration` skill; when you delegate, forward the original instruction verbatim.
 - Read the shared engineering rules in `rules/core.md`. Use Superpowers for planning, implementation, independent review, remediation and verification. In managed clones use `pre-push-review` to register the requirements, intended PR base and contributing harness sessions. Run the installed skill’s review command at the upstream review step so a later push reuses the assessment. Native reviewable edit tools preserve the model evidence needed by the hook.

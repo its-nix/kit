@@ -61,7 +61,7 @@ test('requires OpenCode to attest the prompt, model, allowed tools and final ver
 });
 
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -132,8 +132,38 @@ cat "$HOME/response"
   assert.throws(() => git('--git-dir=' + remote, 'rev-parse', '--verify', 'refs/heads/feature'));
   verdict('Yes');
   assert.throws(() => cmd('review', 'origin', 'feature'), /previous independent review/i);
+  assert.throws(() => cmd('attest', 'origin', 'feature'), /No passing independent review/);
   add('fix-one');
+  assert.throws(() => cmd('attest', 'origin', 'feature'), /No passing independent review/);
   cmd('review', 'origin', 'feature');
+  const attested = 'Independent-review: APPROVE by claude-sonnet-5-5 at ' + git('rev-parse', 'HEAD') + ' builders=gpt-6.2-sol';
+  assert.equal(cmd('attest', 'origin', 'feature'), attested);
+  // Only receipts for the current reviewer template and requirements count, and they must agree.
+  const templatePath = '.agents/skills/requesting-code-review/code-reviewer.md';
+  const template = readFileSync(join(home, templatePath), 'utf8');
+  file(templatePath, template + ' changed');
+  assert.throws(() => cmd('attest', 'origin', 'feature'), /No passing independent review/);
+  file(templatePath, template);
+  file('other-requirements', 'Different requirements.');
+  cmd('register', 'origin', 'feature', 'main', join(home, 'other-requirements'), id);
+  assert.throws(() => cmd('attest', 'origin', 'feature'), /No passing independent review/);
+  cmd('register', 'origin', 'feature', 'main', join(home, 'requirements'), id);
+  assert.equal(cmd('attest', 'origin', 'feature'), attested);
+  // A review against another base does not attest the retargeted change.
+  git('--git-dir=' + remote, 'update-ref', 'refs/heads/retargeted', git('--git-dir=' + remote, 'rev-parse', 'main'));
+  cmd('register', 'origin', 'feature', 'retargeted', join(home, 'requirements'), id);
+  assert.throws(() => cmd('attest', 'origin', 'feature'), /No passing independent review/);
+  cmd('register', 'origin', 'feature', 'main', join(home, 'requirements'), id);
+  git('--git-dir=' + remote, 'update-ref', '-d', 'refs/heads/retargeted');
+  const stateRoot = join(home, '.local/state/nixkit/pre-push-review');
+  const decisions = join(stateRoot, readdirSync(stateRoot)[0], 'decisions');
+  const passing = readdirSync(decisions).map(name => JSON.parse(readFileSync(join(decisions, name), 'utf8')))
+    .find(receipt => receipt.passed && receipt.identity.includes(git('rev-parse', 'HEAD')));
+  const conflicting = join(decisions, 'f'.repeat(64));
+  writeFileSync(conflicting, JSON.stringify({ ...passing, reviewer: 'gpt-6.2-astra' }));
+  assert.throws(() => cmd('attest', 'origin', 'feature'), /Ambiguous independent reviews/);
+  rmSync(conflicting);
+  assert.throws(() => cmd('attest', 'origin', 'unregistered'), /Register the requirements/);
   git('push', 'origin', 'feature');
   assert.equal(readFileSync(join(home, 'calls'), 'utf8'), 'call\ncall\ncall\n');
   const flags = readFileSync(join(home, 'flags'), 'utf8').split('\n');
@@ -196,7 +226,7 @@ exec "$FIXTURE_GIT" "$@"
       toolUseResult: { filePath: nativePath, originalFile: 'one\n', oldString: 'one', newString: 'new', replaceAll: true, userModified: false } }
   ];
   const claudeFile = '.claude/projects/fixture/' + claudeId + '.jsonl';
-  const writeTranscript = () => file(claudeFile, rows.map(row => JSON.stringify({ ...row, sessionId: claudeId, timestamp: time })).join('\n'));
+  const writeTranscript = () => file(claudeFile, rows.map(row => JSON.stringify({ timestamp: time, ...row, sessionId: claudeId })).join('\n'));
   writeTranscript();
   file('src/one', 'new\n');
   git('add', 'one');
@@ -210,6 +240,42 @@ exec "$FIXTURE_GIT" "$@"
   rows[1].toolUseResult.userModified = false;
   writeTranscript();
   git('push', 'origin', 'continued');
+  // Newer Claude Code records omit originalFile; the exact edit replays on the reconstructed content.
+  const later = new Date(Date.parse(time) + 1000).toISOString();
+  const omitted = (id, oldString, newString, replaceAll = false) => [
+    { type: 'assistant', timestamp: later, message: { model: 'claude-sonnet-5-5', content: [{ type: 'tool_use', name: 'Edit', id, input: { file_path: nativePath } }] } },
+    { type: 'user', timestamp: later, message: { content: [{ type: 'tool_result', tool_use_id: id }] },
+      toolUseResult: { filePath: nativePath, originalFile: null, oldString, newString, replaceAll, userModified: false } }
+  ];
+  rows.push(...omitted('missing', 'absent', 'newer'));
+  writeTranscript();
+  file('src/one', 'newer\n');
+  git('add', 'one');
+  git('commit', '-m', 'omitted original');
+  assert.throws(() => git('push', 'origin', 'continued'), /Unattributed Claude pre-edit content/);
+  rows.splice(-2, 2, ...omitted('present', 'new', 'newer'));
+  writeTranscript();
+  git('push', 'origin', 'continued');
+  // An ambiguous single replacement fails closed; replaceAll replays every occurrence.
+  rows.push(...omitted('ambiguous', 'e', 'a'));
+  writeTranscript();
+  file('src/one', 'nawer\n');
+  git('add', 'one');
+  git('commit', '-m', 'ambiguous edit');
+  assert.throws(() => git('push', 'origin', 'continued'), /Unattributed Claude pre-edit content/);
+  rows.splice(-2, 2, ...omitted('every', 'e', 'a', true));
+  writeTranscript();
+  file('src/one', 'nawar\n');
+  git('add', 'one');
+  git('commit', '--amend', '-m', 'replace every occurrence');
+  git('push', 'origin', 'continued');
+  // A replayable edit cannot vouch for an unobserved change beside it: the replayed tree must equal the head tree.
+  rows.push(...omitted('beside', 'nawar', 'final'));
+  writeTranscript();
+  file('src/one', 'final\nunobserved\n');
+  git('add', 'one');
+  git('commit', '-m', 'edit beside an unobserved change');
+  assert.throws(() => git('push', 'origin', 'continued'), /evidence does not cover/);
   git('switch', 'feature');
   git('--git-dir=' + remote, 'update-ref', 'refs/heads/main', git('rev-list', '--max-parents=0', 'HEAD'));
   file('src/unobserved', 'outside session\n');
