@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assessment, review } from '../skills/pre-push-review/reviewer.mjs';
+import { assessment, openCodeAssessment, review } from '../skills/pre-push-review/reviewer.mjs';
 
 const response = (model, text, result = text) => [
   { type: 'assistant', message: { model, content: [{ type: 'text', text }] } },
@@ -15,12 +15,49 @@ test('requires an unambiguous passing upstream verdict and a different actual mo
     response('claude-sonnet-5-5', good.replace('Yes', 'With fixes')),
     response('claude-sonnet-5-5', good, 'different final output'),
     response('claude-sonnet-5-5', good).slice(0, 1),
+    [{ type: 'assistant', message: { model: 'claude-sonnet-5-5', content: [
+      { type: 'tool_use', name: 'Bash' }, { type: 'text', text: good }
+    ] } }, response('claude-sonnet-5-5', good).at(-1)],
     response('unknown', good),
     response('claude-sonnet-5-5', good + '\nReady to merge? No, unresolved data loss'),
     response('claude-sonnet-5-5', good + '\n**Ready to merge:** No')
   ]) assert.throws(() => assessment(events, ['gpt-6.2-astra']));
   assert.throws(() => assessment(response('claude-sonnet-5-5', good), ['anthropic/claude-sonnet-5-5']));
   assert.throws(() => assessment(response('claude-sonnet-5-5', good), []));
+});
+
+test('requires OpenCode to attest the prompt, model, allowed tools and final verdict', () => {
+  const prompt = 'Review this exact patch';
+  const model = { id: 'deepseek-v4-pro', providerID: 'opencode-go' };
+  const evidence = {
+    info: { id: 'ses_123', model, outcome: 'succeeded' },
+    messages: [
+      { type: 'user', text: prompt, files: [] },
+      { type: 'assistant', agent: 'nixkit-review', model, finish: 'stop', content: [{ type: 'text', text: good }] },
+      { type: 'idle', outcome: 'succeeded' }
+    ]
+  };
+  const builders = ['gpt-6.2-sol'];
+  assert.equal(openCodeAssessment(evidence, builders, 'ses_123', prompt).model, 'deepseek-v4-pro');
+  assert.throws(() => openCodeAssessment(evidence, ['deepseek-v4-pro'], 'ses_123', prompt), /ineligible/);
+  assert.throws(() => openCodeAssessment(evidence, builders, 'ses_other', prompt), /did not complete/);
+  assert.throws(() => openCodeAssessment(evidence, builders, 'ses_123', 'different patch'), /prompt/);
+  for (const change of [
+    output => { output.messages[1].model.providerID = 'local'; },
+    output => { output.messages[1].agent = 'build'; },
+    output => { output.messages[1].content.push({ type: 'tool', name: 'shell' }); },
+    output => { output.messages[1].finish = 'length'; },
+    output => { output.messages.at(-1).outcome = 'failed'; }
+  ]) {
+    const changed = structuredClone(evidence);
+    // The session summary and assistant identities are independently validated.
+    changed.messages[1].model = { ...model };
+    change(changed);
+    assert.throws(() => openCodeAssessment(changed, builders, 'ses_123', prompt));
+  }
+  const rejection = structuredClone(evidence);
+  rejection.messages[1].content[0].text = good.replace('Yes', 'With fixes');
+  assert.throws(() => openCodeAssessment(rejection, builders, 'ses_123', prompt), { rejected: true });
 });
 
 import { execFileSync } from 'node:child_process';
@@ -186,5 +223,79 @@ exec "$FIXTURE_GIT" "$@"
 });
 
 test('all modeled reviewer families excluded blocks before inference', async () => {
-  await assert.rejects(review('unused', ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']), /No eligible/);
+  await assert.rejects(review('unused', [
+    'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'deepseek-v4-pro', 'opencode/deepseek-v4.1-flash-free'
+  ]), /No eligible/);
+});
+
+test('provider outages can fall back to OpenCode Go and then Flash Free, but a rejection cannot', t => {
+  const bin = mkdtempSync(join(tmpdir(), 'nixkit-review-bin-'));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  const env = { ...process.env, PATH: bin + ':' + process.env.PATH };
+  const run = () => execFileSync(process.execPath, ['--input-type=module', '-e',
+    `import { review } from ${JSON.stringify(new URL('../skills/pre-push-review/reviewer.mjs', import.meta.url).href)};
+      console.log((await review('review prompt', ['gpt-6.2-sol'])).model)`
+  ], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const model = { id: 'deepseek-v4-pro', providerID: 'opencode-go' };
+  const evidence = JSON.stringify({
+    info: { id: 'ses_test', outcome: 'succeeded', model },
+    messages: [
+      { type: 'user', text: 'review prompt', files: [] },
+      { type: 'assistant', model, agent: 'nixkit-review', finish: 'stop', content: [{ type: 'text', text: good }] },
+      { type: 'idle', outcome: 'succeeded' }
+    ]
+  });
+  const flashEvidence = evidence.replaceAll('deepseek-v4-pro', 'deepseek-v4.1-flash-free').replaceAll('opencode-go', 'opencode');
+  writeFileSync(join(bin, 'opencode'), `#!/bin/sh
+case "$2:$3" in
+  run:--archived)
+    test "$(cat)" = 'review prompt' || exit 1
+    test "$OPENCODE_CONFIG" = "$XDG_CONFIG_HOME/opencode.json" || exit 1
+    case "$*" in
+      *opencode-go/deepseek-v4-pro)
+        if test -e '${join(bin, 'go-limit')}'; then
+          printf '%s\\n' '{"type":"step_start","sessionID":"ses_quota"}' '{"type":"error","sessionID":"ses_quota","error":{"type":"provider.go-limit","status":429}}'
+          exit 1
+        fi ;;
+      *opencode/deepseek-v4.1-flash-free)
+        test -e '${join(bin, 'go-limit')}' || exit 3 ;;
+      *) exit 3 ;;
+    esac
+    printf '%s\\n' '{"type":"step_finish","sessionID":"ses_test","part":{"reason":"stop"}}' ;;
+  session:export)
+    if test -e '${join(bin, 'go-limit')}'; then
+      cat <<'JSON'
+${flashEvidence}
+JSON
+    else
+      cat <<'JSON'
+${evidence}
+JSON
+    fi
+    ;;
+  session:delete) exit 0 ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o755 });
+  const claude = (events, status) => writeFileSync(join(bin, 'claude'), `#!/bin/sh
+cat >/dev/null
+cat <<'JSON'
+${events.map(event => JSON.stringify(event)).join('\n')}
+JSON
+exit ${status}
+`, { mode: 0o755 });
+  const quota = "You've hit your 5-hour limit";
+  claude([
+    { type: 'system', subtype: 'init' },
+    { type: 'rate_limit_event' },
+    { type: 'assistant', error: 'rate_limit', message: { model: '<synthetic>', content: [{ type: 'text', text: quota }] } },
+    { type: 'result', is_error: true, result: quota }
+  ], 1);
+  assert.equal(run().trim(), 'deepseek-v4-pro');
+  writeFileSync(join(bin, 'go-limit'), '');
+  assert.equal(run().trim(), 'deepseek-v4.1-flash');
+  claude(response('claude-sonnet-5-5', good.replace('Yes', 'No')), 0);
+  assert.throws(run, /Review requires attention/);
+  claude([{ type: 'result', is_error: true, result: 'Malformed reply' }], 1);
+  assert.throws(run, /Claude review failed/);
 });
