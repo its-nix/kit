@@ -308,13 +308,13 @@ test('canonical skills have one source and portable dependency routing', () => {
   for (const dependency of adaptedSkills) assert.ok(workflow.includes(dependency));
 });
 
-test('the plugin exposes only the nine canonical bundled skill names', () => {
+test('the plugin exposes only the eleven canonical bundled skill names', () => {
   const plugin = JSON.parse(fs.readFileSync(path.join(repository, '.codex-plugin/plugin.json'), 'utf8'));
   const root = path.resolve(repository, plugin.skills);
   const bundled = fs.readdirSync(root, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && fs.existsSync(path.join(root, entry.name, 'SKILL.md')))
     .map((entry) => entry.name).sort();
-  assert.deepEqual(bundled, [...expectedSkills, 'pre-push-review', 'self-review', 'watch'].sort());
+  assert.deepEqual(bundled, [...expectedSkills, 'orchestration', 'pre-push-review', 'self-review', 'watch'].sort());
   for (const name of bundled) {
     const document = fs.readFileSync(path.join(root, name, 'SKILL.md'), 'utf8');
     assert.match(document, new RegExp(`^name: ${name}$`, 'm'));
@@ -335,7 +335,7 @@ test('first-party knowledge source selects only two reviewed packages at one imm
     assert.equal(fs.existsSync(path.join(skillsDirectory, name)), false, 'do not create a second source canon');
   }
   assert.deepEqual(sources.filter((source) => Object.hasOwn(source, 'local')), [
-    { local: 'skills', skills: ['watch', 'self-review', 'pre-push-review'] },
+    { local: 'skills', skills: ['watch', 'self-review', 'pre-push-review', 'orchestration'] },
   ]);
 });
 
@@ -386,7 +386,7 @@ test('STE explanation skill uses the reviewed upstream package', () => {
   assert.equal(sources.filter((source) => source.skills.includes('ste-explain')).length, 1);
 });
 
-test('one self source pins commit 1 and the catalog selects 80 globally unique names', () => {
+test('one self source pins commit 1 and the catalog selects 81 globally unique names', () => {
   const localSources = sources.filter((source) => source.repo === 'its-nix/kit');
   assert.equal(localSources.length, 1);
   assert.equal(localSources[0].ref, snapshotCommit);
@@ -396,6 +396,6 @@ test('one self source pins commit 1 and the catalog selects 80 globally unique n
   assert.notEqual(localSources[0].ref, head, 'self source must pin snapshot commit 1, not commit 2/HEAD');
 
   const selected = sources.flatMap((source) => source.skills);
-  assert.equal(selected.length, 80);
-  assert.equal(new Set(selected).size, 80, 'all 80 selected skill names must be globally unique');
+  assert.equal(selected.length, 81);
+  assert.equal(new Set(selected).size, 81, 'all 81 selected skill names must be globally unique');
 });

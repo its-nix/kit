@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
@@ -107,6 +107,18 @@ async function run([action, remote, branch, base, requirements, ...sessions]) {
     const ref = 'refs/heads/' + branch;
     const head = command(['rev-parse', '--verify', ref]);
     await check(urlFor(remote), ref, head, '0'.repeat(head.length));
+  } else if (action === 'attest') {
+    // Print the passing review of the branch head as one line for the PR description and launch receipts.
+    const url = urlFor(remote);
+    const ref = 'refs/heads/' + branch;
+    const head = command(['rev-parse', '--verify', ref]);
+    const decisions = join(state, 'decisions');
+    const passed = (existsSync(decisions) ? readdirSync(decisions) : []).filter(name => /^[a-f0-9]{64}$/.test(name))
+      .map(name => load(join(decisions, name))).filter(receipt => receipt.passed === true)
+      .map(receipt => ({ reviewer: receipt.reviewer, identity: JSON.parse(receipt.identity) }))
+      .find(({ identity }) => identity[1] === url && identity[2] === ref && identity[5] === head);
+    if (!passed) throw new Error('No passing independent review for ' + head + '; run review first');
+    console.log('Independent-review: APPROVE by ' + passed.reviewer + ' at ' + head + ' builders=' + passed.identity[6].join(','));
   } else if (action === 'pre-push') {
     const url = branch;
     const input = readFileSync(0, 'utf8');
@@ -149,7 +161,7 @@ async function run([action, remote, branch, base, requirements, ...sessions]) {
     writeFileSync(temp, wrapper, { flag: 'wx', mode: 0o755 });
     chmodSync(temp, 0o755);
     renameSync(temp, path);
-  } else throw new Error('Expected install, register or pre-push');
+  } else throw new Error('Expected install, register, review, attest or pre-push');
 }
 try { await run(process.argv.slice(2)); } catch (error) {
   console.error('NixKit pre-push review: ' + error.message);

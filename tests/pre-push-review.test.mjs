@@ -132,8 +132,12 @@ cat "$HOME/response"
   assert.throws(() => git('--git-dir=' + remote, 'rev-parse', '--verify', 'refs/heads/feature'));
   verdict('Yes');
   assert.throws(() => cmd('review', 'origin', 'feature'), /previous independent review/i);
+  assert.throws(() => cmd('attest', 'origin', 'feature'), /No passing independent review/);
   add('fix-one');
+  assert.throws(() => cmd('attest', 'origin', 'feature'), /No passing independent review/);
   cmd('review', 'origin', 'feature');
+  assert.equal(cmd('attest', 'origin', 'feature'),
+    'Independent-review: APPROVE by claude-sonnet-5-5 at ' + git('rev-parse', 'HEAD') + ' builders=gpt-6.2-sol');
   git('push', 'origin', 'feature');
   assert.equal(readFileSync(join(home, 'calls'), 'utf8'), 'call\ncall\ncall\n');
   const flags = readFileSync(join(home, 'flags'), 'utf8').split('\n');
