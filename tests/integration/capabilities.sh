@@ -192,7 +192,7 @@ from apps.api_tokens.models import APIToken
 token = APIToken.objects.create(user=User.objects.get(email="admin@example.test"), label="validate")
 token.add_permissions(["org:admin", "team:admin", "project:admin", "event:read"])
 print(token.token)' 2>/dev/null | tail -1)"
-gt_api() { curl -sf -H "Authorization: Bearer $token" -H 'Content-Type: application/json' "$@"; }
+gt_api() { curl -s --fail-with-body -H "Authorization: Bearer $token" -H 'Content-Type: application/json' "$@"; }
 gt_api -X POST "localhost:$gt_port/api/0/organizations/" -d '{"name":"validate"}' >/dev/null
 gt_api -X POST "localhost:$gt_port/api/0/organizations/validate/teams/" -d '{"slug":"app"}' >/dev/null
 gt_api -X POST "localhost:$gt_port/api/0/teams/validate/app/projects/" -d '{"name":"app","platform":"javascript-sveltekit"}' >/dev/null
@@ -218,8 +218,9 @@ stop_app() { kill "$app_pid"; wait "$app_pid" 2>/dev/null || true; app_pid=""; }
 # Total events across the project's issues.
 events() { issues | jq '[.[].count | tonumber] | add // 0'; }
 fail_once SENTRY_DSN="$dsn"
-# Keep the app up until the event arrives, so its send is not cut short.
-for _ in $(seq 60); do [ "$(events)" = 1 ] && break; sleep 1; done
+# Keep the app up until the event arrives, so its send is not cut short, and time the arrival.
+latency=0
+while [ "$(events)" != 1 ] && [ "$latency" -lt 60 ]; do sleep 1; latency=$((latency + 1)); done
 stop_app
 test "$(events)" = 1
 issue="$(issues | jq -er '.[] | select(.title == "Error: nixkit error-tracking check") | .id')"
@@ -229,8 +230,9 @@ gt_api "localhost:$gt_port/api/0/issues/$issue/events/latest/" | jq -e --arg url
   and ([.entries[] | select(.type == "exception") | .data.values[0].stacktrace.frames[-1]
         | select(.filename == "app:///src/routes/error-check/+server.ts" and .function == "GET")] | length == 1)' >/dev/null
 # Without a DSN the same failure must add no event, against a backend that just proved it ingests one.
+# Wait three times the measured arrival time, and at least 30 seconds, before concluding nothing came.
 fail_once SENTRY_DSN=
-sleep 10
+sleep $((latency * 3 > 30 ? latency * 3 : 30))
 stop_app
 test "$(events)" = 1
 echo "GlitchTip recorded the route error with its frame; nothing was sent without a DSN"
