@@ -1,7 +1,7 @@
 {
   "name": "nixkit",
-  "version": "0.2.0",
-  "description": "NixKit's shared skills for product decisions, domain modeling, specifications, and agent handoffs.",
+  "version": "0.3.0",
+  "description": "NixKit's shared skills for product decisions, specifications, agent handoffs, and a catalog of reusable venture capabilities.",
   "author": {
     "name": "its-nix",
     "url": "https://github.com/its-nix"
@@ -19,14 +19,15 @@
   "interface": {
     "displayName": "NixKit",
     "shortDescription": "Structured product and agent workflows",
-    "longDescription": "Skills-only workflows for interrogating ideas, resolving design decisions, modeling domains, writing implementation-ready specifications, and agent handoffs.",
+    "longDescription": "Skills-only workflows for interrogating ideas, resolving design decisions, modeling domains, writing implementation-ready specifications, agent handoffs, and finding the existing capability for a venture need.",
     "developerName": "its-nix",
     "category": "Productivity",
     "websiteURL": "https://github.com/its-nix/kit",
     "defaultPrompt": [
       "Grill this business idea with NixKit.",
       "Turn our resolved decisions into a spec.",
-      "Use NixKit to take this idea to an MVP."
+      "Use NixKit to take this idea to an MVP.",
+      "Which NixKit capabilities do I need to launch this product?"
     ]
   }
 }
