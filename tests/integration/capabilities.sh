@@ -171,7 +171,8 @@ docker network create "$gt_net" >/dev/null
 docker run -d --name "$gt_pg" --network "$gt_net" -e POSTGRES_PASSWORD=localonly -e POSTGRES_DB=glitchtip \
   "$glitchtip_postgres_image" -c max_locks_per_transaction=512 >/dev/null
 # Over TCP, so the check skips the socket-only server the image runs during initialization.
-until docker exec "$gt_pg" pg_isready -h 127.0.0.1 -U postgres -d glitchtip >/dev/null 2>&1; do sleep 1; done
+for _ in $(seq 60); do docker exec "$gt_pg" pg_isready -h 127.0.0.1 -U postgres -d glitchtip >/dev/null 2>&1 && break; sleep 1; done
+docker exec "$gt_pg" pg_isready -h 127.0.0.1 -U postgres -d glitchtip >/dev/null
 DATABASE_URL="postgres://postgres:localonly@$gt_pg:5432/glitchtip" GLITCHTIP_SECRET_KEY="$(openssl rand -hex 32)"
 GLITCHTIP_DOMAIN="http://localhost:$gt_port" GLITCHTIP_PORT="$gt_port"
 DEFAULT_FROM_EMAIL=glitchtip@example.test EMAIL_URL=consolemail://
@@ -181,7 +182,9 @@ gt="$(eval "${line/docker run -d/docker run -d --network $gt_net}")"
 for _ in $(seq 120); do curl -sf "localhost:$gt_port/api/0/" >/dev/null && break; sleep 1; done
 curl -sf "localhost:$gt_port/api/0/" >/dev/null
 docker exec -e DJANGO_SUPERUSER_EMAIL=admin@example.test -e DJANGO_SUPERUSER_PASSWORD="$(openssl rand -hex 16)" \
-  "$gt" ./manage.py createsuperuser --noinput >/dev/null 2>&1
+  "$gt" ./manage.py createsuperuser --noinput >/dev/null
+# GlitchTip allows sign-up while it has no user; the catalog line closes it once the first one exists.
+curl -sf "localhost:$gt_port/api/settings/" | jq -e '.enableUserRegistration == false' >/dev/null
 # A throwaway API token from Django's shell stands in for a person creating the project in the UI.
 token="$(docker exec "$gt" ./manage.py shell -c '
 from apps.users.models import User
