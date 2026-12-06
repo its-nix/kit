@@ -12,10 +12,12 @@ work="${1:-$(mktemp -d)}"
 mkdir -p "$work"
 work="$(cd "$work" && pwd)"
 pg=nixkit-validate-pg mail=nixkit-validate-mail stripe=nixkit-validate-stripe
-pg_port=55433 smtp_port=51026 mail_port=58026 stripe_port=12112 app_port=4174
+gt_pg=nixkit-validate-glitchtip-pg gt_net=nixkit-validate-glitchtip
+pg_port=55433 smtp_port=51026 mail_port=58026 stripe_port=12112 app_port=4174 gt_port=58000 error_port=4176
 postgres_image=postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+glitchtip_postgres_image=postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
 meabeclick_commit=03f382072ed19901a1d9c71d327cea0943d767b8
-preview_pid=""
+preview_pid="" app_pid="" gt=""
 
 # The pinned version or install command of a cataloged tool, so the checks cannot drift from the claims.
 tool() { jq -er --arg name "$1" --arg field "$2" 'first(.capabilities[].tools[] | select(.name == $name) | .[$field])' "$catalog"; }
@@ -35,8 +37,10 @@ scripts="$kit/.agents/skills/market-research/scripts"
 
 cleanup() {
   [ -n "$preview_pid" ] && kill "$preview_pid" 2>/dev/null || true
+  [ -n "$app_pid" ] && kill "$app_pid" 2>/dev/null || true
   $browser close >/dev/null 2>&1 || true
-  docker rm -f "$pg" "$mail" "$stripe" >/dev/null 2>&1 || true
+  docker rm -fv "$pg" "$mail" "$stripe" "$gt_pg" $gt >/dev/null 2>&1 || true
+  docker network rm "$gt_net" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 step() { printf '\n== %s\n' "$*"; }
@@ -160,6 +164,79 @@ mv .env.keys "$work/env.keys"
 without_key="$($dotenvx run -q -f .env.production -- node -p 'process.env.API_TOKEN' 2>/dev/null)"
 case "$without_key" in encrypted:*) ;; *) echo "decrypted without the key" >&2; exit 1 ;; esac
 echo "decrypts only with the key"
+
+step "error-tracking: @sentry/sveltekit $(v @sentry/sveltekit) reports a server error to GlitchTip $(v GlitchTip)"
+# After the scanners and Lighthouse, so the SDK changes neither the audited lockfile nor the measured build.
+docker network create "$gt_net" >/dev/null
+docker run -d --name "$gt_pg" --network "$gt_net" -e POSTGRES_PASSWORD=localonly -e POSTGRES_DB=glitchtip \
+  "$glitchtip_postgres_image" -c max_locks_per_transaction=512 >/dev/null
+# Over TCP, so the check skips the socket-only server the image runs during initialization.
+for _ in $(seq 60); do docker exec "$gt_pg" pg_isready -h 127.0.0.1 -U postgres -d glitchtip >/dev/null 2>&1 && break; sleep 1; done
+docker exec "$gt_pg" pg_isready -h 127.0.0.1 -U postgres -d glitchtip >/dev/null
+DATABASE_URL="postgres://postgres:localonly@$gt_pg:5432/glitchtip" GLITCHTIP_SECRET_KEY="$(openssl rand -hex 32)"
+GLITCHTIP_DOMAIN="http://localhost:$gt_port" GLITCHTIP_PORT="$gt_port"
+DEFAULT_FROM_EMAIL=glitchtip@example.test EMAIL_URL=consolemail://
+# The catalog's own line, joined to the network that reaches its Postgres.
+line="$(tool GlitchTip usage)"
+gt="$(eval "${line/docker run -d/docker run -d --network $gt_net}")"
+for _ in $(seq 120); do curl -sf "localhost:$gt_port/api/0/" >/dev/null && break; sleep 1; done
+curl -sf "localhost:$gt_port/api/0/" >/dev/null
+docker exec -e DJANGO_SUPERUSER_EMAIL=admin@example.test -e DJANGO_SUPERUSER_PASSWORD="$(openssl rand -hex 16)" \
+  "$gt" ./manage.py createsuperuser --noinput >/dev/null
+# GlitchTip allows sign-up while it has no user; the catalog line closes it once the first one exists.
+curl -sf "localhost:$gt_port/api/settings/" | jq -e '.enableUserRegistration == false' >/dev/null
+# A throwaway API token from Django's shell stands in for a person creating the project in the UI.
+token="$(docker exec "$gt" ./manage.py shell -c '
+from apps.users.models import User
+from apps.api_tokens.models import APIToken
+token = APIToken.objects.create(user=User.objects.get(email="admin@example.test"), label="validate")
+token.add_permissions(["org:admin", "team:admin", "project:admin", "event:read"])
+print(token.token)' 2>/dev/null | tail -1)"
+gt_api() { curl -s --fail-with-body -H "Authorization: Bearer $token" -H 'Content-Type: application/json' "$@"; }
+gt_api -X POST "localhost:$gt_port/api/0/organizations/" -d '{"name":"validate"}' >/dev/null
+gt_api -X POST "localhost:$gt_port/api/0/organizations/validate/teams/" -d '{"slug":"app"}' >/dev/null
+gt_api -X POST "localhost:$gt_port/api/0/teams/validate/app/projects/" -d '{"name":"app","platform":"javascript-sveltekit"}' >/dev/null
+dsn="$(gt_api "localhost:$gt_port/api/0/projects/validate/app/keys/" | jq -er '.[0].dsn.public')"
+issues() { gt_api "localhost:$gt_port/api/0/projects/validate/app/issues/"; }
+
+cd "$work/app"
+line="$(tool @sentry/sveltekit install)"; eval "$line"
+npm_pinned @sentry/sveltekit
+cp "$kit/tests/integration/fixtures/instrumentation.server.ts" src/instrumentation.server.ts
+cp "$kit/tests/integration/fixtures/hooks.server.ts" src/hooks.server.ts
+mkdir -p src/routes/error-check
+cp "$kit/tests/integration/fixtures/error-route.server.ts" src/routes/error-check/+server.ts
+npm run build >build.log 2>&1
+# Start the built server with the given environment and request the failing route; stop_app ends it.
+fail_once() {
+  env "$@" PORT="$error_port" ORIGIN="http://localhost:$error_port" node --env-file=.env build >>error-app.log 2>&1 &
+  app_pid=$!
+  for _ in $(seq 30); do curl -s -o /dev/null "localhost:$error_port" && break; sleep 1; done
+  test "$(curl -s -o /dev/null -w '%{http_code}' "localhost:$error_port/error-check")" = 500
+}
+stop_app() { kill "$app_pid"; wait "$app_pid" 2>/dev/null || true; app_pid=""; }
+# Total events across the project's issues.
+events() { issues | jq '[.[].count | tonumber] | add // 0'; }
+fail_once SENTRY_DSN="$dsn"
+# Keep the app up until the event arrives, so its send is not cut short, and time the arrival.
+sent=$SECONDS
+while [ "$(events)" != 1 ] && [ $((SECONDS - sent)) -lt 60 ]; do sleep 1; done
+latency=$((SECONDS - sent))
+stop_app
+test "$(events)" = 1
+issue="$(issues | jq -er '.[] | select(.title == "Error: nixkit error-tracking check") | .id')"
+gt_api "localhost:$gt_port/api/0/issues/$issue/events/latest/" | jq -e --arg url "http://localhost:$error_port/error-check" '
+  ([.tags[] | select(.key == "environment") | .value] == ["production"])
+  and ([.entries[] | select(.type == "request") | .data.url] == [$url])
+  and ([.entries[] | select(.type == "exception") | .data.values[0].stacktrace.frames[-1]
+        | select(.filename == "app:///src/routes/error-check/+server.ts" and .function == "GET")] | length == 1)' >/dev/null
+# Without a DSN the same failure must add no event, against a backend that just proved it ingests one.
+# Wait three times the measured arrival time, and at least 30 seconds, before concluding nothing came.
+fail_once SENTRY_DSN=
+sleep $((latency * 3 > 30 ? latency * 3 : 30))
+stop_app
+test "$(events)" = 1
+echo "GlitchTip recorded the route error with its frame; nothing was sent without a DSN"
 
 step "saas-starter: next-forge $(v next-forge) scaffold and workspace tests"
 cd "$work"
