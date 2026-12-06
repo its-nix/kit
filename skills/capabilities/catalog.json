@@ -178,7 +178,7 @@
       "summary": "Plan keywords by buyer stage, fix technical SEO and Core Web Vitals, and measure with Lighthouse. Paid keyword volume data (Ahrefs, Semrush, DataForSEO) is optional and needs the venture's own key.",
       "skills": ["seo", "content-strategy", "core-web-vitals"],
       "tools": [
-        { "name": "Lighthouse", "version": "13.7.0", "status": "verified", "usage": "npx lighthouse@13.7.0 https://example.com --only-categories=seo,performance --chrome-flags=--headless=new --output=json --output-path=lighthouse.json", "docs": "https://developer.chrome.com/docs/lighthouse" }
+        { "name": "Lighthouse", "version": "13.7.0", "status": "verified", "note": "set URL to the page first", "usage": "npx lighthouse@13.7.0 \"$URL\" --only-categories=seo,performance --chrome-flags=--headless=new --output=json --output-path=lighthouse.json --quiet", "docs": "https://developer.chrome.com/docs/lighthouse" }
       ],
       "inputs": ["Site URL", "Seed topics and the product-marketing context", "Search Console property when available"],
       "outputs": ["Keyword clusters mapped to buyer stage and page", "Technical SEO fixes (titles, canonical tags, structured data, sitemap)", "Lighthouse SEO and performance scores"],
@@ -248,7 +248,7 @@
       "id": "cross-model-review",
       "area": "quality",
       "title": "Independent cross-model code review",
-      "summary": "Every push is reviewed by a different model family than the one that wrote it, against the real requirements, and the PR carries an attestation line that CI can check.",
+      "summary": "Every push is reviewed against the real requirements by a model other than the one that wrote it, and the PR carries an attestation line that CI can check. Review by another vendor's model is the stronger standard. The current gate tries another Claude tier first for Claude-built changes (Sonnet for Opus) and falls back to a DeepSeek model through OpenCode, so same-vendor review is the default path today.",
       "skills": ["pre-push-review", "requesting-code-review", "receiving-code-review", "self-review"],
       "tools": [
         { "name": "pre-push-review gate", "status": "verified", "usage": "node <pre-push-review>/gate.mjs review origin <branch>", "docs": "https://github.com/its-nix/kit/blob/main/skills/pre-push-review/SKILL.md" }
@@ -257,7 +257,7 @@
       "outputs": ["Local review receipt bound to the pushed commits", "Independent-review attestation line for the PR description"],
       "prerequisites": ["The pre-push-review hook installed from a pinned NixKit release", "Claude Code, or OpenCode with a DeepSeek fallback, for the reviewer"],
       "example": "node <pre-push-review>/gate.mjs begin origin feat/x main requirements.md claude:<session-id>; implement; git push; node <pre-push-review>/gate.mjs attest origin feat/x and paste the line into the PR.",
-      "validation": { "status": "verified", "evidence": "tests/pre-push-review.test.mjs exercises the gate (family exclusion, receipts, attestation) in this repository's CI on every pull request. 2026-12-06: the gate excluded the Claude builder family and its reviewer blocked the first pushes of this catalog with important findings, among them an unsafe backup pipe, incomplete install output, payments and email never exercised, a tool validated at a different version than pinned, per-capability labels that overstated tool coverage, and a brittle test. Each was fixed and reviewed again before the pull request opened." }
+      "validation": { "status": "verified", "evidence": "tests/pre-push-review.test.mjs exercises the gate (builder-model exclusion, receipts, attestation) in this repository's CI on every pull request, and the hook runs the review on each push from a managed clone." }
     },
     {
       "id": "critical-flow-tests",
@@ -328,8 +328,8 @@
       "skills": ["semgrep"],
       "tools": [
         { "name": "gitleaks", "version": "8.30.1", "status": "verified", "usage": "docker run --rm -v \"$PWD:/src\" zricethezav/gitleaks:v8.30.1 git --redact /src", "docs": "https://github.com/gitleaks/gitleaks" },
-        { "name": "Semgrep", "version": "1.188.0", "status": "verified", "usage": "docker run --rm -v \"$PWD:/src\" -w /src semgrep/semgrep:1.188.0 semgrep scan --config p/javascript --config p/typescript --config p/secrets --metrics off --sarif -o semgrep.sarif", "docs": "https://semgrep.dev/docs/" },
-        { "name": "OSV-Scanner", "version": "2.7.1", "status": "verified", "usage": "docker run --rm -v \"$PWD:/src\" ghcr.io/google/osv-scanner:v2.7.1 scan source --lockfile /src/package-lock.json", "docs": "https://google.github.io/osv-scanner/" }
+        { "name": "Semgrep", "version": "1.188.0", "status": "verified", "usage": "docker run --rm -v \"$PWD:/src\" -w /src semgrep/semgrep:1.188.0 semgrep scan --config p/javascript --config p/typescript --config p/secrets --exclude node_modules --exclude .svelte-kit --exclude build --metrics off --error --sarif -o semgrep.sarif", "docs": "https://semgrep.dev/docs/" },
+        { "name": "OSV-Scanner", "version": "2.7.1", "status": "verified", "usage": "docker run --rm -v \"$PWD:/src\" ghcr.io/google/osv-scanner:v2.7.1 scan source --format json --lockfile /src/package-lock.json > osv.json", "docs": "https://google.github.io/osv-scanner/" }
       ],
       "inputs": ["Repository path or diff", "Lockfiles"],
       "outputs": ["SARIF and JSON findings", "Triaged list: fix, accept with reason, or false positive"],

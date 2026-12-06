@@ -55,8 +55,8 @@ rm -rf app
 # Run the catalog's own lines, as `capability.mjs install launch-saas` prints them.
 # The sv line scaffolds the app and leaves the shell in it; the npm pins hold sv's range-resolved add-ons.
 export npm_config_yes=true
-eval "$(tool sv usage)"
-for name in better-auth @playwright/test drizzle-kit "stripe (Node SDK)" nodemailer; do eval "$(tool "$name" install)"; done
+line="$(tool sv usage)"; eval "$line"
+for name in better-auth @playwright/test drizzle-kit "stripe (Node SDK)" nodemailer; do line="$(tool "$name" install)"; eval "$line"; done
 npm_pinned better-auth
 npm_pinned @playwright/test
 npm_pinned drizzle-kit
@@ -131,24 +131,25 @@ echo "restored users and refused the failed dump"
 
 step "security-audit: gitleaks $(v gitleaks), Semgrep $(v Semgrep), OSV-Scanner $(v OSV-Scanner)"
 git init -q && git add -A && git -c user.name=validate -c user.email=validate@example.test commit -qm init
-docker run --rm -v "$PWD:/src" "zricethezav/gitleaks:v$(v gitleaks)" git --redact /src
-docker run --rm -v "$PWD:/src" -w /src "semgrep/semgrep:$(v Semgrep)" semgrep scan --config p/javascript \
-  --config p/typescript --config p/secrets --exclude node_modules --exclude .svelte-kit --exclude build --metrics off --error
+# Run the catalog's own usage lines, so a changed catalog command is what gets exercised.
+# Capture each line first: a failed lookup inside eval "$(...)" would be ignored by set -e.
+line="$(tool gitleaks usage)"; eval "$line"
+line="$(tool Semgrep usage)"; eval "$line"
+line="$(tool OSV-Scanner usage)"
 # Exit 1 means vulnerabilities were found; any other failure is a scanner error. The starter is expected
 # to report exactly the esbuild dev-server advisory that drizzle-kit pulls in.
 osv=0
-docker run --rm -v "$PWD:/src" "ghcr.io/google/osv-scanner:v$(v OSV-Scanner)" scan source --format json \
-  --lockfile /src/package-lock.json > "$work/osv.json" || osv=$?
+eval "$line" || osv=$?
 [ "$osv" -le 1 ] || exit "$osv"
-test "$(jq -r '[.results[].packages[].vulnerabilities[].id] | unique | join(",")' "$work/osv.json")" = GHSA-67mh-4wv8-2f99
+test "$(jq -r '[.results[].packages[].vulnerabilities[].id] | unique | join(",")' osv.json)" = GHSA-67mh-4wv8-2f99
 echo "OSV-Scanner found only the expected esbuild advisory"
 
 step "seo: Lighthouse $(v Lighthouse) against the starter"
-npx --yes "lighthouse@$(v Lighthouse)" "http://localhost:$app_port/" --only-categories=seo,performance \
-  --chrome-flags=--headless=new --output=json --output-path="$work/lighthouse.json" --quiet
-jq -r '"seo=\(.categories.seo.score) performance=\(.categories.performance.score)"' "$work/lighthouse.json"
+URL="http://localhost:$app_port/"
+line="$(tool Lighthouse usage)"; eval "$line"
+jq -r '"seo=\(.categories.seo.score) performance=\(.categories.performance.score)"' lighthouse.json
 # The bare starter scores SEO 0.82 (no title or meta description); fail on a broken run, not on that gap.
-jq -e '.categories.seo.score >= 0.8 and .categories.performance.score >= 0.9' "$work/lighthouse.json" >/dev/null
+jq -e '.categories.seo.score >= 0.8 and .categories.performance.score >= 0.9' lighthouse.json >/dev/null
 
 dotenvx="npx --yes @dotenvx/dotenvx@$(v dotenvx)"
 step "deployment: dotenvx $(v dotenvx) encrypts and decrypts an environment file"

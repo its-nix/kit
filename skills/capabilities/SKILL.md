@@ -7,7 +7,7 @@ description: Use when starting or extending a Nix venture and you need to find, 
 
 NixKit's capability catalog maps each recurring business need to the mature skills, open-source tools and templates that already solve it. Check it before you write custom infrastructure, growth tooling or quality checks. It selects and composes providers; it adds no runtime or framework.
 
-[catalog.json](catalog.json) is the single source. Each capability lists its area, the NixKit skills that carry the method, the pinned tools or templates that do the work, its inputs, outputs, prerequisites, a practical example and how it was validated. Recipes name tested compositions.
+[catalog.json](catalog.json) is the single source. Each capability lists its area, the NixKit skills that carry the method, the pinned tools or templates that do the work, its inputs, outputs, prerequisites, a practical example and how it was validated. Recipes name compositions of capabilities; they are not tested as a whole, so check each capability's status.
 
 ## Find
 

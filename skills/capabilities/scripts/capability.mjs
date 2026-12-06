@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 if (Number(process.versions.node.split('.')[0]) < 22) fail(`capability.mjs needs Node 22 or newer; this is ${process.version}`);
-const catalogPath =path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))), 'catalog.json');
+const catalogPath = path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))), 'catalog.json');
 const catalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
 const byId = new Map(catalog.capabilities.map((capability) => [capability.id, capability]));
 const recipes = new Map(catalog.recipes.map((recipe) => [recipe.id, recipe]));
@@ -92,7 +92,7 @@ function install(ids) {
   const skills = [...new Set(selected.flatMap((capability) => capability.skills))];
   const tools = selected.flatMap((capability) => capability.tools);
   const label = (tool) => `# ${tool.name}${tool.version ? ` ${tool.version}` : ''} [${tool.status}]${tool.note ? `: ${tool.note}` : ''}`;
-  const toolLines = [...new Set(tools.map((tool) => (tool.install ? `${label(tool)}\n${tool.install}` : `#   ${tool.name}: ${tool.usage}`)))];
+  const toolLines = [...new Set(tools.map((tool) => (tool.install ? `${label(tool)}\n${tool.install}` : `#   ${tool.name}${tool.note ? ` (${tool.note})` : ''}: ${tool.usage}`)))];
   const withStatus = (status) => [...new Set(tools.filter((tool) => tool.status === status).map((tool) => tool.name))];
   console.log(`# Validation: ${selected.map((capability) => `${capability.id}=${capability.validation.status}`).join(', ')}`);
   if (withStatus('pinned').length) console.log(`# Not yet exercised, check before relying on: ${withStatus('pinned').join(', ')}`);
