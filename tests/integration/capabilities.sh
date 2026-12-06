@@ -39,7 +39,7 @@ cleanup() {
   [ -n "$preview_pid" ] && kill "$preview_pid" 2>/dev/null || true
   [ -n "$app_pid" ] && kill "$app_pid" 2>/dev/null || true
   $browser close >/dev/null 2>&1 || true
-  docker rm -f "$pg" "$mail" "$stripe" "$gt_pg" $gt >/dev/null 2>&1 || true
+  docker rm -fv "$pg" "$mail" "$stripe" "$gt_pg" $gt >/dev/null 2>&1 || true
   docker network rm "$gt_net" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -219,8 +219,9 @@ stop_app() { kill "$app_pid"; wait "$app_pid" 2>/dev/null || true; app_pid=""; }
 events() { issues | jq '[.[].count | tonumber] | add // 0'; }
 fail_once SENTRY_DSN="$dsn"
 # Keep the app up until the event arrives, so its send is not cut short, and time the arrival.
-latency=0
-while [ "$(events)" != 1 ] && [ "$latency" -lt 60 ]; do sleep 1; latency=$((latency + 1)); done
+sent=$SECONDS
+while [ "$(events)" != 1 ] && [ $((SECONDS - sent)) -lt 60 ]; do sleep 1; done
+latency=$((SECONDS - sent))
 stop_app
 test "$(events)" = 1
 issue="$(issues | jq -er '.[] | select(.title == "Error: nixkit error-tracking check") | .id')"
