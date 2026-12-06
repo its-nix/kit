@@ -98,12 +98,34 @@ async function check(url, ref, head, old) {
   }
 }
 
-async function run([action, remote, branch, base, requirements, ...sessions]) {
+// `--since=<ISO time>` bounds the evidence to records at or after that time. It can only remove evidence:
+// replay must still rebuild the outgoing tree exactly, so earlier unreplayable records stop mattering
+// without letting unproven bytes through.
+export function sinceOption(args) {
+  const unknown = args.find(arg => arg.startsWith('-') && !arg.startsWith('--since='));
+  if (unknown) throw new Error('Unknown option ' + unknown + '; pass the start time as --since=<UTC ISO time>');
+  const options = args.filter(arg => arg.startsWith('--since='));
+  if (options.length > 1) throw new Error('Pass --since at most once');
+  if (!options.length) return undefined;
+  const value = options[0].slice('--since='.length);
+  // Require an exact round trip, so rollover dates such as February 31 or 24:00 are refused, not shifted.
+  const normalized = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(value) ? value.replace('Z', '.000Z') : value;
+  const parsed = new Date(normalized);
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(normalized) || Number.isNaN(parsed.getTime()) ||
+      parsed.toISOString() !== normalized)
+    throw new Error('--since must be a UTC ISO time such as 2026-12-05T11:59:14.046Z');
+  return normalized;
+}
+
+async function run([action, remote, branch, base, requirements, ...rest]) {
   if (action === 'register' || action === 'begin') {
+    const sessions = rest.filter(arg => !arg.startsWith('--since='));
+    const explicit = sinceOption(rest);
     if (!sessions.length || !requirements || !base) throw new Error('Expected remote, branch, base, requirements file and session IDs');
+    if (action === 'begin' && explicit) throw new Error('begin starts the evidence now; use register for --since');
     git(['check-ref-format', 'refs/heads/' + branch]);
     const file = specFile(urlFor(remote), 'refs/heads/' + branch);
-    const since = action === 'begin' ? new Date().toISOString() : (existsSync(file) ? load(file).since : null);
+    const since = action === 'begin' ? new Date().toISOString() : explicit ?? (existsSync(file) ? load(file).since : null);
     if (action === 'begin' && command(['status', '--porcelain']))
       throw new Error('Begin the implementation session with a clean checkout');
     save(file, { since, base, worktree: realpathSync(command(['rev-parse', '--show-toplevel'])), requirements: readFileSync(requirements, 'utf8'), sessions });
