@@ -365,3 +365,72 @@ exit ${status}
   claude([{ type: 'result', is_error: true, result: 'Malformed reply' }], 1);
   assert.throws(run, /Claude review failed/);
 });
+
+test('register --since bounds the evidence to records at or after that time', t => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'nixkit-since-test-')));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const src = join(home, 'src');
+  const gate = fileURLToPath(new URL('../skills/pre-push-review/gate.mjs', import.meta.url));
+  for (const path of ['src', 'bin', '.agents/skills/requesting-code-review', '.codex/sessions'])
+    mkdirSync(join(home, path), { recursive: true });
+  const env = { ...process.env, HOME: home, PATH: join(home, 'bin') + ':' + process.env.PATH, GIT_CONFIG_NOSYSTEM: '1' };
+  delete env.CODEX_HOME;
+  delete env.CLAUDE_CONFIG_DIR;
+  const run = (binary, args) => execFileSync(binary, args, { cwd: src, env, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+  const git = (...args) => run('git', args);
+  const cmd = (...args) => run(process.execPath, [gate, ...args]);
+  const file = (path, content, mode) => writeFileSync(join(home, path), content, { mode });
+  file('.agents/skills/requesting-code-review/code-reviewer.md', 'Review [DESCRIPTION] [BASE_SHA]..[HEAD_SHA] against [PLAN_OR_REQUIREMENTS]');
+  file('bin/claude', '#!/bin/sh\ncat >/dev/null\ncat "$HOME/response"\n', 0o755);
+  file('response', response('claude-sonnet-5-5', '**Ready to merge?** Yes').map(row => JSON.stringify(row)).join('\n'));
+  file('requirements', 'Add the requested fixture.');
+  git('init', '-b', 'main');
+  git('config', 'user.name', 'fixture');
+  git('config', 'user.email', 'fixture@localhost');
+  file('src/base', 'base\n');
+  git('add', 'base');
+  git('commit', '-m', 'base');
+  git('init', '--bare', join(home, 'remote.git'));
+  git('remote', 'add', 'origin', join(home, 'remote.git'));
+  git('push', 'origin', 'main');
+  git('switch', '-c', 'feature');
+  file('src/one', 'one\n');
+  git('add', 'one');
+  git('commit', '-m', 'one');
+  const id = '00000000-0000-0000-0000-000000000005';
+  const change = (timestamp, edit) => ({ type: 'event_msg', timestamp, payload: { type: 'item_completed',
+    item: { type: 'FileChange', status: 'completed', changes: { [join(src, 'one')]: edit } } } });
+  // An earlier edit of the same path that no longer applies, then the edit that produced the commit.
+  file('.codex/sessions/rollout-test-' + id + '.jsonl', [
+    { type: 'session_meta', payload: { id, model_provider: 'openai' } },
+    { type: 'turn_context', payload: { model: 'gpt-6.2-sol' } },
+    change('2026-12-06T00:00:01.000Z', { type: 'update', unified_diff: '@@ -1 +1 @@\n-gone\n+x\n' }),
+    change('2026-12-06T00:00:02.000Z', { type: 'add', content: 'one\n' }),
+  ].map(row => JSON.stringify(row)).join('\n'));
+  const requirements = join(home, 'requirements');
+
+  const failure = action => {
+    try { action(); } catch (error) { return String(error.stderr); }
+    assert.fail('expected a refusal');
+  };
+  cmd('register', 'origin', 'feature', 'main', requirements, id);
+  // The stale earlier record no longer applies to the base.
+  assert.match(failure(() => cmd('review', 'origin', 'feature')), /git --no-replace-objects --literal-pathspecs apply/);
+  for (const bad of [['--since=yesterday'], ['--since=2026-02-31T00:00:00Z'], ['--since=2026-12-05T24:00:00Z'],
+    ['--since=2026-12-06T00:00:02.000Z', '--since=2026-12-06T00:00:03.000Z'], ['--since', '2026-12-06T00:00:02.000Z']])
+    assert.match(failure(() => cmd('register', 'origin', 'feature', 'main', requirements, id, ...bad)), /--since/);
+  // A bound after the producing record leaves no evidence for the commit, so the push still blocks.
+  cmd('register', 'origin', 'feature', 'main', requirements, id, '--since=2026-12-06T00:00:03Z');
+  assert.match(failure(() => cmd('review', 'origin', 'feature')), /does not cover the outgoing tree/);
+  assert.throws(() => cmd('begin', 'origin', 'feature', 'main', requirements, id, '--since=2026-12-06T00:00:02.000Z'), /use register/);
+
+  cmd('register', 'origin', 'feature', 'main', requirements, id, '--since=2026-12-06T00:00:02.000Z');
+  const state = join(home, '.local/state/nixkit/pre-push-review');
+  const saved = readdirSync(state, { recursive: true }).filter(path => path.includes('requirements/'))
+    .map(path => JSON.parse(readFileSync(join(state, path), 'utf8')));
+  assert.deepEqual(saved.map(entry => [entry.since, entry.sessions]), [['2026-12-06T00:00:02.000Z', [id]]]);
+  cmd('review', 'origin', 'feature');
+  // A later register without --since keeps the bound.
+  cmd('register', 'origin', 'feature', 'main', requirements, id);
+  cmd('review', 'origin', 'feature');
+});
