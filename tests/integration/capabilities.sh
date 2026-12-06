@@ -204,25 +204,32 @@ cp "$kit/tests/integration/fixtures/hooks.server.ts" src/hooks.server.ts
 mkdir -p src/routes/error-check
 cp "$kit/tests/integration/fixtures/error-route.server.ts" src/routes/error-check/+server.ts
 npm run build >build.log 2>&1
-# Start the built server with the given environment, request the failing route, then stop it.
+# Start the built server with the given environment and request the failing route; stop_app ends it.
 fail_once() {
   env "$@" PORT="$error_port" ORIGIN="http://localhost:$error_port" node --env-file=.env build >>error-app.log 2>&1 &
   app_pid=$!
-  until curl -s -o /dev/null "localhost:$error_port"; do sleep 1; done
+  for _ in $(seq 30); do curl -s -o /dev/null "localhost:$error_port" && break; sleep 1; done
   test "$(curl -s -o /dev/null -w '%{http_code}' "localhost:$error_port/error-check")" = 500
-  sleep 3
-  kill "$app_pid"; wait "$app_pid" 2>/dev/null || true; app_pid=""
 }
-fail_once SENTRY_DSN=
-test "$(issues | jq length)" = 0
+stop_app() { kill "$app_pid"; wait "$app_pid" 2>/dev/null || true; app_pid=""; }
+# Total events across the project's issues.
+events() { issues | jq '[.[].count | tonumber] | add // 0'; }
 fail_once SENTRY_DSN="$dsn"
-for _ in $(seq 30); do [ "$(issues | jq length)" = 1 ] && break; sleep 1; done
+# Keep the app up until the event arrives, so its send is not cut short.
+for _ in $(seq 60); do [ "$(events)" = 1 ] && break; sleep 1; done
+stop_app
+test "$(events)" = 1
 issue="$(issues | jq -er '.[] | select(.title == "Error: nixkit error-tracking check") | .id')"
 gt_api "localhost:$gt_port/api/0/issues/$issue/events/latest/" | jq -e --arg url "http://localhost:$error_port/error-check" '
   ([.tags[] | select(.key == "environment") | .value] == ["production"])
   and ([.entries[] | select(.type == "request") | .data.url] == [$url])
   and ([.entries[] | select(.type == "exception") | .data.values[0].stacktrace.frames[-1]
         | select(.filename == "app:///src/routes/error-check/+server.ts" and .function == "GET")] | length == 1)' >/dev/null
+# Without a DSN the same failure must add no event, against a backend that just proved it ingests one.
+fail_once SENTRY_DSN=
+sleep 10
+stop_app
+test "$(events)" = 1
 echo "GlitchTip recorded the route error with its frame; nothing was sent without a DSN"
 
 step "saas-starter: next-forge $(v next-forge) scaffold and workspace tests"
