@@ -66,7 +66,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
-test('Git push enforces native evidence, rejection, cache invalidation and existing hooks', t => {
+test('Git push reviews the diff, excludes contributing models, rejects, invalidates the cache and chains hooks', t => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'nixkit-push-test-')));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const src = join(home, 'src');
@@ -83,7 +83,7 @@ test('Git push enforces native evidence, rejection, cache invalidation and exist
   const file = (path, content, mode) => writeFileSync(join(home, path), content, { mode });
   file('.agents/skills/requesting-code-review/code-reviewer.md', 'Review [DESCRIPTION] [BASE_SHA]..[HEAD_SHA] against [PLAN_OR_REQUIREMENTS]');
   file('bin/claude', `#!/bin/sh
-cat >/dev/null
+cat > "$HOME/prompt"
 printf '%s\n' "$@" > "$HOME/flags"
 test -z "$TEST_PARENT_SECRET" && test -f one && test ! -d .git || exit 8
 echo call >> "$HOME/calls"
@@ -111,17 +111,14 @@ cat "$HOME/response"
   cmd('install');
   cmd('install');
   const id = '00000000-0000-0000-0000-000000000001';
-  const records = [{ type: 'session_meta', payload: { id, model_provider: 'openai' } },
-    { type: 'turn_context', payload: { model: 'gpt-6.2-sol' } }];
+  const records = [{ type: 'session_meta', timestamp: '2026-12-06T00:00:00.000Z', payload: { id, model_provider: 'openai' } },
+    { type: 'turn_context', timestamp: '2026-12-06T00:00:00.000Z', payload: { model: 'gpt-6.2-sol' } }];
   function add(name) {
     file('src/' + name, name + '\n');
     git('--literal-pathspecs', 'add', '--', name);
     git('commit', '-m', name);
-    records.push({ type: 'event_msg', timestamp: new Date().toISOString(),
-      payload: { type: 'item_completed', item: { type: 'FileChange', status: 'completed',
-        changes: { [join(src, name)]: { type: 'add', content: name + '\n' } } } } });
-    file('.codex/sessions/rollout-test-' + id + '.jsonl', records.map(row => JSON.stringify(row)).join('\n'));
   }
+  file('.codex/sessions/rollout-test-' + id + '.jsonl', records.map(row => JSON.stringify(row)).join('\n'));
   file('requirements', 'Add the requested fixtures.');
   add('one');
   cmd('register', 'origin', 'feature', 'main', join(home, 'requirements'), id);
@@ -211,79 +208,119 @@ exec "$FIXTURE_GIT" "$@"
   assert.throws(() => git('push', 'origin', 'feature:refs/heads/other', 'feature:refs/heads/third'), /Register the requirements/);
   assert.throws(() => git('--git-dir=' + remote, 'rev-parse', '--verify', 'refs/heads/other'));
   assert.match(readFileSync(join(home, 'hook-input'), 'utf8'), /refs\/heads\/feature/);
-  // Reuse the native transcript on the next branch after the original work is in main.
+  // Reuse the sessions on the next branch after the original work is in main.
   const previousTip = git('rev-parse', 'HEAD');
   git('--git-dir=' + remote, 'update-ref', 'refs/heads/main', previousTip);
   git('switch', '-c', 'continued');
   const claudeId = '00000000-0000-0000-0000-000000000002';
   cmd('begin', 'origin', 'continued', 'main', join(home, 'requirements'), id, 'claude:' + claudeId);
   mkdirSync(join(home, '.claude/projects/fixture'), { recursive: true });
-  const time = new Date().toISOString();
-  const nativePath = join(src, 'one');
-  const rows = [
-    { type: 'assistant', message: { model: 'claude-sonnet-5-5', content: [{ type: 'tool_use', name: 'Edit', id: 'edit', input: { file_path: nativePath } }] } },
-    { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'edit' }] },
-      toolUseResult: { filePath: nativePath, originalFile: 'one\n', oldString: 'one', newString: 'new', replaceAll: true, userModified: false } }
-  ];
   const claudeFile = '.claude/projects/fixture/' + claudeId + '.jsonl';
-  const writeTranscript = () => file(claudeFile, rows.map(row => JSON.stringify({ timestamp: time, ...row, sessionId: claudeId })).join('\n'));
-  writeTranscript();
-  file('src/one', 'new\n');
-  git('add', 'one');
-  git('commit', '-m', 'continue');
+  const spoke = (model, timestamp) => ({ type: 'assistant', sessionId: claudeId, timestamp, message: { model, content: [] } });
+  // Claude Code keeps a subagent's transcript in <session-id>/subagents/agent-<agent-id>.jsonl.
+  const subagentFile = '.claude/projects/fixture/' + claudeId + '/subagents/agent-a1.jsonl';
+  mkdirSync(join(home, '.claude/projects/fixture', claudeId, 'subagents'), { recursive: true });
+  const writeTranscript = (...rows) => file(claudeFile, rows.map(row => JSON.stringify(row)).join('\n'));
+  const later = new Date(Date.now() + 60000).toISOString();
+  // The Codex session chose its model in a turn that began before `begin` and kept working after it.
+  file('.codex/sessions/rollout-test-' + id + '.jsonl', [...records, { type: 'response_item', timestamp: later, payload: { type: 'function_call' } }]
+    .map(row => JSON.stringify(row)).join('\n'));
+  // A large change made by a shell command, not by any native edit tool.
+  run('sh', ['-c', "yes 'generated by a shell command' | head -n 1500 > big.txt"]);
+  git('add', 'big.txt');
+  git('commit', '-m', 'shell edit');
+  // Messages before `begin` do not count, and a registered session without a readable model blocks.
+  writeTranscript(spoke('claude-sonnet-5-5', '2020-01-01T00:00:00.000Z'));
+  assert.throws(() => git('push', 'origin', 'continued'), /No readable model in session claude:/);
+  writeTranscript(spoke('claude-sonnet-5-5', later));
   verdict('Yes'); // same Claude model must block even when it returns a pass
   assert.throws(() => git('push', 'origin', 'continued'), /ineligible reviewer/);
   verdict('Yes', 'claude-opus-5-5');
-  rows[1].toolUseResult.userModified = true;
-  writeTranscript();
-  assert.throws(() => git('push', 'origin', 'continued'), /evidence does not cover/);
-  rows[1].toolUseResult.userModified = false;
-  writeTranscript();
   git('push', 'origin', 'continued');
-  // Newer Claude Code records omit originalFile; the exact edit replays on the reconstructed content.
-  const later = new Date(Date.parse(time) + 1000).toISOString();
-  const omitted = (id, oldString, newString, replaceAll = false) => [
-    { type: 'assistant', timestamp: later, message: { model: 'claude-sonnet-5-5', content: [{ type: 'tool_use', name: 'Edit', id, input: { file_path: nativePath } }] } },
-    { type: 'user', timestamp: later, message: { content: [{ type: 'tool_result', tool_use_id: id }] },
-      toolUseResult: { filePath: nativePath, originalFile: null, oldString, newString, replaceAll, userModified: false } }
-  ];
-  rows.push(...omitted('missing', 'absent', 'newer'));
-  writeTranscript();
-  file('src/one', 'newer\n');
-  git('add', 'one');
-  git('commit', '-m', 'omitted original');
-  assert.throws(() => git('push', 'origin', 'continued'), /Unattributed Claude pre-edit content/);
-  rows.splice(-2, 2, ...omitted('present', 'new', 'newer'));
-  writeTranscript();
-  git('push', 'origin', 'continued');
-  // An ambiguous single replacement fails closed; replaceAll replays every occurrence.
-  rows.push(...omitted('ambiguous', 'e', 'a'));
-  writeTranscript();
-  file('src/one', 'nawer\n');
-  git('add', 'one');
-  git('commit', '-m', 'ambiguous edit');
-  assert.throws(() => git('push', 'origin', 'continued'), /Unattributed Claude pre-edit content/);
-  rows.splice(-2, 2, ...omitted('every', 'e', 'a', true));
-  writeTranscript();
-  file('src/one', 'nawar\n');
-  git('add', 'one');
-  git('commit', '--amend', '-m', 'replace every occurrence');
-  git('push', 'origin', 'continued');
-  // A replayable edit cannot vouch for an unobserved change beside it: the replayed tree must equal the head tree.
-  rows.push(...omitted('beside', 'nawar', 'final'));
-  writeTranscript();
-  file('src/one', 'final\nunobserved\n');
-  git('add', 'one');
-  git('commit', '-m', 'edit beside an unobserved change');
-  assert.throws(() => git('push', 'origin', 'continued'), /evidence does not cover/);
+  const prompt = readFileSync(join(home, 'prompt'), 'utf8');
+  assert.ok(prompt.includes('+++ b/big.txt') && prompt.includes('+generated by a shell command'));
+  const reviews = () => readFileSync(join(home, 'calls'), 'utf8').split('\n').length - 1;
+  const count = reviews();
+  const modelFlag = () => { const flags = readFileSync(join(home, 'flags'), 'utf8').split('\n'); return flags[flags.indexOf('--model') + 1]; };
+  assert.equal(modelFlag(), 'opus');
+  // The same models and head reuse the review. Another contributing model changes the identity and is excluded.
+  cmd('review', 'origin', 'continued');
+  assert.equal(reviews(), count);
+  // The extra model comes from a subagent on another family, which must be excluded as well.
+  file(subagentFile, JSON.stringify({ ...spoke('claude-opus-5-5', later), isSidechain: true }));
+  verdict('Yes', 'claude-opus-5-5');
+  assert.throws(() => cmd('review', 'origin', 'continued'), /ineligible reviewer/);
+  assert.equal(reviews(), count + 1);
+  assert.equal(modelFlag(), 'haiku');
+  verdict('Yes', 'claude-haiku-5-5');
+  cmd('review', 'origin', 'continued');
+  assert.equal(reviews(), count + 2);
+  assert.match(cmd('attest', 'origin', 'continued'), /by claude-haiku-5-5 at \w+ builders=claude-opus-5-5,claude-sonnet-5-5,gpt-6\.2-sol$/);
+  // attest also needs the models the sessions report now to equal the reviewed ones.
+  const another = '.claude/projects/fixture/' + claudeId + '/subagents/agent-a2.jsonl';
+  file(another, JSON.stringify({ ...spoke('claude-haiku-5-5', later), isSidechain: true }));
+  assert.throws(() => cmd('attest', 'origin', 'continued'), /contributing models changed since that review/);
+  rmSync(join(home, another));
+  assert.match(cmd('attest', 'origin', 'continued'), /builders=claude-opus-5-5,claude-sonnet-5-5,gpt-6\.2-sol$/);
+  // A changed head starts a fresh review.
+  run('sh', ['-c', "echo more >> big.txt"]);
+  git('commit', '-am', 'more');
+  cmd('review', 'origin', 'continued');
+  assert.equal(reviews(), count + 3);
   git('switch', 'feature');
   git('--git-dir=' + remote, 'update-ref', 'refs/heads/main', git('rev-list', '--max-parents=0', 'HEAD'));
+  verdict('Yes');
   file('src/unobserved', 'outside session\n');
   git('add', 'unobserved');
   git('commit', '-m', 'unobserved');
-  assert.throws(() => git('push', 'origin', 'feature'), /evidence does not cover/);
+  git('push', 'origin', 'feature'); // reviewed from the diff, whatever made it
   git('push', 'origin', ':refs/heads/feature');
   assert.throws(() => git('--git-dir=' + remote, 'rev-parse', '--verify', 'refs/heads/feature'));
+  // Branches that start at the feature tip, against a remote base at that tip.
+  git('switch', '-c', 'tip');
+  git('--git-dir=' + remote, 'update-ref', 'refs/heads/tip', git('rev-parse', 'HEAD'));
+  const branch = name => {
+    git('switch', '-c', name, 'tip');
+    cmd('register', 'origin', name, 'tip', join(home, 'requirements'), id);
+  };
+  // An empty commit and commits that cancel out have no net change and say so.
+  branch('empty');
+  git('commit', '--allow-empty', '-m', 'nothing');
+  assert.throws(() => cmd('review', 'origin', 'empty'), /Nothing to review.*no net change/);
+  branch('cancelled');
+  add('temporary');
+  git('revert', '--no-edit', 'HEAD');
+  assert.throws(() => git('push', 'origin', 'cancelled'), /Nothing to review/);
+  // Binary, submodule and oversized changes keep their own messages.
+  branch('binary');
+  writeFileSync(join(src, 'blob.bin'), Buffer.from([0, 1, 2, 255, 0, 3]));
+  git('add', 'blob.bin');
+  git('commit', '-m', 'binary');
+  assert.throws(() => cmd('review', 'origin', 'binary'), /cannot be reviewed completely: it contains a binary patch/);
+  branch('submodule');
+  git('update-index', '--add', '--cacheinfo', '160000,' + git('rev-parse', 'HEAD') + ',vendored');
+  git('commit', '-m', 'submodule');
+  // Git settings that hide submodule changes must not hide them from the reviewer.
+  git('config', 'diff.ignoreSubmodules', 'all');
+  assert.throws(() => cmd('review', 'origin', 'submodule'), /cannot be reviewed completely: it changes a submodule/);
+  git('config', '--unset', 'diff.ignoreSubmodules');
+  branch('huge');
+  file('src/huge.txt', 'x'.repeat(250000) + '\n');
+  git('add', 'huge.txt');
+  git('commit', '-m', 'huge');
+  assert.throws(() => cmd('review', 'origin', 'huge'), /cannot be reviewed completely: the diff is over 200 KB/);
+  // A branch with a merge commit is reviewed from its net diff against the base, and its push is accepted.
+  branch('side');
+  add('side-file');
+  branch('merged');
+  add('merged-file');
+  git('merge', '--no-ff', 'side', '-m', 'merge side');
+  assert.equal(git('rev-list', '--merges', '--count', 'tip..HEAD'), '1');
+  verdict('Yes');
+  git('push', 'origin', 'merged');
+  const merged = readFileSync(join(home, 'prompt'), 'utf8');
+  assert.ok(merged.includes('+++ b/merged-file') && merged.includes('+++ b/side-file'));
+  assert.equal(git('--git-dir=' + remote, 'rev-parse', 'merged'), git('rev-parse', 'HEAD'));
   cmd('uninstall');
   assert.equal(readFileSync(join(src, '.git/hooks/pre-push'), 'utf8'), prior);
 });
@@ -366,7 +403,7 @@ exit ${status}
   assert.throws(run, /Claude review failed/);
 });
 
-test('register --since bounds the evidence to records at or after that time', t => {
+test('register --since ignores model messages before that time', t => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'nixkit-since-test-')));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const src = join(home, 'src');
@@ -382,7 +419,7 @@ test('register --since bounds the evidence to records at or after that time', t 
   const file = (path, content, mode) => writeFileSync(join(home, path), content, { mode });
   file('.agents/skills/requesting-code-review/code-reviewer.md', 'Review [DESCRIPTION] [BASE_SHA]..[HEAD_SHA] against [PLAN_OR_REQUIREMENTS]');
   file('bin/claude', '#!/bin/sh\ncat >/dev/null\ncat "$HOME/response"\n', 0o755);
-  file('response', response('claude-sonnet-5-5', '**Ready to merge?** Yes').map(row => JSON.stringify(row)).join('\n'));
+  file('response', response('claude-opus-5-5', '**Ready to merge?** Yes').map(row => JSON.stringify(row)).join('\n'));
   file('requirements', 'Add the requested fixture.');
   git('init', '-b', 'main');
   git('config', 'user.name', 'fixture');
@@ -398,14 +435,11 @@ test('register --since bounds the evidence to records at or after that time', t 
   git('add', 'one');
   git('commit', '-m', 'one');
   const id = '00000000-0000-0000-0000-000000000005';
-  const change = (timestamp, edit) => ({ type: 'event_msg', timestamp, payload: { type: 'item_completed',
-    item: { type: 'FileChange', status: 'completed', changes: { [join(src, 'one')]: edit } } } });
-  // An earlier edit of the same path that no longer applies, then the edit that produced the commit.
+  // Only the last message is at or after the bound; the earlier one used a different model.
   file('.codex/sessions/rollout-test-' + id + '.jsonl', [
-    { type: 'session_meta', payload: { id, model_provider: 'openai' } },
-    { type: 'turn_context', payload: { model: 'gpt-6.2-sol' } },
-    change('2026-12-06T00:00:01.000Z', { type: 'update', unified_diff: '@@ -1 +1 @@\n-gone\n+x\n' }),
-    change('2026-12-06T00:00:02.000Z', { type: 'add', content: 'one\n' }),
+    { type: 'session_meta', timestamp: '2026-12-06T00:00:00.000Z', payload: { id, model_provider: 'openai' } },
+    { type: 'turn_context', timestamp: '2026-12-06T00:00:01.000Z', payload: { model: 'gpt-6.2-astra' } },
+    { type: 'turn_context', timestamp: '2026-12-06T00:00:02.000Z', payload: { model: 'gpt-6.2-sol' } },
   ].map(row => JSON.stringify(row)).join('\n'));
   const requirements = join(home, 'requirements');
 
@@ -414,14 +448,12 @@ test('register --since bounds the evidence to records at or after that time', t 
     assert.fail('expected a refusal');
   };
   cmd('register', 'origin', 'feature', 'main', requirements, id);
-  // The stale earlier record no longer applies to the base.
-  assert.match(failure(() => cmd('review', 'origin', 'feature')), /git --no-replace-objects --literal-pathspecs apply/);
   for (const bad of [['--since=yesterday'], ['--since=2026-02-31T00:00:00Z'], ['--since=2026-12-05T24:00:00Z'],
     ['--since=2026-12-06T00:00:02.000Z', '--since=2026-12-06T00:00:03.000Z'], ['--since', '2026-12-06T00:00:02.000Z']])
     assert.match(failure(() => cmd('register', 'origin', 'feature', 'main', requirements, id, ...bad)), /--since/);
-  // A bound after the producing record leaves no evidence for the commit, so the push still blocks.
+  // A bound after the last message leaves the session without a readable model, so the push blocks.
   cmd('register', 'origin', 'feature', 'main', requirements, id, '--since=2026-12-06T00:00:03Z');
-  assert.match(failure(() => cmd('review', 'origin', 'feature')), /does not cover the outgoing tree/);
+  assert.match(failure(() => cmd('review', 'origin', 'feature')), /No readable model in session 0000.*since 2026-12-06T00:00:03.000Z/);
   assert.throws(() => cmd('begin', 'origin', 'feature', 'main', requirements, id, '--since=2026-12-06T00:00:02.000Z'), /use register/);
 
   cmd('register', 'origin', 'feature', 'main', requirements, id, '--since=2026-12-06T00:00:02.000Z');
@@ -430,7 +462,12 @@ test('register --since bounds the evidence to records at or after that time', t 
     .map(path => JSON.parse(readFileSync(join(state, path), 'utf8')));
   assert.deepEqual(saved.map(entry => [entry.since, entry.sessions]), [['2026-12-06T00:00:02.000Z', [id]]]);
   cmd('review', 'origin', 'feature');
+  assert.match(cmd('attest', 'origin', 'feature'), /builders=gpt-6\.2-sol$/);
   // A later register without --since keeps the bound.
   cmd('register', 'origin', 'feature', 'main', requirements, id);
   cmd('review', 'origin', 'feature');
+  // An earlier bound lets the earlier model count too, which changes the receipt.
+  cmd('register', 'origin', 'feature', 'main', requirements, id, '--since=2026-12-06T00:00:00.000Z');
+  cmd('review', 'origin', 'feature');
+  assert.match(cmd('attest', 'origin', 'feature'), /builders=gpt-6\.2-astra,gpt-6\.2-sol$/);
 });

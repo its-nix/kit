@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { git, prove } from './provenance.mjs';
+import { git, models } from './provenance.mjs';
 import { review, upstreamTemplate } from './reviewer.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -60,7 +60,7 @@ async function check(url, ref, head, old) {
   if (!/^0+$/.test(old) && old !== head && command(['merge-base', old, head]) !== old)
     throw new Error('Non-fast-forward push requires separate history review');
   if (ref === 'refs/heads/' + base.branch && old !== base.sha) throw new Error('Target matches outgoing branch without a verified previous tip');
-  const builders = prove(start, head, spec.sessions, spec.worktree, spec.since);
+  const builders = models(spec.sessions, spec.since);
   const template = upstreamTemplate();
   for (const field of ['DESCRIPTION', 'PLAN_OR_REQUIREMENTS', 'BASE_SHA', 'HEAD_SHA'])
     if (!template.includes('[' + field + ']')) throw new Error('Unsupported upstream template: missing ' + field);
@@ -71,10 +71,11 @@ async function check(url, ref, head, old) {
     console.error('Reused independent review for ' + head);
     return;
   }
-  const diff = git(['log', '--reverse', '--format=commit %H', '--patch', '--no-ext-diff', '--no-textconv',
-    '--no-color', '--binary', start + '..' + head, '--']);
-  if (!diff.trim() || /^GIT binary patch$|^[-+]Subproject commit [a-f0-9]{40,64}$/m.test(diff) ||
-      Buffer.byteLength(diff) > 200000) throw new Error('Change cannot be reviewed completely with this harness input');
+  const diff = git(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--binary', '--submodule=short', '--ignore-submodules=none', '--no-relative', start, head, '--']);
+  if (!diff.trim()) throw new Error('Nothing to review: the branch has no net change against its base (empty or self-cancelling commits)');
+  if (/^GIT binary patch$/m.test(diff)) throw new Error('Change cannot be reviewed completely: it contains a binary patch');
+  if (/^[-+]Subproject commit [a-f0-9]{40,64}$/m.test(diff)) throw new Error('Change cannot be reviewed completely: it changes a submodule');
+  if (Buffer.byteLength(diff) > 200000) throw new Error('Change cannot be reviewed completely: the diff is over 200 KB');
   const prompt = template.replaceAll('[BASE_SHA]', start).replaceAll('[HEAD_SHA]', head)
     .replaceAll('[DESCRIPTION]', 'Outgoing changes for ' + ref).replaceAll('[PLAN_OR_REQUIREMENTS]', () => spec.requirements)
     + '\nReview the complete patch supplied below. Use the upstream assessment format. Put the verdict on its own line exactly as **Ready to merge?** Yes, **Ready to merge?** No, or **Ready to merge?** With fixes. Put the reasoning on another line. '
@@ -98,9 +99,8 @@ async function check(url, ref, head, old) {
   }
 }
 
-// `--since=<ISO time>` bounds the evidence to records at or after that time. It can only remove evidence:
-// replay must still rebuild the outgoing tree exactly, so earlier unreplayable records stop mattering
-// without letting unproven bytes through.
+// `--since=<ISO time>` ignores model messages before that time, for a session that did earlier work
+// with other models. It makes no difference to what is reviewed: the reviewer always reads the Git diff.
 export function sinceOption(args) {
   const unknown = args.find(arg => arg.startsWith('-') && !arg.startsWith('--since='));
   if (unknown) throw new Error('Unknown option ' + unknown + '; pass the start time as --since=<UTC ISO time>');
@@ -122,37 +122,41 @@ async function run([action, remote, branch, base, requirements, ...rest]) {
     const sessions = rest.filter(arg => !arg.startsWith('--since='));
     const explicit = sinceOption(rest);
     if (!sessions.length || !requirements || !base) throw new Error('Expected remote, branch, base, requirements file and session IDs');
-    if (action === 'begin' && explicit) throw new Error('begin starts the evidence now; use register for --since');
+    if (action === 'begin' && explicit) throw new Error('begin counts models from now; use register for --since');
     git(['check-ref-format', 'refs/heads/' + branch]);
     const file = specFile(urlFor(remote), 'refs/heads/' + branch);
     const since = action === 'begin' ? new Date().toISOString() : explicit ?? (existsSync(file) ? load(file).since : null);
     if (action === 'begin' && command(['status', '--porcelain']))
       throw new Error('Begin the implementation session with a clean checkout');
-    save(file, { since, base, worktree: realpathSync(command(['rev-parse', '--show-toplevel'])), requirements: readFileSync(requirements, 'utf8'), sessions });
+    save(file, { since, base, requirements: readFileSync(requirements, 'utf8'), sessions });
   } else if (action === 'review') {
     const ref = 'refs/heads/' + branch;
     const head = command(['rev-parse', '--verify', ref]);
     await check(urlFor(remote), ref, head, '0'.repeat(head.length));
   } else if (action === 'attest') {
     // Print the passing review of the branch head as one line for the PR description and launch receipts.
-    // Only receipts for the current registration and reviewer template count, and they must agree.
+    // Only receipts for the current registration, contributing models and reviewer template count, and they must agree.
     const url = urlFor(remote);
     const ref = 'refs/heads/' + branch;
     const registration = specFile(url, ref);
     if (!existsSync(registration)) throw new Error('Register the requirements before attesting ' + ref);
-    const { requirements, base: intended } = load(registration);
+    const { requirements, base: intended, sessions, since } = load(registration);
     const head = command(['rev-parse', '--verify', ref]);
     const base = target(url, ref, intended);
     const start = command(['merge-base', base.sha, head]);
     const template = hash(upstreamTemplate());
+    const builders = JSON.stringify(models(sessions, since));
     const decisions = join(state, 'decisions');
-    const lines = new Set((existsSync(decisions) ? readdirSync(decisions) : []).filter(name => /^[a-f0-9]{64}$/.test(name))
+    const passing = (existsSync(decisions) ? readdirSync(decisions) : []).filter(name => /^[a-f0-9]{64}$/.test(name))
       .map(name => load(join(decisions, name))).filter(receipt => receipt.passed === true)
       .map(receipt => [receipt.reviewer, parseIdentity(receipt.identity)])
       .filter(([, id]) => id.version === 3 && id.url === url && id.ref === ref && id.head === head &&
-        id.base === base.branch && id.start === start && id.requirements === requirements && id.template === template)
+        id.base === base.branch && id.start === start && id.requirements === requirements && id.template === template);
+    const lines = new Set(passing.filter(([, id]) => JSON.stringify(id.builders) === builders)
       .map(([reviewer, id]) => 'Independent-review: APPROVE by ' + reviewer + ' at ' + head + ' builders=' + id.builders.join(',')));
-    if (!lines.size) throw new Error('No passing independent review for ' + head + '; run review first');
+    if (!lines.size) throw new Error('No passing independent review for ' + head + (passing.length
+      ? '; the contributing models changed since that review (now ' + JSON.parse(builders).join(',') + '), so run review again'
+      : '; run review first'));
     if (lines.size > 1) throw new Error('Ambiguous independent reviews for ' + head + '; run review for the current base');
     console.log([...lines][0]);
   } else if (action === 'pre-push') {
