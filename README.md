@@ -64,7 +64,7 @@ To add a skill's principles, add one short `rules/<skill>.md`, list it in `rules
 | Web apps | Anthropic frontend-design; Stageshow product UI demos; Cook visual reference iteration; Vercel web-design-guidelines; agent-browser; web performance and Core Web Vitals; browser security and compatibility practices; technical SEO; accessibility; RTL design |
 | Current documentation | Context7 find-docs |
 | Video | First-party local-only Watch; Remotion best practices; Auto-Editor |
-| Product infrastructure | Next-forge and Svelte starters; Stripe payments; Supabase Postgres practices; Resend email practices; shadcn-svelte; Docker build and Compose patterns |
+| Product infrastructure | Next-forge and Svelte starters; Stripe's own skill (the catalog's payments use Polar); Supabase Postgres practices; Resend email practices; shadcn-svelte; Docker build and Compose patterns |
 | Growth | Product-marketing context, competitor profiling, market sizing, prospecting, cold email, and A/B testing alongside the marketing skills below |
 | Quality | Microsoft Playwright CLI; Sentry instrumentation; OpenTelemetry for Node; Trail of Bits Semgrep |
 | Knowledge and operations | Obsidian Markdown; QMD; Google Workspace Drive/Docs; Todoist CLI; technical project management; customer research, analytics, copywriting, content strategy, conversion optimization, onboarding, pricing, launches, and social content planning |

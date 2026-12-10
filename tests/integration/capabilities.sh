@@ -44,7 +44,7 @@ cleanup() {
   [ -n "$preview_pid" ] && kill "$preview_pid" 2>/dev/null || true
   [ -n "$app_pid" ] && kill "$app_pid" 2>/dev/null || true
   [ -n "$listen_pid" ] && kill "$listen_pid" 2>/dev/null || true
-  [ -n "$product" ] && polar products update "$product" --is-archived --confirm >/dev/null 2>&1 || true
+  [ -z "$product" ] || polar products update "$product" --is-archived --confirm >/dev/null || echo "archive Polar sandbox product $product by hand" >&2
   $browser close >/dev/null 2>&1 || true
   docker rm -fv "$pg" "$mail" "$gt_pg" $gt >/dev/null 2>&1 || true
   docker network rm "$gt_net" >/dev/null 2>&1 || true
@@ -105,7 +105,8 @@ cp "$kit/tests/integration/fixtures/payments-flow.e2e.ts" src/routes/payments-fl
 # The binary itself, because killing npx or a shell function would leave the listener running.
 polar_cli="$(npx --yes "--package=@polar-sh/cli@$(v "Polar CLI")" -c 'command -v polar')"
 product="$(polar products create --json --name "NixKit validate" --recurring-interval month \
-  --prices '[{"amount_type":"fixed","price_amount":1900,"price_currency":"usd"}]' | jq -er .id)"
+  --prices '[{"amount_type":"fixed","price_amount":1900,"price_currency":"usd"},{"amount_type":"fixed","price_amount":6900,"price_currency":"ils"}]' |
+  jq -er 'select([.prices[].price_currency] | sort == ["ils", "usd"]) | .id')"
 webhook_secret="$(polar webhook listen --print-secret)"
 # Outside the app, because the log shows the webhook secret and the scanners read the app.
 POLAR_ACCESS_TOKEN="$polar_token" POLAR_ENVIRONMENT=sandbox "$polar_cli" webhook listen \
