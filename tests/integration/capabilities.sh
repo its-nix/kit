@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Reproduce the catalog's "verified" capability evidence end to end, at the versions catalog.json pins.
-# Needs network, Docker, Node.js 22+, npm, pnpm, jq and Google Chrome (Lighthouse), and the
+# Needs network, Docker, Node.js 24+, npm, pnpm, jq and Google Chrome (Lighthouse), and the
 # market-research skill installed in this checkout. Not part of CI. The synthetic-monitoring step probes
 # the live https://meabeclick.com, so a site change or outage fails that step without a catalog fault.
-# Usage: bash tests/integration/capabilities.sh [WORK_DIR]
+# The payments step buys a test subscription in the Polar sandbox organization that owns the token.
+# Usage: POLAR_ACCESS_TOKEN=<sandbox token> bash tests/integration/capabilities.sh [WORK_DIR]
 set -euo pipefail
 
 kit="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -11,13 +12,16 @@ catalog="$kit/skills/capabilities/catalog.json"
 work="${1:-$(mktemp -d)}"
 mkdir -p "$work"
 work="$(cd "$work" && pwd)"
-pg=nixkit-validate-pg mail=nixkit-validate-mail stripe=nixkit-validate-stripe
+pg=nixkit-validate-pg mail=nixkit-validate-mail
 gt_pg=nixkit-validate-glitchtip-pg gt_net=nixkit-validate-glitchtip
-pg_port=55433 smtp_port=51026 mail_port=58026 stripe_port=12112 app_port=4174 gt_port=58000 error_port=4176
+pg_port=55433 smtp_port=51026 mail_port=58026 app_port=4174 gt_port=58000 error_port=4176
 postgres_image=postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
 glitchtip_postgres_image=postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
 meabeclick_commit=03f382072ed19901a1d9c71d327cea0943d767b8
-preview_pid="" app_pid="" gt=""
+preview_pid="" app_pid="" gt="" listen_pid="" product=""
+# Kept out of the environment, so only the payments step talks to Polar.
+polar_token="${POLAR_ACCESS_TOKEN:?set it to a Polar sandbox token}"
+unset POLAR_ACCESS_TOKEN
 
 # The pinned version or install command of a cataloged tool, so the checks cannot drift from the claims.
 tool() { jq -er --arg name "$1" --arg field "$2" 'first(.capabilities[].tools[] | select(.name == $name) | .[$field])' "$catalog"; }
@@ -25,12 +29,13 @@ v() { tool "$1" version; }
 # Fail unless the app resolved an npm package at the cataloged version.
 npm_pinned() { test "$(npm ls "$1" --depth=0 --json | jq -r --arg p "$1" '.dependencies[$p].version')" = "$(v "${2:-$1}")"; }
 browser="npx --yes agent-browser@$(v agent-browser)"
+polar() { POLAR_ACCESS_TOKEN="$polar_token" POLAR_ENVIRONMENT=sandbox "$polar_cli" "$@"; }
 
 # Preflight: fail before the long run when a prerequisite is missing.
 for command in docker node npm pnpm jq curl git python3 openssl; do
   command -v "$command" >/dev/null || { echo "missing prerequisite: $command" >&2; exit 1; }
 done
-[ "$(node -p 'process.versions.node.split(".")[0]')" -ge 22 ] || { echo "Node.js 22 or newer is required" >&2; exit 1; }
+[ "$(node -p 'process.versions.node.split(".")[0]')" -ge 24 ] || { echo "Node.js 24 or newer is required" >&2; exit 1; }
 docker info >/dev/null 2>&1 || { echo "Docker is not running" >&2; exit 1; }
 scripts="$kit/.agents/skills/market-research/scripts"
 [ -d "$scripts" ] || { echo "market-research is not installed: run ./install.sh --skills --skill market-research --apply first" >&2; exit 1; }
@@ -38,19 +43,20 @@ scripts="$kit/.agents/skills/market-research/scripts"
 cleanup() {
   [ -n "$preview_pid" ] && kill "$preview_pid" 2>/dev/null || true
   [ -n "$app_pid" ] && kill "$app_pid" 2>/dev/null || true
+  [ -n "$listen_pid" ] && kill "$listen_pid" 2>/dev/null || true
+  [ -n "$product" ] && polar products update "$product" --is-archived --confirm >/dev/null 2>&1 || true
   $browser close >/dev/null 2>&1 || true
-  docker rm -fv "$pg" "$mail" "$stripe" "$gt_pg" $gt >/dev/null 2>&1 || true
+  docker rm -fv "$pg" "$mail" "$gt_pg" $gt >/dev/null 2>&1 || true
   docker network rm "$gt_net" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 step() { printf '\n== %s\n' "$*"; }
 psql_app() { docker exec "$pg" psql -U postgres -d app -Atc "$1"; }
 
-step "Services: Postgres 17, Mailpit $(v Mailpit), stripe-mock $(v stripe-mock)"
+step "Services: Postgres 17, Mailpit $(v Mailpit)"
 cleanup
 docker run -d --name "$pg" -e POSTGRES_PASSWORD=localonly -e POSTGRES_DB=app -p "$pg_port:5432" "$postgres_image" >/dev/null
 docker run -d --name "$mail" -p "$smtp_port:1025" -p "$mail_port:8025" "axllent/mailpit:v$(v Mailpit)" >/dev/null
-docker run -d --name "$stripe" -p "$stripe_port:12111" "stripe/stripe-mock:v$(v stripe-mock)" >/dev/null
 until docker exec "$pg" pg_isready -U postgres -d app >/dev/null 2>&1; do sleep 1; done
 
 step "saas-starter and auth-onboarding: sv $(v sv) with Drizzle, Better Auth, Playwright and adapter-node"
@@ -60,11 +66,11 @@ rm -rf app
 # The sv line scaffolds the app and leaves the shell in it; the npm pins hold sv's range-resolved add-ons.
 export npm_config_yes=true
 line="$(tool sv usage)"; eval "$line"
-for name in better-auth @playwright/test drizzle-kit "stripe (Node SDK)" nodemailer; do line="$(tool "$name" install)"; eval "$line"; done
+for name in better-auth @playwright/test drizzle-kit @polar-sh/better-auth nodemailer; do line="$(tool "$name" install)"; eval "$line"; done
 npm_pinned better-auth
 npm_pinned @playwright/test
 npm_pinned drizzle-kit
-npm_pinned stripe "stripe (Node SDK)"
+npm_pinned @polar-sh/better-auth
 npm_pinned nodemailer
 test "$(npm ls drizzle-orm --depth=0 --json | jq -r '.dependencies["drizzle-orm"].version')" = \
   "$(tool drizzle-kit install | grep -o 'drizzle-orm@[0-9.]*' | cut -d@ -f2)"
@@ -73,9 +79,10 @@ DATABASE_URL="postgres://postgres:localonly@localhost:$pg_port/app"
 ORIGIN="http://localhost:$app_port"
 BETTER_AUTH_SECRET="$(openssl rand -base64 32)"
 EOF
-cp "$kit/tests/integration/fixtures/auth.ts" src/lib/server/auth.ts
+cp "$kit/tests/integration/fixtures/auth.ts" "$kit/tests/integration/fixtures/billing.ts" src/lib/server/
+cp "$kit/tests/integration/fixtures/billing.schema.ts" src/lib/server/db/
+echo "export * from './billing.schema';" >> src/lib/server/db/schema.ts
 cp "$kit/tests/integration/fixtures/auth-flow.e2e.ts" src/routes/auth-flow.e2e.ts
-cp "$kit/tests/integration/fixtures/payments-check.mjs" payments-check.mjs
 # The sed and the agent-browser selectors below target the sv 1.7.1 templates and Better Auth demo pages.
 sed -i.bak "s/port: 4173/port: $app_port/; s/npm run preview'/npm run preview -- --port $app_port'/" playwright.config.ts
 
@@ -90,6 +97,25 @@ test "$(psql_app "select count(*) from drizzle.__drizzle_migrations")" = 1
 step "critical-flow-tests: Playwright sign-up, sign-in and refused password"
 npx playwright install chromium
 SMTP_URL="smtp://localhost:$smtp_port" npx playwright test --reporter=line
+
+step "payments: a Polar $(v @polar-sh/better-auth) sandbox subscription opens and closes a gated route"
+mkdir -p src/routes/pro
+cp "$kit/tests/integration/fixtures/pro-route.server.ts" src/routes/pro/+server.ts
+cp "$kit/tests/integration/fixtures/payments-flow.e2e.ts" src/routes/payments-flow.e2e.ts
+# The binary itself, because killing npx or a shell function would leave the listener running.
+polar_cli="$(npx --yes "--package=@polar-sh/cli@$(v "Polar CLI")" -c 'command -v polar')"
+product="$(polar products create --json --name "NixKit validate" --recurring-interval month \
+  --prices '[{"amount_type":"fixed","price_amount":1900,"price_currency":"usd"}]' | jq -er .id)"
+webhook_secret="$(polar webhook listen --print-secret)"
+# Outside the app, because the log shows the webhook secret and the scanners read the app.
+POLAR_ACCESS_TOKEN="$polar_token" POLAR_ENVIRONMENT=sandbox "$polar_cli" webhook listen \
+  "http://localhost:$app_port/api/auth/polar/webhooks" >"$work/polar-webhooks.log" 2>&1 &
+listen_pid=$!
+for _ in $(seq 30); do grep -q Connected "$work/polar-webhooks.log" && break; sleep 1; done
+grep -q Connected "$work/polar-webhooks.log"
+POLAR_ACCESS_TOKEN="$polar_token" POLAR_WEBHOOK_SECRET="$webhook_secret" POLAR_PRODUCT_ID="$product" \
+  SMTP_URL="smtp://localhost:$smtp_port" npx playwright test payments-flow --reporter=line
+kill "$listen_pid"; listen_pid=""
 
 step "transactional-email and browser-acceptance: verification mail through nodemailer to Mailpit, driven by agent-browser"
 # Start vite directly, not through npm, so cleanup stops the process that holds the port.
@@ -113,9 +139,6 @@ $browser open "$link"
 sleep 2
 test "$(psql_app "select email_verified from \"user\" where email='$email'")" = t
 echo "email verified through the mailed link"
-
-step "payments: Stripe SDK $(v "stripe (Node SDK)") against stripe-mock"
-STRIPE_MOCK_PORT="$stripe_port" node payments-check.mjs
 
 step "database-migrations: restic $(v restic) backup, refused failed dump, restore"
 docker exec "$pg" apk add -q curl
