@@ -39,6 +39,8 @@ done
 docker info >/dev/null 2>&1 || { echo "Docker is not running" >&2; exit 1; }
 scripts="$kit/.agents/skills/market-research/scripts"
 [ -d "$scripts" ] || { echo "market-research is not installed: run ./install.sh --skills --skill market-research --apply first" >&2; exit 1; }
+polar_cli="$(npx --yes "--package=@polar-sh/cli@$(v "Polar CLI")" -c 'command -v polar')"
+polar products list --json >/dev/null || { echo "POLAR_ACCESS_TOKEN is not a working Polar sandbox token" >&2; exit 1; }
 
 cleanup() {
   [ -n "$preview_pid" ] && kill "$preview_pid" 2>/dev/null || true
@@ -102,18 +104,19 @@ step "payments: a Polar $(v @polar-sh/better-auth) sandbox subscription opens an
 mkdir -p src/routes/pro
 cp "$kit/tests/integration/fixtures/pro-route.server.ts" src/routes/pro/+server.ts
 cp "$kit/tests/integration/fixtures/payments-flow.e2e.ts" src/routes/payments-flow.e2e.ts
-# The binary itself, because killing npx or a shell function would leave the listener running.
-polar_cli="$(npx --yes "--package=@polar-sh/cli@$(v "Polar CLI")" -c 'command -v polar')"
-product="$(polar products create --json --name "NixKit validate" --recurring-interval month \
-  --prices '[{"amount_type":"fixed","price_amount":1900,"price_currency":"usd"},{"amount_type":"fixed","price_amount":6900,"price_currency":"ils"}]' |
-  jq -er 'select([.prices[].price_currency] | sort == ["ils", "usd"]) | .id')"
+created="$(polar products create --json --name "NixKit validate" --recurring-interval month \
+  --prices '[{"amount_type":"fixed","price_amount":1900,"price_currency":"usd"},{"amount_type":"fixed","price_amount":6900,"price_currency":"ils"}]')"
+product="$(jq -er .id <<<"$created")"
+jq -e '[.prices[].price_currency] | sort == ["ils", "usd"]' <<<"$created" >/dev/null
 webhook_secret="$(polar webhook listen --print-secret)"
-# Outside the app, because the log shows the webhook secret and the scanners read the app.
+# Outside WORK_DIR, because the log shows the webhook secret.
+webhook_log="$(mktemp)"
+# Not through polar(), because killing the shell that runs a function would leave the listener running.
 POLAR_ACCESS_TOKEN="$polar_token" POLAR_ENVIRONMENT=sandbox "$polar_cli" webhook listen \
-  "http://localhost:$app_port/api/auth/polar/webhooks" >"$work/polar-webhooks.log" 2>&1 &
+  "http://localhost:$app_port/api/auth/polar/webhooks" >"$webhook_log" 2>&1 &
 listen_pid=$!
-for _ in $(seq 30); do grep -q Connected "$work/polar-webhooks.log" && break; sleep 1; done
-grep -q Connected "$work/polar-webhooks.log"
+for _ in $(seq 30); do grep -q Connected "$webhook_log" && break; sleep 1; done
+grep -q Connected "$webhook_log"
 POLAR_ACCESS_TOKEN="$polar_token" POLAR_WEBHOOK_SECRET="$webhook_secret" POLAR_PRODUCT_ID="$product" \
   SMTP_URL="smtp://localhost:$smtp_port" npx playwright test payments-flow --reporter=line
 kill "$listen_pid"; listen_pid=""

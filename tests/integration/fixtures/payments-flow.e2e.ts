@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import { createHmac } from 'node:crypto';
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import { createPolar } from '@polar-sh/sdk/2026-10';
 
 const polar = createPolar({ accessToken: process.env.POLAR_ACCESS_TOKEN!, environment: 'sandbox' });
@@ -17,7 +18,25 @@ const post = (page: Page, path: string, body: object) =>
 		[path, JSON.stringify(body)]
 	);
 
-test('a customer subscribes in Polar, gets the plan, and loses it when the subscription ends', async ({ page }) => {
+// Deliver a customer state as a webhook signed with the given secret, and return the response status.
+// The request must carry no session cookie: Better Auth answers that with its own 403, before the signature check.
+const deliver = async (request: APIRequestContext, secret: string, timestamp: Date, data: object) => {
+	const body = JSON.stringify({ type: 'customer.state_changed', timestamp, data });
+	const [id, sentAt] = ['test-delivery', `${Math.floor(Date.now() / 1000)}`];
+	const signature = createHmac('sha256', secret).update(`${id}.${sentAt}.${body}`).digest('base64');
+	const response = await request.post('/api/auth/polar/webhooks', {
+		headers: {
+			'content-type': 'application/json',
+			'webhook-id': id,
+			'webhook-timestamp': sentAt,
+			'webhook-signature': `v1,${signature}`
+		},
+		data: body
+	});
+	return response.status();
+};
+
+test('a customer subscribes in Polar, gets the plan, and loses it when the subscription ends', async ({ page, request }) => {
 	test.setTimeout(240_000);
 	const pro = async () => (await page.request.get('/pro')).status();
 	expect(await pro()).toBe(401);
@@ -36,11 +55,9 @@ test('a customer subscribes in Polar, gets the plan, and loses it when the subsc
 	const customer = await polar.customers.getExternal(user.id);
 	expect(customer.email).toBe(email);
 
-	const forged = await page.request.post('/api/auth/polar/webhooks', {
-		headers: { 'webhook-id': 'forged', 'webhook-timestamp': `${Math.floor(Date.now() / 1000)}`, 'webhook-signature': 'v1,Zm9yZ2Vk' },
-		data: { type: 'customer.state_changed', timestamp: new Date().toISOString(), data: { external_id: user.id } }
-	});
-	expect(forged.status()).toBe(403);
+	const freeAt = new Date();
+	const freeState = await polar.customers.getStateExternal(user.id);
+	expect(await deliver(request, 'not the webhook secret', freeAt, freeState)).toBe(403);
 
 	const { url } = await post(page, '/checkout', { slug: 'pro', redirect: false });
 	expect(new URL(url).host).toBe('sandbox.polar.sh');
@@ -60,6 +77,9 @@ test('a customer subscribes in Polar, gets the plan, and loses it when the subsc
 
 	// Only Polar's webhook can open the route; the redirect back grants nothing.
 	await expect.poll(pro, { timeout: 60_000 }).toBe(200);
+	// The state from before the purchase, delivered late with a valid signature, must not take the plan away.
+	expect(await deliver(request, process.env.POLAR_WEBHOOK_SECRET!, freeAt, freeState)).toBe(200);
+	expect(await pro()).toBe(200);
 	const orders = await polar.orders.list({ external_customer_id: user.id });
 	expect(orders.items.map(({ paid, net_amount }) => ({ paid, net_amount }))).toEqual([{ paid: true, net_amount: 1900 }]);
 
