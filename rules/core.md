@@ -1,11 +1,6 @@
 # Nix engineering rules
 
-One rulebook for implementers and for the Nix reviewer. Implementers read it before writing code and
-check their own diff against the blocking rules before opening a PR (use the `self-review` skill).
-The reviewer enforces the same text.
-
-Every rule can be judged from a diff alone. The reviewer sees the diff and the PR description, not the
-repository, so a rule it cannot check from them does not belong here.
+Implementers and independent reviewers use the same engineering rules. Include relevant project rules in the requirements supplied to the upstream Superpowers review.
 
 - **Blocking rules (`R-n`)** are objective. A violation fails review, and the reviewer must cite the rule
   ID and the changed lines.

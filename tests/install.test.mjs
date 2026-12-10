@@ -76,11 +76,10 @@ function fixture(t, {
     }]));
     fs.writeFileSync(path.join(root, 'skills-lock.json'), `${JSON.stringify({ version: 2, skills: entries }, null, 2)}\n`);
   }
-  function mock(name, { fail = false, fetch = false, exists = false, body = '' } = {}) {
+  function mock(name, { fail = false, fetch = false, body = '' } = {}) {
     const program = `#!${process.execPath}\n` +
       `const fs = require('node:fs'); const path = require('node:path');\n` +
       `fs.appendFileSync(process.env.HARNESS_TEST_LOG, JSON.stringify({name:${JSON.stringify(name)},args:process.argv.slice(2)})+'\\n');\n` +
-      (name === 'claude' ? `if(process.argv[3]==='get')process.exit(${exists ? 0 : 1});\n` : '') +
       (fetch ? `const folder=path.join(process.cwd(),'.agents/skills/sample-skill');fs.mkdirSync(folder,{recursive:true});fs.writeFileSync(path.join(folder,'SKILL.md'),'upstream fixture');\n` : '') +
       body +
       `process.exit(${fail ? 42 : 0});\n`;
@@ -484,11 +483,11 @@ test('reviewed manifest absence fails closed before preview, commands, or mutati
 
 test('absent reviewed manifest and source fail closed before preview, commands, or mutation', (t) => {
   const f = reviewedFixture(t);
-  for (const command of ['npx', 'brew', 'codex']) f.mock(command, { fail: true });
+  for (const command of ['npx', 'brew']) f.mock(command, { fail: true });
   fs.rmSync(path.join(f.root, 'skills/snapshots.json'));
   fs.writeFileSync(path.join(f.root, 'sources.json'), '[]');
   const result = f.run([
-    '--apply', '--skills', '--tools', '--mcp', '--agent', 'codex',
+    '--apply', '--skills', '--tools', '--agent', 'codex',
   ], { HOME: f.prefix });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /reviewed snapshot manifest is required/i);
@@ -680,70 +679,17 @@ test('offline install fails clearly when a selected skill is missing', (t) => {
   assert.equal(fs.existsSync(f.prefix), false);
 });
 
-test('Grok and AGY MCP registration uses each native add command', (t) => {
+test('the retired --mcp option fails before running commands or installing skills', (t) => {
   const f = fixture(t);
-  f.mock('grok');
-  f.mock('agy');
-  const result = f.run(['--apply', '--mcp', '--agent', 'grok', '--agent', 'agy']);
-  assert.equal(result.status, 0, result.stderr);
-  const servers = [
-    ['harness-supermemory', 'https://mcp.supermemory.ai/mcp'],
-    ['harness-exa', 'https://mcp.exa.ai/mcp'],
-  ];
-  const adds = f.commands().filter((command) => command.args[1] === 'add');
-  assert.equal(adds.length, 4);
-  assert.equal(f.commands().some((command) => command.args.includes('get')), false);
-  for (const [name, url] of servers) {
-    assert.deepEqual(adds.find((command) => command.name === 'grok' && command.args.includes(name)).args,
-      ['mcp', 'add', '--transport', 'http', '--scope', 'user', name, url]);
-    assert.deepEqual(adds.find((command) => command.name === 'agy' && command.args.includes(name)).args,
-      ['mcp', 'add', '--type', 'http', name, url]);
-  }
-});
-
-test('MCP registration uses native commands for every default agent and does not fetch skills', (t) => {
-  const f = fixture(t);
-  for (const name of ['codex', 'opencode', 'pi', 'claude', 'grok', 'agy']) f.mock(name);
-  const result = f.run(['--apply', '--mcp']);
-  assert.equal(result.status, 0, result.stderr);
-  const allCommands = f.commands();
-  const commands = allCommands.filter((command) => command.args[1] === 'add');
-  assert.equal(commands.length, 12);
-  assert.equal(allCommands.filter((command) => command.args[1] === 'get').length, 2);
-  for (const name of ['codex', 'opencode', 'pi']) {
-    assert.deepEqual(commands.find((c) => c.name === name).args,
-      ['mcp', 'add', 'harness-supermemory', '--url', 'https://mcp.supermemory.ai/mcp']);
-  }
-  assert.deepEqual(commands.find((c) => c.name === 'claude').args,
-    ['mcp', 'add', '--transport', 'http', '--scope', 'user', 'harness-supermemory', 'https://mcp.supermemory.ai/mcp']);
-  assert.deepEqual(commands.find((c) => c.name === 'grok').args,
-    ['mcp', 'add', '--transport', 'http', '--scope', 'user', 'harness-supermemory', 'https://mcp.supermemory.ai/mcp']);
-  assert.deepEqual(commands.find((c) => c.name === 'agy').args,
-    ['mcp', 'add', '--type', 'http', 'harness-supermemory', 'https://mcp.supermemory.ai/mcp']);
-  for (const command of commands) assert.ok(command.args.some((arg) => ['harness-supermemory', 'harness-exa'].includes(arg)));
-});
-
-test('existing Claude MCP entries are preserved on repeat setup', (t) => {
-  const f = fixture(t); f.mock('claude', { exists: true });
-  const result = f.run(['--apply', '--mcp', '--agent', 'claude-code']);
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /already exists; preserving/);
-  assert.deepEqual(f.commands().map((command) => command.args[1]), ['get', 'get']);
-});
-
-test('native MCP command failure is not reported as successful setup', (t) => {
-  const f = fixture(t); f.mock('codex', { fail: true });
-  const result = f.run(['--apply', '--mcp', '--agent', 'codex']);
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /failed/);
-  assert.equal(f.commands().length, 1);
-});
-
-test('custom link prefixes cannot accidentally redirect MCP account configuration', (t) => {
-  const f = fixture(t); f.mock('codex');
-  const result = f.run(['--apply', '--mcp', '--agent', 'codex', '--prefix', f.prefix]);
-  assert.notEqual(result.status, 0);
+  for (const name of ['codex', 'brew', 'npm', 'uv', 'agent-browser']) f.mock(name);
+  const home = path.join(f.base, 'home');
+  fs.mkdirSync(home);
+  const result = f.run(['--apply', '--offline', '--skills', '--tools', '--mcp', '--agent', 'codex'], { HOME: home });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Unknown option: --mcp/);
   assert.deepEqual(f.commands(), []);
+  assert.deepEqual(fs.readdirSync(home), []);
+  assert.equal(fs.existsSync(path.join(f.root, '.nixkit-transaction.json')), false);
 });
 
 test('tool installation invokes pinned package versions without linking skills', (t) => {
@@ -890,21 +836,6 @@ test('invalid skill provenance blocks combined tool installation before any comm
   assert.match(result.stderr, /hash/i);
   assert.deepEqual(f.commands(), []);
   assert.equal(fs.existsSync(f.prefix), false);
-});
-
-test('invalid skill provenance blocks combined MCP setup before any command or destination change', (t) => {
-  const f = fixture(t);
-  f.mock('codex');
-  const home = path.join(f.base, 'isolated-home');
-  const lockPath = path.join(f.root, 'skills-lock.json');
-  const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-  lock.skills['sample-skill'].sha256 = '0'.repeat(64);
-  fs.writeFileSync(lockPath, JSON.stringify(lock));
-  const result = f.run(['--apply', '--offline', '--skills', '--mcp', '--agent', 'codex'], { HOME: home });
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /hash/i);
-  assert.deepEqual(f.commands(), []);
-  assert.equal(fs.existsSync(home), false);
 });
 
 test('Hermes subset preview is read-only and reports every exact pinned source-to-destination mapping', (t) => {
@@ -1074,6 +1005,18 @@ test('symlinked prefix ancestors are rejected before creating partial or outside
   assert.equal(fs.existsSync(path.join(f.root, '.nixkit-transaction.json')), false);
 });
 
+test('a failed tool command stops before skill destinations are committed', (t) => {
+  const f = fixture(t);
+  f.mock('brew', { fail: true });
+  for (const name of ['npm', 'uv', 'agent-browser']) f.mock(name);
+  const result = f.run(['--apply', '--offline', '--skills', '--tools', '--agent', 'hermes', '--prefix', f.prefix]);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /brew failed \(42\)/);
+  assert.deepEqual(f.commands().map(({ name }) => name), ['brew']);
+  assert.equal(fs.existsSync(f.prefix), false);
+  assert.equal(fs.existsSync(path.join(f.root, '.nixkit-transaction.json')), false);
+});
+
 test('cache mutation by an external tool is caught before Hermes destination commit', (t) => {
   const f = fixture(t);
   const mutation = `fs.writeFileSync(${JSON.stringify(path.join(f.skill, 'SKILL.md'))},'mutated by tool');\n`;
@@ -1083,15 +1026,6 @@ test('cache mutation by an external tool is caught before Hermes destination com
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /hash/i);
   assert.equal(fs.existsSync(path.join(f.prefix, 'skills/sample-skill')), false);
-});
-
-test('failed MCP registration occurs before skill destination commit', (t) => {
-  const f = fixture(t); f.mock('codex', { fail: true });
-  const home = path.join(f.base, 'home');
-  fs.mkdirSync(home);
-  const result = f.run(['--apply', '--offline', '--skills', '--mcp', '--agent', 'codex'], { HOME: home });
-  assert.notEqual(result.status, 0);
-  assert.equal(fs.existsSync(path.join(home, '.agents/skills/sample-skill')), false);
 });
 
 test('later source fetch failure leaves cache and lock unchanged', (t) => {

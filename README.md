@@ -22,9 +22,33 @@ Keep a requirement-to-evidence matrix. Run the repository's own checks and the r
 
 Set a repair budget appropriate to the task, preserve the acceptance criteria while fixing failures, and report unresolved gates when progress stops. A clean review and passing local tests do not establish staging or production acceptance. The [workflow guide](docs/specification-and-verification.md) explains the selected sources, companion-plugin boundary, and verification limits.
 
+## Capabilities
+
+Check the first-party [capabilities skill](skills/capabilities/SKILL.md) before building infrastructure, growth tooling or quality checks. Its [catalog](skills/capabilities/catalog.json) maps 22 recurring needs across product infrastructure, business growth and engineering quality to the selected skills and the pinned open-source tools and templates that solve them. Each entry documents inputs, outputs, prerequisites, a practical example and how it was validated, and every tool carries its own status: `verified` (exercised end to end when cataloged), `venture` (running in a Nix venture repository, with the files to reuse) or `pinned` (pinned and documented, not yet exercised). `show` and `install` print these statuses and name the tools still to check. Four recipes compose them: `launch-saas`, `validate-demand`, `grow` and `production-readiness`.
+
+```bash
+node skills/capabilities/scripts/capability.mjs list            # or: list product | growth | quality
+node skills/capabilities/scripts/capability.mjs show payments
+node skills/capabilities/scripts/capability.mjs install launch-saas   # prints skill, tool and run-in-place commands
+```
+
+The catalog adds no runtime or framework. It selects providers: vendor skills from Stripe, Supabase, Resend, Docker, Sentry, Microsoft Playwright, Trail of Bits and others, plus tools such as the SvelteKit `sv` add-ons, Better Auth, drizzle-kit, restic, GlitchTip, Supercheck, gitleaks, Semgrep and OSV-Scanner. Consumption status:
+
+- **Any venture checkout, including MeaBeclick:** available from any NixKit checkout that includes the catalog. Run the printed `./install.sh` line from a NixKit checkout (it previews; add `--apply` to install) and the tool commands in the venture repository. MeaBeclick's deployment, monitoring and telemetry files are the cited references; the catalog changes nothing in MeaBeclick itself.
+- **Nix OS profiles:** need the existing governed path. Advance the NixKit pin and `sources.json` hash in `skills/packs.json`, then propose the printed skill names for the profiles that need them; the owner approves each pack.
+- **Mint:** out of scope for now. A new venture starts from the `validate-demand` or `launch-saas` recipe.
+
+To add a capability, prefer an existing selected skill or a maintained one with a license file, a self-contained skill directory and no unpinned execution on load; vendor-maintained skills come first, and `market-research` is the one individual-maintainer selection. Pin it in `sources.json`, add the entry and per-tool statuses to the catalog with real evidence, and extend `tests/capabilities.test.mjs` when the contract changes.
+
+`tests/integration/capabilities.sh` reproduces every `verified` tool claim from scratch (except the `cross-model-review` gate, which `tests/pre-push-review.test.mjs` exercises in CI), reading each tool's pinned version and install command from the catalog and failing when a resolved version differs: the starter, migrations, Playwright flows, the verification-email loop, stripe-mock payments, the restic backup and restore, the scanners, Lighthouse, dotenvx, error reporting to GlitchTip, next-forge, the market-research scripts and MeaBeclick's live monitor at a pinned commit. It needs network, Docker, pnpm, jq, Google Chrome and the `market-research` skill installed in the checkout, so it runs on demand rather than in CI. Re-run it before advancing a pinned tool version, and record the run in the pull request.
+
+## Orchestration
+
+The first-party [orchestration skill](skills/orchestration/SKILL.md) is the single source of guidance on when to work directly and when to use a fresh-context builder–verifier, parallel worktrees, best of N with automated evaluation, a multi-model council or specialist reviewers, how to forward the original instruction verbatim and how to compose these patterns. Direct execution is the default. It selects patterns and points to the Superpowers skills that own each method; it adds no runtime, coordinator or service. Hosts enforce only the narrow invariants; Nix OS enforces verbatim briefs, acceptance checks and cross-model review at its T3 launch and CI boundaries.
+
 ## Engineering rules
 
-[rules/](rules/) is the shared engineering rulebook for implementers and the Nix reviewer. It has a small **blocking** tier of objective rules (`R-n`) and an **advisory** tier of principles such as SOLID and KISS (`A-n`). The shared [AGENTS.md](AGENTS.md) points every harness at it, and the `self-review` skill checks your own diff against the blocking rules before you open a PR. The reviewer reads the same files from this repository, so there is one source. Hermes does not receive `AGENTS.md` from the installer; read `rules/core.md` manually when working through Hermes.
+[rules/](rules/) holds the shared engineering rules. Superpowers owns independent review and remediation. The local [pre-push-review skill](skills/pre-push-review/SKILL.md) invokes the upstream reviewer and binds a successful cross-model assessment to the outgoing changes. Install its hook in each managed clone. Existing hook managers can call the same entry point from their pre-push chain. Hermes users can read `rules/core.md` directly.
 
 To add a skill's principles, add one short `rules/<skill>.md`, list it in `rules/manifest.json`, and keep the whole rulebook within 12 KB (blocking rules within 6 KB). Do not copy third-party skill text into it.
 
@@ -40,14 +64,18 @@ To add a skill's principles, add one short `rules/<skill>.md`, list it in `rules
 | Web apps | Anthropic frontend-design; Stageshow product UI demos; Cook visual reference iteration; Vercel web-design-guidelines; agent-browser; web performance and Core Web Vitals; browser security and compatibility practices; technical SEO; accessibility; RTL design |
 | Current documentation | Context7 find-docs |
 | Video | First-party local-only Watch; Remotion best practices; Auto-Editor |
+| Product infrastructure | Next-forge and Svelte starters; Stripe payments; Supabase Postgres practices; Resend email practices; shadcn-svelte; Docker build and Compose patterns |
+| Growth | Product-marketing context, competitor profiling, market sizing, prospecting, cold email, and A/B testing alongside the marketing skills below |
+| Quality | Microsoft Playwright CLI; Sentry instrumentation; OpenTelemetry for Node; Trail of Bits Semgrep |
 | Knowledge and operations | Obsidian Markdown; QMD; Google Workspace Drive/Docs; Todoist CLI; technical project management; customer research, analytics, copywriting, content strategy, conversion optimization, onboarding, pricing, launches, and social content planning |
-| Memory and web search | Supermemory and Exa remote MCP servers |
 
-The exact 79 selected skills and their sources are in [sources.json](sources.json): 77 commit-pinned skills and the committed first-party `watch` and `self-review` trees. This includes prerequisites, the seven self-pinned snapshots, and Auto-Editor's effects, export, and transcription helpers. Equivalent accessibility, debugging, and TDD candidates are semantically deduplicated: NixKit keeps one reviewed provider for each capability.
+The exact 100 selected skills and their sources are in [sources.json](sources.json): 95 commit-pinned skills and the committed first-party `watch`, `self-review`, `pre-push-review`, `orchestration` and `capabilities` trees. This includes prerequisites, the seven self-pinned snapshots, and Auto-Editor's effects, export, and transcription helpers. Equivalent accessibility, debugging, and TDD candidates are semantically deduplicated: NixKit keeps one reviewed provider for each capability.
 
 The catalog includes 13 of the 15 Superpowers skills at its pinned revision; debugging and TDD use the existing Hermes providers. Matt Pocock supplies 12 additional skills directly; six reviewed adaptations use the plain names from the pinned NixKit snapshot source. Warp's two spec writers, Meng To's verification loop, Stageshow, Cook, and STE Explain use exact revisions and repository subpaths where needed, recorded in `sources.json`. Stageshow includes its React kit and examples; its project dependencies are installed separately when used. Cook's comparison script requires Node and ffmpeg. STE Explain provides 80%-style Simplified Technical English, not certified ASD-STE100 compliance. Experimental Matt skills under `in-progress` and additional debugging/TDD providers remain unselected. Some optional cross-references point to skills outside this catalog; inclusion does not promise every upstream integration is installed.
 
-These selections belong to the CLI installer. The [skills-only plugin](docs/skills-only-plugin.md) bundles the nine committed skills under `skills/`; it does not fetch or bundle this external catalog. Explicit-invocation flags in upstream skills still apply even when a host does not enforce them. For example, architecture improvement, triage, retrospectives, and teaching are user-invoked workflows. Some require subagents, a local browser, or project issue-tracker setup; check actual host capabilities before running them.
+Capability providers were chosen for maintenance (vendor-maintained where one exists), a repository license file and self-contained skill directories. The marketing skills read the venture's `.agents/product-marketing.md` when it exists; create it with `product-marketing`. `market-research` runs standard-library Python scripts, and its optional `onboard.py` writes `~/.config/research-ops/market-research.json`. `next-forge` and `shadcn-svelte` show unpinned CLI commands; the catalog gives pinned equivalents. Trail of Bits' `semgrep` asks for approval of its scan plan before running its bundled scripts and is licensed CC-BY-SA-4.0. Better Auth and Clerk skills, the React `shadcn` skill (it runs `npx shadcn@latest` when loaded) and Vercel's deployment skill were not selected; their tools remain in the catalog where useful.
+
+These selections belong to the CLI installer. The [skills-only plugin](docs/skills-only-plugin.md) bundles the twelve committed skills under `skills/`; it does not fetch or bundle this external catalog. Explicit-invocation flags in upstream skills still apply even when a host does not enforce them. For example, architecture improvement, triage, retrospectives, and teaching are user-invoked workflows. Some require subagents, a local browser, or project issue-tracker setup; check actual host capabilities before running them.
 
 Third-party skills are downloaded into `.agents/skills/` and are **not committed** here. The seven reviewed local snapshots are committed under `skills/`. The installer requires exactly one `its-nix/kit` source at the approved immutable ref with exactly those seven names; a missing, duplicate, malformed, or mismatched binding fails closed. It never delegates those names to the npm `skills` fetcher: Git binds every reviewed source file and the manifest as a regular, non-executable `100644` blob at the immutable commit, while the installer verifies the materialized checkout as regular, non-symlink, non-executable files with the exact approved inventory and content hashes. Physical checkout modes may include umask-derived group or other write bits (for example `0664` or `0666`). Before publishing anything, the installer copies reviewed source trees into private transaction staging, normalizes every staged file to exact `0644`, revalidates the staged trees, and requires exact `0644` in both the canonical cache and Hermes destinations. The six Matt-derived adaptations use `grilling`, `grill-me`, `grill-with-docs`, `domain-modeling`, `to-spec`, and `writing-for-agents`. Each name has exactly one catalog owner: the reviewed NixKit snapshot source. The direct Matt selection omits these overlapping entries. Their full MIT license is tracked at [LICENSES/Matt-Pocock-MIT.txt](LICENSES/Matt-Pocock-MIT.txt). Each upstream retains its own terms. Existing cached third-party skill files are left alone; the installer does not update them automatically.
 
@@ -89,12 +117,11 @@ cd kit
 
 # Optional: install the selected CLIs and the browser runtime.
 ./install.sh --apply --tools
-
-# Optional: register the two MCP servers using native agent commands.
-./install.sh --apply --mcp --agent codex --agent opencode
 ```
 
-The actions are independent. For example, `--tools` installs tools only; combine `--skills --tools --mcp` to request all three actions. With no action flags, `--skills` is selected. Repeat `--skill NAME` to select an exact subset; omitting it selects all 79 skills. Unknown, duplicate, and malformed selectors fail before any mutation. The default agent set and `--agent all` are Codex, OpenCode, Pi, Claude Code, Grok, and AGY. Hermes must be selected explicitly and cannot be mixed with native agent targets in one invocation because its profile-home semantics differ. MCP setup skips missing or unsupported agent executables and reports them. It fails if none of the selected agent CLIs is installed. In a combined invocation, staged skills and all destinations are validated before canonical cache/lock publication, and destination links and Hermes copies are deferred until tool and MCP commands succeed. A failure in that transaction restores the prior cache/lock state when the journaled identities still match; rerunning performs crash recovery first.
+Use `--tools` for tools only and `--skills --tools` to install both. With no action flags, `--skills` is selected. Repeat `--skill NAME` to select an exact subset. Omitting it selects all 100 skills. Unknown, duplicate, and malformed selectors fail before any mutation. The default agent set and `--agent all` are Codex, OpenCode, Pi, Claude Code, Grok, and AGY. Run Hermes separately because its profile home has different semantics. In a combined invocation, the installer validates staged skills and destinations before publishing the cache and lock, and waits for tool installation to succeed before creating destination links or Hermes copies. A failure in that transaction restores the prior cache and lock when the journaled identities still match. Rerunning performs crash recovery first.
+
+Remove `--mcp` from existing setup scripts. If it was the only action, remove that invocation. Manage any previously registered `harness-supermemory` and `harness-exa` entries in the harness that owns them.
 
 Re-running the installer preserves existing skill files. Matching symlinks are left in place. For Hermes, an existing identical copied directory is also left untouched. The checkout root, `.agents`, `.agents/skills`, fetch staging, lock/guard/journal temporaries, cache publications, rollback paths, and destination ancestors are checked for symlink traversal immediately before mutation; a symlinked cache root is rejected. Destination prefixes are checked from a pinned trusted anchor: the installer canonicalizes only the existing home, temporary, or top-level platform directory (so standard macOS `/tmp` and `/var` aliases work), then rejects symlink components below that anchor. Reviewed self-hosted source and cache mismatches fail before cache, integrity-lock, or destination mutation. Hermes copies are staged and re-hashed against the lock immediately before commit, then final containment, identity, and hash are verified. A conflicting file, directory, or symlink (including a dangling one) stops the selected installation without replacing existing user files.
 
@@ -122,7 +149,7 @@ The checked-in `AGENTS.md` applies when working in this repository. To use the s
 
 This links the checked-in `AGENTS.md` to `~/.agents/AGENTS.md` as a shared entry and to `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, `~/.pi/agent/AGENTS.md`, `~/.claude/CLAUDE.md`, `~/.grok/AGENTS.md`, or `~/.gemini/AGENTS.md` for the selected agents. The shared entry is not itself a global instruction discovery path for these agents; each harness link points to the same checked-in file. Grok loads `~/.grok/AGENTS.md` as a global instruction, and with Claude compatibility left on it also loads `~/.claude/CLAUDE.md`, so a default install contributes the same text twice in Grok. AGY loads `~/.gemini/AGENTS.md`. Existing instruction files are preserved; merge guidance manually if you already have one. Claude Code still receives skill links under `~/.claude/skills/` rather than relying on unverified `.agents/skills/` discovery, and the Claude instruction link works with releases that do not discover `AGENTS.md` directly.
 
-`--prefix /some/directory` changes skill and instruction destinations, which is useful for inspecting an installation in a temporary directory. For Hermes specifically it is the profile home. It cannot redirect native MCP account configuration and cannot be combined with `--mcp`.
+`--prefix /some/directory` changes skill and instruction destinations, which is useful for inspecting an installation in a temporary directory. For Hermes it sets the profile home.
 
 ```bash
 # Offline install (tracked local skills work on first use; upstream skills need cache + lock).
@@ -133,7 +160,7 @@ Restart active agents after adding skills. Use the host's skill loader or read a
 
 ### Skill files versus plugins
 
-This installation supplies selected skill files, including the seven local snapshots and all supporting files. It does not install Superpowers' native bootstrap hooks, Caveman's proxy/model routing, Ponytail's UI extensions, or Supermemory's automatic conversation capture.
+This installation supplies selected skill files, including the seven local snapshots and all supporting files. It does not install Superpowers' native bootstrap hooks, Caveman's proxy/model routing, or Ponytail's UI extensions.
 
 Full native plugins remain an upstream option. Avoid installing the same skills through both routes. Some skills request subagents or interactive browser capabilities; use a documented sequential fallback when one exists, and report unsupported capabilities rather than pretending they ran. Matt's engineering skills also need `setup-matt-pocock-skills` once in each project where you use them.
 
@@ -152,6 +179,8 @@ The skill ignores yt-dlp user configuration; does not enable netrc or SponsorBlo
 Downstream Nix OS integration must be updated before pinning a NixKit revision containing local sources: map `local: skills` plus skill `watch` to repository `its-nix/kit`, revision equal to the pinned NixKit commit, and `skill_path` `skills/watch` for approval evidence. `sources.json` deliberately contains no circular self-commit SHA. This change does not modify or install into Nix OS profiles.
 
 ## Tools
+
+Prefer skills backed by CLIs and reuse tools already installed. Use the native CLI for its authentication and account configuration.
 
 `--tools` runs the following upstream installers:
 
@@ -175,19 +204,6 @@ Use each agent's native model-provider login. Use `gh auth login` for GitHub. Th
 
 For Google Drive and Docs, start with `gws auth setup`, or follow its manual OAuth-client setup if you do not use gcloud. Then run `gws auth login` and authorize only the services and scopes you need. Authenticate the Google account you intend to use; do not copy a browser token into an environment file. See [Google Workspace CLI authentication](https://github.com/googleworkspace/cli#authentication). The project is in the googleworkspace organization but is not an officially supported Google product.
 
-MCP registration uses the names `harness-supermemory` and `harness-exa`, so unrelated server entries keep their names and configuration. Re-registering intentionally manages those two names using the native CLI. Claude rejects duplicate additions, so existing Claude entries are preserved; inspect or remove them with its native commands if you want to change their URLs. Grok's `mcp add` and AGY's `mcp add` update an existing server of the same name. Grok writes the user scope in `~/.grok/config.toml`. AGY writes `~/.gemini/config/mcp_config.json`, which the Antigravity app and CLI both load. Complete OAuth where the client requests it:
-
-| Agent | Supermemory login |
-| --- | --- |
-| Codex | `codex mcp login harness-supermemory` |
-| OpenCode | `opencode mcp auth harness-supermemory` |
-| Pi | `pi mcp login harness-supermemory` |
-| Claude Code | Open `/mcp` in the agent and authenticate the connection |
-| Grok | Complete the client prompt. The server is stored in `~/.grok/config.toml`. |
-| AGY | Complete the client prompt in `agy` or the Antigravity app. The server is stored in `~/.gemini/config/mcp_config.json`. |
-
-Exa's public endpoint supports rate-limited anonymous use; authenticate through the client if you need additional access. Do not assume a remote MCP grant in one agent is available in another. Both servers are registered through Streamable HTTP; legacy SSE setup instructions are not needed.
-
 Context7 can start without a key. For additional access, use `ctx7 login` or an optional `CONTEXT7_API_KEY`. [.env.example](.env.example) documents that optional variable; it is not loaded automatically. Keep real values in your existing secret manager or an ignored local file, and expose them only to the process that needs them. Do not globally export every account key in shell startup files. In particular, `GH_TOKEN` overrides GitHub CLI's saved login.
 
 The choice of secret manager, personal/work account separation, and unattended automation remains user configuration. Environment injection is not a security sandbox. No account is authenticated, vault indexed, Drive folder synchronized, or memory written by this installer.
@@ -202,7 +218,7 @@ qmd update
 qmd search "your question"
 ```
 
-Use `qmd embed` when you want semantic search. QMD searches selected local collections. Access Drive through `gws` and export particular documents locally when useful; there is no automatic Drive-to-Obsidian sync. Original documents remain the source of truth; Supermemory provides remembered context.
+Use `qmd embed` when you want semantic search. QMD searches selected local collections. Access Drive through `gws` and export particular documents locally when useful. Original documents remain the source of truth.
 
 ## Updating and removal
 
@@ -210,7 +226,7 @@ To update a third-party source, review its upstream changes, change its SHA in `
 
 To update a self-pinned snapshot, copy the complete reviewed skill directory (including support files) into `skills/<name>/`, update `skills/snapshots.json` and its tests, and commit those bytes first. In a second commit, set the `its-nix/kit` ref in `sources.json`, the installer's reviewed snapshot ref, and the test's expected pin to the first commit's full SHA. This two-commit sequence avoids a commit attempting to pin itself. Then clear only the affected cache/lock entries and explicitly reinstall as above. To update the direct local `watch` source, review and commit `skills/watch`; native links see the checkout revision directly, while an existing differing Hermes copy fails closed until you move it aside and reinstall.
 
-To remove an upstream skill, remove only its installed symlinks or Hermes copied directory, then its checkout cache and lock entry (and its manifest selection when appropriate). For a local skill, remove only installed links/copies and its manifest/source in a reviewed commit; it has no cache or lock entry. Remove MCP entries with the native client's `mcp remove` command using the two managed names. Package removal is left to the original package manager, since those tools may be used outside this harness.
+To remove an upstream skill, remove only its installed symlinks or Hermes copied directory, then its checkout cache and lock entry (and its manifest selection when appropriate). For a local skill, remove only installed links/copies and its manifest/source in a reviewed commit; it has no cache or lock entry. Package removal is left to the original package manager, since those tools may be used outside this harness.
 
 ## Verification
 
@@ -221,6 +237,6 @@ python3 -m compileall -q skills/watch/scripts skills/watch/tests
 bash -n install.sh
 ```
 
-Tests use temporary destinations and mock external commands to check read-only previews, exact subsets, integrity validation, detached Hermes copies and conflicts, repeat installs, download failure, package commands, and the native MCP command shapes for Codex, OpenCode, Pi, Claude Code, Grok, and AGY. They do not authenticate accounts or claim end-to-end behavior in every agent. Before calling a version supported, test skill discovery, a real CLI task, and an authenticated MCP call in that agent.
+Tests use temporary destinations and mock external commands to check read-only previews, exact subsets, integrity validation, detached Hermes copies and conflicts, repeat installs, download failure, and package commands. Before calling a harness version supported, test skill discovery and a real CLI task in that harness.
 
 The checked-in SHA-pinned GitHub Actions workflow runs the full test suite and Bash syntax check with Node.js 24.22.1 on Linux and macOS.

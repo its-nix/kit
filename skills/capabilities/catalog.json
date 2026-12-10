@@ -1,0 +1,379 @@
+{
+  "version": 1,
+  "validation_statuses": {
+    "verified": "Exercised end to end when cataloged; the evidence names the command and result.",
+    "venture": "Running in a Nix venture repository; the evidence names the files to reuse.",
+    "pinned": "Pinned and documented, but not yet exercised. Check it before relying on it."
+  },
+  "areas": [
+    { "id": "product", "title": "Product infrastructure" },
+    { "id": "growth", "title": "Business growth" },
+    { "id": "quality", "title": "Engineering quality" }
+  ],
+  "capabilities": [
+    {
+      "id": "saas-starter",
+      "area": "product",
+      "title": "Production-ready SaaS starter",
+      "summary": "Scaffold a new product from a maintained framework starter instead of a hand-made skeleton. SvelteKit with the official sv add-ons matches MeaBeclick's server; Next.js matches its newer frontend, and next-forge is the batteries-included Next.js monorepo.",
+      "skills": ["svelte-core-bestpractices", "next-forge"],
+      "tools": [
+        { "name": "sv", "version": "1.7.1", "status": "verified", "usage": "npx sv@1.7.1 create app --template minimal --types ts --no-add-ons --install npm && cd app && npx sv@1.7.1 add drizzle=\"database:postgresql+client:postgres.js+docker:no\" better-auth=\"demo:password\" playwright=\"demo:no\" sveltekit-adapter=\"adapter:node\" --install npm --no-git-check", "docs": "https://svelte.dev/docs/cli/sv-create" },
+        { "name": "next-forge", "version": "6.0.3", "status": "verified", "usage": "npx next-forge@6.0.3 init --name app --package-manager pnpm", "docs": "https://www.next-forge.com/docs" }
+      ],
+      "inputs": ["Product name", "Framework choice: SvelteKit or Next.js", "Package manager"],
+      "outputs": ["A Git-ready application repository with TypeScript, routing, build and preview scripts", "next-forge: a Turborepo with web, app, API, email and docs apps and shared auth, payments, database and observability packages"],
+      "prerequisites": ["Node.js 22 or newer and npm", "Git", "next-forge: pnpm, npm, yarn or bun, and accounts for the providers its packages use before a production build"],
+      "example": "Run the sv tool line above as printed: it creates the app and adds Drizzle, Better Auth, Playwright and the Node adapter in one step, exactly as the integration run does. Then follow auth-onboarding and database-migrations.",
+      "validation": { "status": "verified", "evidence": "2026-12-06: the example command scaffolded a SvelteKit app with Drizzle, Better Auth, Playwright and the Node adapter; npm run build and preview served it, and the auth, database, email and flow-test capabilities ran against it. next-forge 6.0.3 init with pnpm scaffolded the monorepo in about a minute and its workspace tests passed (3/3); its production build needs provider keys and was not run." }
+    },
+    {
+      "id": "auth-onboarding",
+      "area": "product",
+      "title": "Authentication and onboarding",
+      "summary": "Use Better Auth through the official sv add-on (or next-forge's built-in auth) for sessions, email and password, and OAuth. Design first-run activation with the onboarding skill. Roles and permissions are the separate authorization capability.",
+      "skills": ["onboarding"],
+      "tools": [
+        { "name": "better-auth", "version": "1.7.29", "status": "verified", "install": "npm install --save-exact better-auth@1.7.29", "usage": "npx svelte-kit sync && npm run auth:schema && npm run db:generate && npm run db:migrate", "docs": "https://www.better-auth.com/docs/installation" }
+      ],
+      "inputs": ["Database adapter and DATABASE_URL", "BETTER_AUTH_SECRET (32+ random bytes) and ORIGIN", "OAuth client IDs for each social provider"],
+      "outputs": ["Auth schema migration (user, session, account, verification)", "Server hooks and sign-in, sign-up and sign-out actions", "Onboarding flow and activation event definitions"],
+      "prerequisites": ["The saas-starter capability, whose sv line adds the Better Auth add-on", "The database-migrations capability", "A secret store for BETTER_AUTH_SECRET and OAuth secrets"],
+      "example": "The saas-starter install adds Better Auth with the sv add-on; pin it with npm install --save-exact better-auth@1.7.29 (sv resolves add-ons by range), then: npx svelte-kit sync && npm run auth:schema && npm run db:generate && npm run db:migrate. The sync step matters after any npm install: SvelteKit 3 keeps its generated tsconfig in node_modules/$app, which npm prunes, and the auth CLI then fails with \"File '$app/tsconfig' not found\". Use the onboarding skill to define the activation event and first-session checklist. The demo:password option adds /demo routes for testing; replace them with the product's own pages before release.",
+      "validation": { "status": "verified", "evidence": "2026-12-06: generated the Better Auth schema, applied it with drizzle-kit migrate to Postgres 17, and a Playwright test registered, signed out and signed back in; a wrong password was refused." }
+    },
+    {
+      "id": "authorization",
+      "area": "product",
+      "title": "Authorization (roles and permissions)",
+      "summary": "Use Better Auth's organization plugin for teams, member roles and permission checks on the server, so authorization lives in the same library and database as authentication.",
+      "skills": [],
+      "tools": [
+        { "name": "Better Auth organization plugin", "version": "1.7.29", "status": "pinned", "usage": "const ac = createAccessControl({ ...defaultStatements, project: ['create', 'update', 'delete'] }); organization({ ac, roles: { owner, admin, member } }) in auth.ts, then await auth.api.hasPermission({ headers, body: { permissions: { project: ['delete'] } } }) before each protected action", "docs": "https://www.better-auth.com/docs/plugins/organization" }
+      ],
+      "inputs": ["Roles and the actions each may take", "Which resources belong to an organization"],
+      "outputs": ["Organization, member and invitation tables", "Server-side permission checks on protected actions", "Tests that a member without the permission is refused"],
+      "prerequisites": ["The auth-onboarding capability", "The database-migrations capability"],
+      "example": "Import createAccessControl from better-auth/plugins/access and defaultStatements and adminAc from better-auth/plugins/organization/access; declare the product's own resources (project: create, update, delete) next to the defaults, define owner, admin and member with ac.newRole, pass { ac, roles } to organization(), regenerate the auth schema and migrate, check hasPermission in each mutating form action, and add a Playwright test that a member cannot delete a project.",
+      "validation": { "status": "pinned", "evidence": "2026-12-06: with better-auth 1.7.29 installed, these imports resolved and a member role built this way was refused project delete while admin was allowed (role.authorize). No app flow with sessions and hasPermission has been built or exercised yet." }
+    },
+    {
+      "id": "payments",
+      "area": "product",
+      "title": "Payments, subscriptions and billing",
+      "summary": "Stripe Checkout and the Customer Portal for one-off and recurring billing, with webhook-driven subscription state. The stripe-best-practices skill carries Stripe's own API, billing, tax and key-handling guidance; pricing decides what to charge.",
+      "skills": ["stripe-best-practices", "pricing"],
+      "tools": [
+        { "name": "stripe (Node SDK)", "version": "23.2.0", "status": "verified", "install": "npm install --save-exact stripe@23.2.0", "usage": "stripe.checkout.sessions.create({ mode: 'subscription', line_items: [{ price, quantity: 1 }], success_url, cancel_url })", "docs": "https://docs.stripe.com/billing/quickstart" },
+        { "name": "Stripe CLI", "version": "1.56.0", "status": "pinned", "usage": "docker run --rm -it --add-host=host.docker.internal:host-gateway -e STRIPE_API_KEY stripe/stripe-cli:v1.56.0 listen --forward-to host.docker.internal:5173/api/webhooks/stripe", "docs": "https://docs.stripe.com/stripe-cli" },
+        { "name": "stripe-mock", "version": "0.206.0", "status": "verified", "usage": "docker run --rm -p 12111:12111 stripe/stripe-mock:v0.206.0, then new Stripe('sk_test_123', { host: 'localhost', port: 12111, protocol: 'http' }) in tests", "docs": "https://github.com/stripe/stripe-mock" }
+      ],
+      "inputs": ["STRIPE_SECRET_KEY for a sandbox, then live", "Webhook signing secret", "Product and price IDs", "Pricing model and plans"],
+      "outputs": ["Checkout and Customer Portal sessions", "Verified webhook handler that stores subscription status", "Plan gating in the application"],
+      "prerequisites": ["A Stripe account with a sandbox", "The auth-onboarding capability so subscriptions attach to a user or organization", "Tax registration decisions for the selling countries"],
+      "example": "Use stripe-best-practices to choose Checkout Sessions for a monthly plan, add POST /api/webhooks/stripe that verifies the signature and upserts subscription status, test it against stripe-mock in CI, then start the dev server with --host so the Stripe CLI container can reach it, run its listen command and stripe trigger checkout.session.completed with the sandbox.",
+      "validation": { "status": "pinned", "evidence": "2026-12-06: the stripe 23.2.0 SDK created a product, a monthly price, a subscription Checkout Session and a Customer Portal session against stripe-mock v0.206.0; constructEvent accepted a signed checkout.session.completed webhook and rejected a tampered payload with StripeSignatureVerificationError. No app webhook handler storing subscription state or plan gating has been built and run, and the hosted Checkout page, the Stripe CLI and Stripe-sent webhooks still need a Stripe sandbox, so the method stays pinned." }
+    },
+    {
+      "id": "database-migrations",
+      "area": "product",
+      "title": "Database migrations and backups",
+      "summary": "Versioned SQL migrations with drizzle-kit, Postgres design rules from Supabase's skill, and encrypted off-host backups that restic takes directly from pg_dump. Use pgBackRest when point-in-time recovery is required.",
+      "skills": ["supabase-postgres-best-practices"],
+      "tools": [
+        { "name": "drizzle-kit", "version": "0.31.11", "status": "verified", "install": "npm install --save-exact drizzle-orm@0.45.4 && npm install -D --save-exact drizzle-kit@0.31.11", "usage": "npx drizzle-kit generate && npx drizzle-kit migrate", "docs": "https://orm.drizzle.team/docs/migrations" },
+        { "name": "restic", "version": "0.18.1", "status": "verified", "note": "Linux server, as root", "install": "([ \"$(uname -s)\" = Linux ] || { echo 'This restic line is for Linux; on macOS use the v0.18.1 darwin release.' >&2; exit 1; }; f=restic_0.18.1_linux_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/'); cd \"$(mktemp -d)\" && curl -fsSL --fail-early -O https://github.com/restic/restic/releases/download/v0.18.1/$f.bz2 -O https://github.com/restic/restic/releases/download/v0.18.1/SHA256SUMS && grep \" $f.bz2\\$\" SHA256SUMS | sha256sum -c - && bunzip2 $f.bz2 && install -m 755 $f /usr/local/bin/restic)", "usage": "restic backup --stdin-from-command --stdin-filename app.dump --tag app -- pg_dump -Fc \"$DATABASE_URL\"", "docs": "https://restic.readthedocs.io/en/stable/040_backup.html#reading-data-from-a-command" }
+      ],
+      "inputs": ["Schema in TypeScript", "DATABASE_URL", "RESTIC_REPOSITORY (S3-compatible or SFTP) and RESTIC_PASSWORD from the secret store", "Retention policy"],
+      "outputs": ["Committed SQL files under drizzle/ and a __drizzle_migrations ledger", "Encrypted, deduplicated snapshots", "A restore procedure proven against a scratch database"],
+      "prerequisites": ["Postgres 15 or newer and its client tools", "The restic install line is for a Linux host (the VPS), run as root: it checks the release SHA256SUMS before installing and replaces nothing on a failed download. The checksum comes from the same release, so it catches corruption, not a compromised release; verify SHA256SUMS.asc with restic's signing key where that matters. On macOS, use the same release's darwin build", "Off-host object storage for the restic repository"],
+      "example": "npx drizzle-kit generate && npx drizzle-kit migrate; nightly: restic backup --stdin-from-command --stdin-filename app.dump -- pg_dump -Fc \"$DATABASE_URL\" && restic forget --keep-daily 7 --keep-weekly 4 --prune && restic check, alerting when the job fails; monthly drill: createdb restored && restic dump latest app.dump | pg_restore -d restored --no-owner. Do not pipe pg_dump into restic --stdin: a failed dump would still be saved as a snapshot.",
+      "validation": { "status": "verified", "evidence": "2026-12-06: drizzle-kit migrate created the schema on Postgres 17; restic 0.18.1, installed by the release-binary command above, backed up pg_dump with --stdin-from-command, pg_restore restored it into a fresh database with the registered users and migration ledger present, and a pg_dump of a missing database made restic exit 1 without saving a snapshot." }
+    },
+    {
+      "id": "transactional-email",
+      "area": "product",
+      "title": "Transactional emails and notifications",
+      "summary": "Send account and product emails with authenticated domains, retries and bounce handling. Resend's provider-neutral skill covers deliverability and compliance; send with nodemailer over SMTP (as MeaBeclick does) or the Resend API, render templates with React Email, and catch mail locally with Mailpit.",
+      "skills": ["email-best-practices"],
+      "tools": [
+        { "name": "nodemailer", "version": "10.6.3", "status": "verified", "install": "npm install --save-exact nodemailer@10.6.3", "usage": "nodemailer.createTransport(process.env.SMTP_URL).sendMail({ from, to, subject, text, html })", "docs": "https://nodemailer.com/" },
+        { "name": "React Email", "version": "1.0.12", "status": "pinned", "install": "npm install --save-exact @react-email/components@1.0.12", "usage": "await render(<WelcomeEmail name={name} />)", "docs": "https://react.email/docs/introduction" },
+        { "name": "Mailpit", "version": "1.34.1", "status": "verified", "usage": "docker run --rm -p 1025:1025 -p 8025:8025 axllent/mailpit:v1.34.1 with SMTP_URL=smtp://localhost:1025 in development and tests", "docs": "https://mailpit.axllent.org/docs/" }
+      ],
+      "inputs": ["Sending domain and from address", "SMTP_URL or provider API key", "Email events and template props"],
+      "outputs": ["SPF, DKIM and DMARC records", "Rendered HTML and plain-text templates", "Send, retry and bounce or complaint handling"],
+      "prerequisites": ["DNS control of the sending domain", "A transactional email provider account"],
+      "example": "Use email-best-practices to set SPF, DKIM and DMARC for mail.example.com, keep transactional and marketing mail on separate subdomains, then send the verification and receipt emails through nodemailer with a plain-text alternative, asserting them in Mailpit during tests.",
+      "validation": { "status": "verified", "evidence": "2026-12-06: Better Auth's sendVerificationEmail in the starter sent through nodemailer 10.6.3 to Mailpit v1.34.1 on sign-up; the mail had text and HTML parts, and opening its link turned email_verified from false to true in Postgres. Deliverability (SPF, DKIM, DMARC) needs the venture's sending domain. MeaBeclick sends its own mail with nodemailer (src/lib/server/email.ts)." }
+    },
+    {
+      "id": "ui-design-system",
+      "area": "product",
+      "title": "Responsive UI components and design systems",
+      "summary": "Copy-in shadcn components on Tailwind with a tokenized theme, guided by Anthropic's frontend-design taste, Vercel's interface guidelines, accessibility and RTL rules for Hebrew products.",
+      "skills": ["shadcn-svelte", "frontend-design", "web-design-guidelines", "web-accessibility", "rtl-design"],
+      "tools": [
+        { "name": "shadcn-svelte", "version": "1.8.2", "status": "pinned", "usage": "npx shadcn-svelte@1.8.2 init && npx shadcn-svelte@1.8.2 add button dialog form", "docs": "https://shadcn-svelte.com/docs" },
+        { "name": "shadcn (React)", "version": "4.24.1", "status": "venture", "usage": "npx shadcn@4.24.1 init && npx shadcn@4.24.1 add button", "docs": "https://ui.shadcn.com/docs" }
+      ],
+      "inputs": ["Brand tokens or a DESIGN.md", "Framework (Svelte or React)", "Target locales and text direction", "Screens to build"],
+      "outputs": ["Component source in the repository", "Theme tokens in CSS variables", "Screens checked at phone and desktop widths"],
+      "prerequisites": ["The saas-starter capability with Tailwind (npx sv@1.7.1 add tailwindcss)"],
+      "example": "npx sv@1.7.1 add tailwindcss --install npm && npx shadcn-svelte@1.8.2 init; build the booking form from the form and dialog components, apply rtl-design for Hebrew, then review with web-design-guidelines and web-accessibility. Keep the CLI pinned: the skill's own commands are unpinned.",
+      "validation": { "status": "venture", "evidence": "React path: MeaBeclick's Next.js frontend uses shadcn with frontend/components.json and frontend/DESIGN.md. Svelte path: the shadcn-svelte skill is fetched at huntabyte/shadcn-svelte 7da90a37 and read but not exercised; it invokes shadcn-svelte@latest, so the catalog pins the CLI." }
+    },
+    {
+      "id": "deployment",
+      "area": "product",
+      "title": "Deployment, CI/CD, secrets and environment management",
+      "summary": "Build a minimal non-root image, run CI on every pull request, publish a verified image digest, and deploy it to a VPS. Reuse MeaBeclick's GitHub Actions pipeline; keep encrypted environment files with dotenvx or use the team secret manager; Kamal is the option for a new VPS without an existing deploy script.",
+      "skills": ["docker-build-strategies", "docker-compose-patterns"],
+      "tools": [
+        { "name": "GitHub Actions", "status": "venture", "usage": "Copy and adapt its-nix/meabeclick .github/workflows/deploy.yml", "docs": "https://docs.github.com/actions" },
+        { "name": "dotenvx", "version": "2.38.2", "status": "verified", "install": "npm install --save-exact @dotenvx/dotenvx@2.38.2", "usage": "npx dotenvx encrypt -f .env.production && npx dotenvx run -f .env.production -- node build", "docs": "https://dotenvx.com/docs" },
+        { "name": "Kamal", "version": "2.12.0", "status": "pinned", "install": "gem install kamal -v 2.12.0", "usage": "kamal setup && kamal deploy", "docs": "https://kamal-deploy.org/docs/installation/" }
+      ],
+      "inputs": ["Dockerfile and compose file", "VPS host and a restricted deploy SSH key", "Container registry", "Per-environment variables and secrets"],
+      "outputs": ["CI that tests, builds and smoke-tests the image on each pull request", "An image digest promoted from staging to production", "Encrypted environment files with the private key held outside Git"],
+      "prerequisites": ["Docker 23 or newer", "A VPS with SSH", "GitHub repository secrets or the team secret manager"],
+      "example": "Use docker-build-strategies to write a multi-stage, non-root Dockerfile for adapter-node; adapt MeaBeclick's deploy.yml so pull requests build and smoke the image and main publishes the digest to GHCR; commit the dotenvx-encrypted .env.production and keep DOTENV_PRIVATE_KEY_PRODUCTION in the secret manager.",
+      "validation": { "status": "venture", "evidence": "its-nix/meabeclick: Dockerfile, docker-compose.yml and .github/workflows/deploy.yml build and smoke the image on pull requests, publish the digest on main, verify it on staging and promote it manually after acceptance, with a forced-command deploy key. 2026-12-06: dotenvx 2.38.2 encrypted a .env.production, decrypted it for the process with .env.keys present, and exposed only ciphertext without the key." }
+    },
+    {
+      "id": "market-research",
+      "area": "growth",
+      "title": "Market research and competitor analysis",
+      "summary": "Profile competitors from their sites and size the market top-down and bottom-up with cited assumptions. The sizer refuses to report one number when the two methods disagree.",
+      "skills": ["market-research", "competitor-profiling", "research", "product-marketing"],
+      "tools": [
+        { "name": "market_sizer.py (bundled with market-research)", "status": "verified", "usage": "python3 -I <skill>/scripts/market_sizer.py --input sizing.json --method both --output json", "docs": "https://github.com/alirezarezvani/claude-skills/tree/40b19f35dbeb989f87fae219f700cbc7af635a61/research-ops/skills/market-research" },
+        { "name": "agent-browser", "version": "0.39.1", "status": "verified", "usage": "agent-browser open https://competitor.example && agent-browser snapshot", "docs": "https://github.com/vercel-labs/agent-browser" }
+      ],
+      "inputs": ["Product category and target segment", "Competitor URLs", "Sourced market totals, customer counts and prices for sizing"],
+      "outputs": ["One profile per competitor (positioning, pricing, audience, gaps)", "TAM, SAM and SOM by both methods with assumptions and a divergence flag"],
+      "prerequisites": ["Python 3", "Web access", "product-marketing context file (.agents/product-marketing.md) for the venture"],
+      "example": "Profile wyzant.com, superprof.co.il and preply.com for Hebrew-speaking private maths tutoring, then size the Israeli market bottom-up (students × sessions × price) and top-down from a cited education-spend source with market_sizer.py --method both.",
+      "validation": { "status": "pinned", "evidence": "2026-12-06: market_sizer.py --sample --method both ran from the installed skill and flagged a 73% top-down vs bottom-up divergence instead of a single number. agent-browser is verified under browser-acceptance. The profiling and sizing method on a real venture market has not been run." }
+    },
+    {
+      "id": "customer-discovery",
+      "area": "growth",
+      "title": "Customer discovery and demand validation",
+      "summary": "Write the positioning context once, mine real customer language from reviews and interviews, run structured questionnaires, and test demand with a waitlist before building.",
+      "skills": ["product-marketing", "customer-research", "to-questionnaire", "grill-me"],
+      "tools": [
+        { "name": "sample_size_planner.py (bundled with market-research)", "status": "verified", "usage": "python3 -I <skill>/scripts/sample_size_planner.py --population 20000 --confidence 0.95 --moe 0.05", "docs": "https://github.com/alirezarezvani/claude-skills/tree/40b19f35dbeb989f87fae219f700cbc7af635a61/research-ops/skills/market-research" }
+      ],
+      "inputs": ["Hypothesized customer profile and problem", "Interview notes or transcripts, review and forum URLs", "A demand test: waitlist, pre-order or concierge offer"],
+      "outputs": [".agents/product-marketing.md with audience, jobs, pains and voice", "Pain-language bank and ranked problems", "Questionnaire and sample size", "Demand signal against a success threshold set in advance"],
+      "prerequisites": ["Access to prospective customers or public reviews", "The landing-page capability for a waitlist test"],
+      "example": "Run product-marketing to create the context file, use customer-research to mine parent reviews of tutoring services for the top five pains in their own words, then use to-questionnaire for a 10-question survey and set a waitlist threshold before launching it.",
+      "validation": { "status": "pinned", "evidence": "Skills fetched at coreyhaines31/marketingskills e85f3cbc and mattpocock/skills 49dd158d and read. 2026-12-06: sample_size_planner.py returned 377 responses (385 before the finite-population correction) for a population of 20,000 at 95% confidence and a 5% margin." }
+    },
+    {
+      "id": "seo",
+      "area": "growth",
+      "title": "SEO and keyword research",
+      "summary": "Plan keywords by buyer stage, fix technical SEO and Core Web Vitals, and measure with Lighthouse. Paid keyword volume data (Ahrefs, Semrush, DataForSEO) is optional and needs the venture's own key.",
+      "skills": ["seo", "content-strategy", "core-web-vitals"],
+      "tools": [
+        { "name": "Lighthouse", "version": "13.7.0", "status": "verified", "note": "set URL to the page first", "usage": "npx lighthouse@13.7.0 \"$URL\" --only-categories=seo,performance --chrome-flags=--headless=new --output=json --output-path=lighthouse.json --quiet", "docs": "https://developer.chrome.com/docs/lighthouse" }
+      ],
+      "inputs": ["Site URL", "Seed topics and the product-marketing context", "Search Console property when available"],
+      "outputs": ["Keyword clusters mapped to buyer stage and page", "Technical SEO fixes (titles, canonical tags, structured data, sitemap)", "Lighthouse SEO and performance scores"],
+      "prerequisites": ["A deployed or previewed site", "Google Chrome installed for Lighthouse"],
+      "example": "Use content-strategy to cluster 'private maths tutor', 'bagrut maths lessons' and 'online tutor for 5 units' by buyer stage, map each cluster to a page, then run seo and Lighthouse on the booking page and fix every failed audit.",
+      "validation": { "status": "pinned", "evidence": "Skills fetched at addyosmani/web-quality-skills afa8da94 and coreyhaines31/marketingskills e85f3cbc and read; keyword research has not been run. 2026-12-06: Lighthouse 13.7.0 scored https://meabeclick.com SEO 1.0 and the starter SEO 0.82, failing document-title and meta-description. Playwright's Chrome for Testing failed with NO_FCP on macOS; installed Google Chrome worked." }
+    },
+    {
+      "id": "landing-page",
+      "area": "growth",
+      "title": "Landing page generation",
+      "summary": "Write conversion copy from the positioning context, build the page with the venture's components, and review it for conversion, accessibility and performance before launch.",
+      "skills": ["copywriting", "frontend-design", "cro", "product-marketing"],
+      "tools": [
+        { "name": "agent-browser", "version": "0.39.1", "status": "verified", "usage": "agent-browser open http://localhost:5173 && agent-browser set viewport 390 844 && agent-browser screenshot landing-phone.png", "docs": "https://github.com/vercel-labs/agent-browser" }
+      ],
+      "inputs": [".agents/product-marketing.md", "Offer and primary call to action", "Proof: testimonials, numbers, logos"],
+      "outputs": ["Headline, sections and calls to action", "An implemented, responsive page in the venture repository", "A CRO review with prioritized fixes"],
+      "prerequisites": ["The saas-starter and ui-design-system capabilities", "Analytics event for the primary call to action (growth-experiments)"],
+      "example": "From .agents/product-marketing.md, use copywriting for a waitlist page for the new product, build it with frontend-design in the existing app, screenshot it at phone and desktop widths, then run cro and fix the top three issues.",
+      "validation": { "status": "pinned", "evidence": "Skills fetched at coreyhaines31/marketingskills e85f3cbc and anthropics/skills dbd4588f and read; no landing page has been generated with them yet. agent-browser is verified under browser-acceptance." }
+    },
+    {
+      "id": "marketing-content",
+      "area": "growth",
+      "title": "Marketing content creation",
+      "summary": "Plan content by pillar and buyer stage, write it in the brand voice, schedule it per channel, and coordinate a launch.",
+      "skills": ["content-strategy", "copywriting", "social-media-content-calendar", "launch"],
+      "tools": [],
+      "inputs": [".agents/product-marketing.md", "Channels and cadence", "Launch date or campaign goal"],
+      "outputs": ["Content pillars and topic plan", "Drafted posts, articles and emails", "A dated publishing calendar"],
+      "prerequisites": ["The customer-discovery capability for real customer language"],
+      "example": "Use content-strategy to pick three pillars for exam-season tutoring, write four weeks of Instagram and Facebook posts in Hebrew with copywriting, and lay them out with social-media-content-calendar around the launch plan.",
+      "validation": { "status": "pinned", "evidence": "Skills fetched and read; social-media-content-calendar is assigned to the MeaBeclick growth profile in Nix OS." }
+    },
+    {
+      "id": "outreach",
+      "area": "growth",
+      "title": "Lead discovery and outreach preparation",
+      "summary": "Build a qualified prospect list from public and licensed sources, verify contacts, then prepare a short cold sequence from secondary domains. Outreach is prepared for a human to approve and send.",
+      "skills": ["prospecting", "cold-email"],
+      "tools": [
+        { "name": "agent-browser", "version": "0.39.1", "status": "verified", "usage": "agent-browser open https://directory.example && agent-browser snapshot", "docs": "https://github.com/vercel-labs/agent-browser" }
+      ],
+      "inputs": ["Customer profile and buying signals", "Geography and segment", "Offer and proof"],
+      "outputs": ["Prospect list as CSV with fit score and source for each row", "Personalized three-step sequence", "Sending setup checklist"],
+      "prerequisites": ["A lawful basis for contact (CAN-SPAM, GDPR, Israeli Amendment 40)", "Secondary sending domain", "Licensed data or public directories; never scrape LinkedIn"],
+      "example": "Use prospecting to list 30 Tel Aviv schools' maths coordinators from public school sites with a fit score, then use cold-email for a three-step sequence offering a free exam-prep workshop. A person reviews and sends.",
+      "validation": { "status": "pinned", "evidence": "Skills fetched at coreyhaines31/marketingskills e85f3cbc and read; no prospect list has been built with them yet. agent-browser is verified under browser-acceptance." }
+    },
+    {
+      "id": "growth-experiments",
+      "area": "growth",
+      "title": "Conversion analysis and growth experimentation",
+      "summary": "Track a short list of business outcomes, find the largest funnel drop, and run sized experiments. Self-hosted Umami is the Nix default for privacy-respecting product analytics.",
+      "skills": ["analytics", "cro", "ab-testing"],
+      "tools": [
+        { "name": "Umami", "version": "3.5.1", "status": "pinned", "usage": "umami.track('booking_submitted', { plan: 'monthly' })", "docs": "https://docs.umami.is/docs/install" }
+      ],
+      "inputs": ["Funnel events and baseline conversion", "Weekly traffic", "Hypotheses"],
+      "outputs": ["Tracking plan", "Prioritized hypotheses with ICE scores", "Experiment design with sample size and duration", "Readout comparing closed windows"],
+      "prerequisites": ["Analytics installed with consent handling", "Enough traffic for the minimum detectable effect, or a qualitative test instead"],
+      "example": "With 8,000 monthly visitors and a 2.1% booking rate, use ab-testing to size a test of the booking call to action, track booking_submitted in Umami, and read the result only after the planned duration.",
+      "validation": { "status": "pinned", "evidence": "Skills fetched and read. its-nix/meabeclick docs/operations/product-analytics.md runs Umami 3.5.1 self-hosted with its own Postgres behind Caddy, flow definitions and a review prompt, but its current release records first-party attribution through /api/events and does not send Umami events, so no experiment is running." }
+    },
+    {
+      "id": "cross-model-review",
+      "area": "quality",
+      "title": "Independent cross-model code review",
+      "summary": "Every push is reviewed against the real requirements by a model other than the one that wrote it, and the PR carries an attestation line that CI can check. Review by another vendor's model is the stronger standard. The current gate tries another Claude tier first for Claude-built changes (Sonnet for Opus) and falls back to a DeepSeek model through OpenCode, so same-vendor review is the default path today.",
+      "skills": ["pre-push-review", "requesting-code-review", "receiving-code-review", "self-review"],
+      "tools": [
+        { "name": "pre-push-review gate", "status": "verified", "usage": "node <pre-push-review>/gate.mjs review origin <branch>", "docs": "https://github.com/its-nix/kit/blob/main/skills/pre-push-review/SKILL.md" }
+      ],
+      "inputs": ["Requirements file", "Intended PR base", "Implementation session IDs"],
+      "outputs": ["Local review receipt bound to the pushed commits", "Independent-review attestation line for the PR description"],
+      "prerequisites": ["The pre-push-review hook installed from a pinned NixKit release", "Claude Code, or OpenCode with a DeepSeek fallback, for the reviewer"],
+      "example": "node <pre-push-review>/gate.mjs begin origin feat/x main requirements.md claude:<session-id>; implement; git push; node <pre-push-review>/gate.mjs attest origin feat/x and paste the line into the PR.",
+      "validation": { "status": "verified", "evidence": "tests/pre-push-review.test.mjs exercises the gate (builder-model exclusion, receipts, attestation) in this repository's CI on every pull request, and the hook runs the review on each push from a managed clone." }
+    },
+    {
+      "id": "critical-flow-tests",
+      "area": "quality",
+      "title": "Critical user-flow testing",
+      "summary": "Encode the few journeys that make money or lose trust (sign-up, booking, checkout) as Playwright tests kept in the repository and run on every pull request at phone and desktop sizes. The playwright-cli skill writes and runs them.",
+      "skills": ["playwright-cli", "test-driven-development"],
+      "tools": [
+        { "name": "@playwright/test", "version": "1.65.2", "status": "verified", "install": "npm install -D --save-exact @playwright/test@1.65.2", "usage": "npx playwright test --reporter=line", "docs": "https://playwright.dev/docs/intro" }
+      ],
+      "inputs": ["Journey list ranked by business impact", "Start command or URL", "Test accounts and seed data"],
+      "outputs": ["Journey specs under version control", "Pass or fail per journey with traces and screenshots", "A CI job that blocks merges on failure"],
+      "prerequisites": ["The saas-starter capability, whose sv line adds the Playwright add-on, or an existing app", "Node.js 22", "npx playwright install chromium", "A disposable database for writes"],
+      "example": "Write auth-flow.e2e.ts: register, sign out, sign in, and a refused wrong password; run npx playwright test in CI against the built app and a scratch Postgres.",
+      "validation": { "status": "verified", "evidence": "2026-12-06: three Playwright tests (register, sign out and sign in; wrong password refused; home heading) passed against the starter with Postgres 17. MeaBeclick runs the same pattern in playwright.qa.config.mjs." }
+    },
+    {
+      "id": "synthetic-monitoring",
+      "area": "quality",
+      "title": "Synthetic production monitoring",
+      "summary": "Run read-only probes of production journeys on a schedule and alert on failure. Write them as Playwright checks so the same file runs in Supercheck and in a GitHub Actions fallback.",
+      "skills": ["playwright-cli"],
+      "tools": [
+        { "name": "Supercheck CLI", "version": "0.7.0", "status": "verified", "usage": "npx --yes --package=@supercheck/cli@0.7.0 supercheck config validate --offline", "docs": "https://supercheck.io/docs" },
+        { "name": "@playwright/test", "version": "1.65.2", "status": "verified", "usage": "npx playwright test --config monitoring/supercheck/playwright.config.mjs", "docs": "https://playwright.dev/docs/api-testing" }
+      ],
+      "inputs": ["Public URLs and read-only API endpoints", "Expected status codes and invariants", "Alert destination"],
+      "outputs": ["Scheduled HTTP and browser checks", "Run history and failure alerts"],
+      "prerequisites": ["A self-hosted Supercheck with at least 10 GB free disk, or GitHub Actions on a schedule", "SUPERCHECK_ORG_ID and SUPERCHECK_PROJECT_ID for Supercheck deploys"],
+      "example": "Copy its-nix/meabeclick supercheck.config.ts and monitoring/supercheck/, replace the origin and invariants, validate offline, then deploy with the same CLI (supercheck deploy, not yet exercised), or schedule the same Playwright config in GitHub Actions.",
+      "validation": { "status": "pinned", "evidence": "2026-12-06: MeaBeclick's monitoring/supercheck/public.pw.ts passed 2/2 live against https://meabeclick.com, and supercheck config validate --offline (CLI 0.7.0) accepted its supercheck.config.ts. A one-shot probe passed against production; running it on a schedule with alerts (supercheck deploy to a Supercheck server, or a scheduled GitHub Actions job) is not yet enabled there, so the monitoring itself is unproven." }
+    },
+    {
+      "id": "error-tracking",
+      "area": "quality",
+      "title": "Error tracking",
+      "summary": "Capture application errors with route, environment and stack context through Sentry's official SDK and instrumentation skill, sent to self-hosted GlitchTip (MIT, accepts Sentry SDK events, measured at about 255 MB with its Postgres) or to Sentry SaaS. The app selects the backend only through SENTRY_DSN; only GlitchTip is exercised.",
+      "skills": ["sentry-instrument"],
+      "tools": [
+        { "name": "@sentry/sveltekit", "version": "11.23.0", "status": "verified", "install": "npm install --save-exact @sentry/sveltekit@11.23.0", "note": "server-side capture verified; browser capture not yet", "usage": "Sentry.init({ dsn: process.env.SENTRY_DSN }) in src/instrumentation.server.ts; in src/hooks.server.ts export handle = sequence(Sentry.sentryHandle(), ...) and handleError = Sentry.handleErrorWithSentry()", "docs": "https://docs.sentry.io/platforms/javascript/guides/sveltekit/manual-setup/" },
+        { "name": "GlitchTip", "version": "7.0.0", "status": "verified", "note": "server with Postgres (verified on 18) started with -c max_locks_per_transaction=512; Valkey optional; open sign-up closes once the first user exists, so create that user with manage.py createsuperuser before publishing and invite the rest; publish through a TLS reverse proxy", "usage": "docker run -d -p \"127.0.0.1:${GLITCHTIP_PORT:-8000}:8000\" -e SERVER_ROLE=all_in_one -e ENABLE_USER_REGISTRATION=False -e VALKEY_URL= -e DATABASE_URL=\"$DATABASE_URL\" -e SECRET_KEY=\"$GLITCHTIP_SECRET_KEY\" -e GLITCHTIP_DOMAIN=\"$GLITCHTIP_DOMAIN\" -e DEFAULT_FROM_EMAIL=\"$DEFAULT_FROM_EMAIL\" -e EMAIL_URL=\"$EMAIL_URL\" glitchtip/glitchtip:7.0.0@sha256:c245745b4179667da3aebd73fb8d4f1fd918f7d68ba07d1fd73ea688933b6e01", "docs": "https://glitchtip.com/documentation/install" }
+      ],
+      "inputs": ["SENTRY_DSN from a GlitchTip or Sentry project", "For GlitchTip: a Postgres database, a stable secret key, the public domain and an email transport", "Data-scrubbing rules for personal data"],
+      "outputs": ["Server errors grouped as issues with the failing file, function and line, the request URL and the environment", "No reporting when SENTRY_DSN is empty or unset", "Browser errors, source maps per release and alert rules use the same SDK and are not yet exercised"],
+      "prerequisites": ["SvelteKit 3 (exercised on 3.5); on 2.31 or newer also set kit.experimental instrumentation.server and tracing.server in svelte.config.js, per Sentry's manual setup, or instrumentation.server.ts never loads", "A GlitchTip server (Docker, Postgres) or a Sentry organization"],
+      "example": "Run GlitchTip next to the venture's Postgres, adding a restart policy and a volume for /code/uploads and backing up its database as in database-migrations, create the first user with docker exec -it <container> ./manage.py createsuperuser (or DJANGO_SUPERUSER_EMAIL and DJANGO_SUPERUSER_PASSWORD with --noinput), create an organization, team and project in the UI, and store the project DSN in the venture's secret store as SENTRY_DSN. Then use sentry-instrument to add the pinned SDK, scrub email and phone fields before sending, and trigger one test error to confirm it appears.",
+      "validation": { "status": "verified", "evidence": "2026-12-06: a SvelteKit 3.5 starter (sv 1.7.1, adapter-node) with @sentry/sveltekit 11.23.0 sent a thrown route error to GlitchTip 7.0.0 (all_in_one, no Valkey, Postgres 18); the issue carried the source file, function, line, request URL and environment, and with an empty SENTRY_DSN the same failure added no event within three times the measured arrival time (at least 30 seconds). GlitchTip and its Postgres used about 255 MB of memory. Reproduced by tests/integration/capabilities.sh. Browser capture, source maps and alert rules are not yet exercised." }
+    },
+    {
+      "id": "observability",
+      "area": "quality",
+      "title": "Observability (traces)",
+      "summary": "Instrument Node services with OpenTelemetry and export OTLP to any collector, so the backend can change without code changes.",
+      "skills": ["otel-js"],
+      "tools": [
+        { "name": "@opentelemetry/sdk-node", "version": "0.302.0", "status": "venture", "install": "npm install --save-exact @opentelemetry/sdk-node@0.302.0 @opentelemetry/exporter-trace-otlp-proto@0.302.0", "usage": "OTEL_SERVICE_NAME=app OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example node build", "docs": "https://opentelemetry.io/docs/languages/js/getting-started/nodejs/" }
+      ],
+      "inputs": ["Service name and environment", "OTLP endpoint and credentials", "Spans and metrics that matter to the business"],
+      "outputs": ["Traces in the chosen backend; add @opentelemetry/exporter-metrics-otlp-proto when metrics are needed", "Telemetry disabled when no endpoint is set"],
+      "prerequisites": ["A trusted OTLP collector or vendor"],
+      "example": "Reuse its-nix/meabeclick src/lib/server/telemetry.ts: NodeSDK with OTLP proto exporters, enabled only when OTEL_EXPORTER_OTLP_ENDPOINT is set, exporting only the app's own spans.",
+      "validation": { "status": "venture", "evidence": "its-nix/meabeclick src/lib/server/telemetry.ts with tests/unit/reliability-telemetry.test.mjs." }
+    },
+    {
+      "id": "security-audit",
+      "area": "quality",
+      "title": "Security auditing",
+      "summary": "Scan code, dependencies and secrets with established open-source scanners and triage the findings. Trail of Bits' semgrep skill (CC-BY-SA-4.0) plans and runs rulesets and merges SARIF.",
+      "skills": ["semgrep"],
+      "tools": [
+        { "name": "gitleaks", "version": "8.30.1", "status": "verified", "usage": "docker run --rm -v \"$PWD:/src\" zricethezav/gitleaks:v8.30.1 git --redact /src", "docs": "https://github.com/gitleaks/gitleaks" },
+        { "name": "Semgrep", "version": "1.188.0", "status": "verified", "usage": "docker run --rm -v \"$PWD:/src\" -w /src semgrep/semgrep:1.188.0 semgrep scan --config p/javascript --config p/typescript --config p/secrets --exclude node_modules --exclude .svelte-kit --exclude build --metrics off --error --sarif -o semgrep.sarif", "docs": "https://semgrep.dev/docs/" },
+        { "name": "OSV-Scanner", "version": "2.7.1", "status": "verified", "usage": "docker run --rm -v \"$PWD:/src\" ghcr.io/google/osv-scanner:v2.7.1 scan source --format json --lockfile /src/package-lock.json > osv.json", "docs": "https://google.github.io/osv-scanner/" }
+      ],
+      "inputs": ["Repository path or diff", "Lockfiles"],
+      "outputs": ["SARIF and JSON findings", "Triaged list: fix, accept with reason, or false positive"],
+      "prerequisites": ["Docker, or the scanners installed locally"],
+      "example": "Run gitleaks on Git history, Semgrep with the JavaScript, TypeScript and secrets rulesets, and OSV-Scanner on package-lock.json; fix critical findings before release and record accepted risks in the PR.",
+      "validation": { "status": "verified", "evidence": "2026-12-06 on the starter app: OSV-Scanner 2.7.1 reported GHSA-67mh-4wv8-2f99 in esbuild 0.18.20 (a drizzle-kit dev dependency); gitleaks found the local .env secret on disk and none in Git history; Semgrep 1.188.0 reported no findings." }
+    },
+    {
+      "id": "browser-acceptance",
+      "area": "quality",
+      "title": "Automated browser-based acceptance testing",
+      "summary": "An agent drives the real application in a browser against the agreed acceptance criteria and saves screenshots as evidence, before a human accepts the change. Use agent-browser for these agent-driven runs; use playwright-cli (critical-flow-tests) for journeys that should become repeatable tests.",
+      "skills": ["agent-browser", "verification-before-completion"],
+      "tools": [
+        { "name": "agent-browser", "version": "0.39.1", "status": "verified", "usage": "agent-browser open URL && agent-browser snapshot -i && agent-browser fill @e1 TEXT && agent-browser click @e2 && agent-browser screenshot out.png", "docs": "https://github.com/vercel-labs/agent-browser" }
+      ],
+      "inputs": ["Acceptance criteria from the spec", "Preview or staging URL", "Test account"],
+      "outputs": ["Pass or fail per criterion", "Screenshots at phone and desktop widths", "Reproduction steps for any failure"],
+      "prerequisites": ["agent-browser install (NixKit --tools)", "A running preview or staging deployment"],
+      "example": "Open /demo/better-auth/login, fill email, password and name, click Register, wait for the greeting, then screenshot at 390x844 and desktop and attach both to the PR.",
+      "validation": { "status": "verified", "evidence": "2026-12-06: agent-browser registered a new user on the starter app, confirmed the greeting and URL, and captured phone and desktop screenshots; the same flow passed again with the pinned agent-browser 0.39.1, which also drove the email-verification loop." }
+    }
+  ],
+  "recipes": [
+    {
+      "id": "launch-saas",
+      "title": "Launch a paid web product",
+      "capabilities": ["saas-starter", "auth-onboarding", "authorization", "database-migrations", "payments", "transactional-email", "ui-design-system", "deployment", "critical-flow-tests", "error-tracking", "security-audit"]
+    },
+    {
+      "id": "validate-demand",
+      "title": "Validate demand before building",
+      "capabilities": ["market-research", "customer-discovery", "landing-page", "growth-experiments"]
+    },
+    {
+      "id": "grow",
+      "title": "Acquire and convert customers",
+      "capabilities": ["seo", "marketing-content", "outreach", "growth-experiments"]
+    },
+    {
+      "id": "production-readiness",
+      "title": "Prove a release is safe to run",
+      "capabilities": ["cross-model-review", "critical-flow-tests", "browser-acceptance", "synthetic-monitoring", "error-tracking", "observability", "security-audit"]
+    }
+  ]
+}

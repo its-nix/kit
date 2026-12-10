@@ -7,8 +7,9 @@
 - Do not invent extra skills, workflow frameworks, or abstractions in anticipation of future needs. Let repeated work reveal gaps.
 - Caveman controls conversational brevity when invoked; keep code, documents, comments, and messages written for others clear and complete.
 - Verify the result using the project's existing checks and inspect visual outputs when layout matters.
-- Prefer an installed CLI when it already covers the task. Add an MCP or another dependency only for a demonstrated gap.
-- Obsidian and Google Drive hold source documents. QMD searches selected local collections; it does not automatically search Drive. Supermemory supplies remembered context, not a replacement for original sources.
+- Prefer skills backed by CLIs and reuse installed tools when they cover the task. NixKit does not provision MCP servers.
+- Obsidian and Google Drive hold source documents. Use QMD for indexed local collections and the Google Workspace CLI for Drive.
 - Keep credentials in native login stores or the user's selected secret manager. Do not put secrets in Git, chat, logs, notes, or memory.
 - This harness installs skill files. Do not assume native plugin hooks, automatic memory capture, subagents, or an application UI are present. Check the current harness's actual capabilities.
-- Follow the shared engineering rules in `rules/` (read `rules/core.md`). Before opening a PR, check your own diff against the blocking rules with the `self-review` skill. The Nix reviewer enforces the same rules.
+- Work directly by default. Before splitting, delegating, parallelizing or comparing work across agents or models, use the `orchestration` skill; when you delegate, forward the original instruction verbatim.
+- Read the shared engineering rules in `rules/core.md`. Use Superpowers for planning, implementation, independent review, remediation and verification. In managed clones use `pre-push-review` to register the requirements, intended PR base and contributing harness sessions. Run the installed skill’s review command at the upstream review step so a later push reuses the assessment. Native reviewable edit tools preserve the model evidence needed by the hook.
