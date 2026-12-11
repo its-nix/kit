@@ -125,7 +125,7 @@ test('the query script lists, searches, shows and prints install commands', () =
   }
 
   const launch = run('install', 'launch-saas').stdout;
-  assert.ok(launch.includes('\nnpm install --save-exact stripe@23.2.0\n'), 'tools with an installer print it');
+  assert.ok(launch.includes('\nnpm install --save-exact @polar-sh/better-auth@3.0.1 @polar-sh/sdk@1.6.0 zod@4.6.7\n'), 'tools with an installer print it');
   assert.ok(launch.includes('#   Semgrep: docker run --rm'), 'run-in-place tools are listed too');
   const scaffold = catalog.capabilities.find(({ id }) => id === 'saas-starter').tools.find(({ name }) => name === 'sv').usage;
   assert.ok(launch.split('\n').includes(`#   sv: ${scaffold}`), 'the verified combined scaffold is printed as one run-in-place line');
