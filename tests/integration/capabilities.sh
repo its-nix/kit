@@ -18,7 +18,7 @@ pg_port=55433 smtp_port=51026 mail_port=58026 app_port=4174 gt_port=58000 error_
 postgres_image=postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
 glitchtip_postgres_image=postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
 meabeclick_commit=03f382072ed19901a1d9c71d327cea0943d767b8
-preview_pid="" app_pid="" gt="" listen_pid="" product=""
+preview_pid="" app_pid="" gt="" listen_pid="" webhook_log="" product=""
 # Kept out of the environment, so only the payments step talks to Polar.
 polar_token="${POLAR_ACCESS_TOKEN:?set it to a Polar sandbox token}"
 unset POLAR_ACCESS_TOKEN
@@ -26,8 +26,11 @@ unset POLAR_ACCESS_TOKEN
 # The pinned version or install command of a cataloged tool, so the checks cannot drift from the claims.
 tool() { jq -er --arg name "$1" --arg field "$2" 'first(.capabilities[].tools[] | select(.name == $name) | .[$field])' "$catalog"; }
 v() { tool "$1" version; }
+installed() { npm ls "$1" --depth=0 --json | jq -r --arg p "$1" '.dependencies[$p].version'; }
 # Fail unless the app resolved an npm package at the cataloged version.
-npm_pinned() { test "$(npm ls "$1" --depth=0 --json | jq -r --arg p "$1" '.dependencies[$p].version')" = "$(v "${2:-$1}")"; }
+npm_pinned() { test "$(installed "$1")" = "$(v "$1")"; }
+# The same for a package that a cataloged tool's install line pins next to it: TOOL PACKAGE.
+companion_pinned() { test "$2@$(installed "$2")" = "$(tool "$1" install | tr ' ' '\n' | grep "^$2@")"; }
 browser="npx --yes agent-browser@$(v agent-browser)"
 polar() { POLAR_ACCESS_TOKEN="$polar_token" POLAR_ENVIRONMENT=sandbox "$polar_cli" "$@"; }
 
@@ -46,6 +49,7 @@ cleanup() {
   [ -n "$preview_pid" ] && kill "$preview_pid" 2>/dev/null || true
   [ -n "$app_pid" ] && kill "$app_pid" 2>/dev/null || true
   [ -n "$listen_pid" ] && kill "$listen_pid" 2>/dev/null || true
+  rm -f "$webhook_log"
   [ -z "$product" ] || polar products update "$product" --is-archived --confirm >/dev/null || echo "archive Polar sandbox product $product by hand" >&2
   $browser close >/dev/null 2>&1 || true
   docker rm -fv "$pg" "$mail" "$gt_pg" $gt >/dev/null 2>&1 || true
@@ -74,8 +78,9 @@ npm_pinned @playwright/test
 npm_pinned drizzle-kit
 npm_pinned @polar-sh/better-auth
 npm_pinned nodemailer
-test "$(npm ls drizzle-orm --depth=0 --json | jq -r '.dependencies["drizzle-orm"].version')" = \
-  "$(tool drizzle-kit install | grep -o 'drizzle-orm@[0-9.]*' | cut -d@ -f2)"
+companion_pinned drizzle-kit drizzle-orm
+companion_pinned @polar-sh/better-auth @polar-sh/sdk
+companion_pinned @polar-sh/better-auth zod
 cat > .env <<EOF
 DATABASE_URL="postgres://postgres:localonly@localhost:$pg_port/app"
 ORIGIN="http://localhost:$app_port"

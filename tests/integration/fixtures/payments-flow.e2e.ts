@@ -72,7 +72,11 @@ test('a customer subscribes in Polar, gets the plan, and loses it when the subsc
 		await page.getByRole('option', { name: 'Israel' }).click({ timeout: 5_000 });
 	}).toPass({ timeout: 60_000 });
 	// By keyboard: the layout shifts when the card frame loses focus, so a mouse click can miss the button.
+	const confirmed = page.waitForResponse(/\/v1\/checkouts\/client\/[^/]+\/confirm$/, { timeout: 60_000 });
 	await page.getByRole('button', { name: 'Subscribe now' }).press('Enter');
+	const confirmation = await confirmed;
+	// Repeated runs meet Polar's rate limit here. Wait it out; do not retry in a loop.
+	expect(confirmation.status(), `Polar refused the payment, retry-after: ${confirmation.headers()['retry-after']}`).toBe(200);
 	await page.waitForURL(/\/demo\/better-auth\?checkout_id=/, { timeout: 90_000 });
 
 	// Only Polar's webhook can open the route; the redirect back grants nothing.
