@@ -16,7 +16,7 @@ Run the bundled script with Node 22 or newer. It reads only the catalog and neve
 ```bash
 node <this-skill>/scripts/capability.mjs list            # every capability
 node <this-skill>/scripts/capability.mjs list growth     # one area: product, growth or quality
-node <this-skill>/scripts/capability.mjs search stripe   # text search across all fields
+node <this-skill>/scripts/capability.mjs search polar    # text search across all fields
 node <this-skill>/scripts/capability.mjs show payments   # inputs, outputs, prerequisites, example
 node <this-skill>/scripts/capability.mjs recipes         # named compositions
 ```

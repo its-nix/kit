@@ -4,6 +4,7 @@ import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { sveltekitCookies } from 'better-auth/svelte-kit';
 import { getRequestEvent } from '$app/server';
 import { db } from '#lib/server/db/index.ts';
+import { billing } from '#lib/server/billing.ts';
 import nodemailer from 'nodemailer';
 
 // Created on first send so the build does not need SMTP_URL.
@@ -27,6 +28,8 @@ export const auth = betterAuth({
 		}
 	},
 	plugins: [
+		// Only the payments step sets the token, so the other flows create no Polar customers.
+		...(process.env.POLAR_ACCESS_TOKEN ? [billing()] : []),
 		sveltekitCookies(getRequestEvent) // make sure this is the last plugin in the array
 	]
 });
