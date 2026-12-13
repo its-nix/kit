@@ -170,12 +170,6 @@
     "skills": ["svelte-core-bestpractices"]
   },
   {
-    "repo": "stripe/ai",
-    "ref": "6a71a48307fbae89b1b8dc414c2e040a9e633606",
-    "path": "skills",
-    "skills": ["stripe-best-practices"]
-  },
-  {
     "repo": "supabase/agent-skills",
     "ref": "c9be0e931b7930f7d02126d04774d904c381e7d7",
     "path": "skills",

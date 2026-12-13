@@ -31,7 +31,6 @@ const upstreamPaths = new Map([
 const capabilityProviders = [
   { repo: 'vercel/next-forge', ref: 'f189de79ceef7c1ef69f61f12e272f99b4cdb699', path: 'skills', skills: ['next-forge'] },
   { repo: 'sveltejs/ai-tools', ref: '5c3ad9bac30f332e3e539d0a36a2c7822c44def2', path: 'tools/skills', skills: ['svelte-core-bestpractices'] },
-  { repo: 'stripe/ai', ref: '6a71a48307fbae89b1b8dc414c2e040a9e633606', path: 'skills', skills: ['stripe-best-practices'] },
   { repo: 'supabase/agent-skills', ref: 'c9be0e931b7930f7d02126d04774d904c381e7d7', path: 'skills', skills: ['supabase-postgres-best-practices'] },
   { repo: 'resend/resend-skills', ref: '7135798c12daeed1ac05b0f3be6377188b2f24bd', path: 'skills', skills: ['email-best-practices'] },
   { repo: 'huntabyte/shadcn-svelte', ref: '7da90a37d6d55912dac175b6eac988e6830f0136', path: 'skills', skills: ['shadcn-svelte'] },
@@ -401,7 +400,7 @@ test('STE explanation skill uses the reviewed upstream package', () => {
   assert.equal(sources.filter((source) => source.skills.includes('ste-explain')).length, 1);
 });
 
-test('one self source pins commit 1 and the catalog selects 100 globally unique names', () => {
+test('one self source pins commit 1 and the catalog selects 99 globally unique names', () => {
   const localSources = sources.filter((source) => source.repo === 'its-nix/kit');
   assert.equal(localSources.length, 1);
   assert.equal(localSources[0].ref, snapshotCommit);
@@ -411,8 +410,8 @@ test('one self source pins commit 1 and the catalog selects 100 globally unique 
   assert.notEqual(localSources[0].ref, head, 'self source must pin snapshot commit 1, not commit 2/HEAD');
 
   const selected = sources.flatMap((source) => source.skills);
-  assert.equal(selected.length, 100);
-  assert.equal(new Set(selected).size, 100, 'all 100 selected skill names must be globally unique');
+  assert.equal(selected.length, 99);
+  assert.equal(new Set(selected).size, 99, 'all 99 selected skill names must be globally unique');
 });
 
 test('capability providers bind each product and quality skill to one exact vendor commit and path', () => {
