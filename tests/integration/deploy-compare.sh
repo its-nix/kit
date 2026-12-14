@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Compare Coolify and Dokku as Kamal alternatives, each in its own throwaway Lima VM (Ubuntu 24.04,
-# 2 CPUs, 2 GiB, the smallest VPS both support). Each tool installs, deploys the same image, redeploys
-# and rolls back while a probe inside the VM counts failed requests, and serves again after the VM
-# restarts. Prints the measurements. A "switch" is a deploy of the other image; neither tool's own
+# 2 CPUs, 2 GiB, the smallest VPS both support); both VMs run at the same time on this host. Each tool
+# installs, deploys the same image, switches between two images while a probe inside the VM counts
+# failed requests, and serves again after the VM restarts. Prints the measurements. A "switch" is a deploy of the other image; neither tool's own
 # rollback command is used. SWITCHES (default 6) sets how many switches each tool makes. HTTPS is not exercised: Let's Encrypt cannot reach a local VM.
 # Needs limactl, Docker with buildx, jq and openssl. Not part of CI.
 # The test images go to the public anonymous registry ttl.sh and expire after two hours.
@@ -70,7 +70,11 @@ probed() {
   record "$metric seconds" "$(since "$started")"
   sleep 5
   on "touch /root/probe-stop; while kill -0 \$(cat /root/probe.pid) 2>/dev/null; do sleep 0.2; done"
-  record "$metric probe" "$(on "cat /root/probe.json")"
+  local summary
+  summary="$(on "cat /root/probe.json")"
+  # A crashed or starved probe must fail the run, not read as zero failures.
+  jq -e '.requests >= 50' <<< "$summary" >/dev/null || { log "probe output is not a usable summary: $summary"; return 1; }
+  record "$metric probe" "$summary"
 }
 
 install_dokku() {
@@ -82,8 +86,8 @@ setup_dokku() {
     && dokku config:set --no-restart app MSG=$secret"
 }
 # Dokku deploys by digest, as a CI pipeline that publishes a verified digest would.
-deploy_dokku() { local digest; eval "digest=\$digest_$1"; on "dokku git:from-image app $registry-$1@$digest"; }
-installed_dokku() { on "dokku version"; }
+deploy_dokku() { on "dokku git:from-image app $registry-$1@$(cat "$tmp/digest-$1")"; }
+installed_dokku() { on "dokku version" | grep -Fx "dokku version $dokku_version"; }
 
 install_coolify() {
   on "curl -fsSL https://raw.githubusercontent.com/coollabsio/coolify/v$coolify_version/scripts/install.sh \
@@ -126,7 +130,7 @@ deploy_coolify() {
   done
   log "deployment still $status"; return 1
 }
-installed_coolify() { on "docker inspect coolify --format '{{.Config.Image}}'"; }
+installed_coolify() { on "docker inspect coolify --format '{{.Config.Image}}'" | grep -E "/coolify:$coolify_version\$"; }
 
 test_tool() {
   tool="$1"
@@ -142,7 +146,8 @@ test_tool() {
   record "memory before install MB" "$(mem_mb)"
   record "disk before install MB" "$(disk_mb)"
   started="$(now)"; "install_$tool"; record "install seconds" "$(since "$started")"
-  record "installed version" "$("installed_$tool")"
+  version="$("installed_$tool")" || { log "the installed version is not the pinned one"; return 1; }
+  record "installed version" "$version"
   sleep 30
   record "idle memory after install MB" "$(mem_mb)"
   record "disk after install MB" "$(disk_mb)"
@@ -169,7 +174,10 @@ registry="ttl.sh/$run"
 for version in v1 v2; do
   docker buildx build -q --platform linux/arm64,linux/amd64 --build-arg "VERSION=$version" -t "$registry-$version:2h" --push \
     "$kit/tests/integration/fixtures/deploy-app" >/dev/null
-  eval "digest_$version=$(docker buildx imagetools inspect "$registry-$version:2h" --format '{{json .Manifest}}' | jq -er .digest)"
+  digest="$(docker buildx imagetools inspect "$registry-$version:2h" --format '{{json .Manifest}}' | jq -er .digest)"
+  case "$digest" in sha256:*[!0-9a-f]*|sha256:) echo "unexpected digest from ttl.sh: $digest" >&2; exit 1 ;; sha256:*) ;; *) echo "unexpected digest from ttl.sh: $digest" >&2; exit 1 ;; esac
+  [ "${#digest}" = 71 ] || { echo "unexpected digest from ttl.sh: $digest" >&2; exit 1; }
+  printf %s "$digest" > "$tmp/digest-$version"
 done
 # Both values are random and live only in the throwaway VMs, so passing them as arguments there is fine.
 secret="$(openssl rand -hex 16)" password="Nix-$(openssl rand -hex 12)-Kit9"
