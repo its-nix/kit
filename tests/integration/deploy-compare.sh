@@ -2,7 +2,8 @@
 # Compare Coolify and Dokku as Kamal alternatives, each in its own throwaway Lima VM (Ubuntu 24.04,
 # 2 CPUs, 2 GiB, the smallest VPS both support). Each tool installs, deploys the same image, redeploys
 # and rolls back while a probe inside the VM counts failed requests, and serves again after the VM
-# restarts. Prints the measurements. HTTPS is not exercised: Let's Encrypt cannot reach a local VM.
+# restarts. Prints the measurements. A "switch" is a deploy of the other image; neither tool's own
+# rollback command is used. SWITCHES (default 6) sets how many switches each tool makes. HTTPS is not exercised: Let's Encrypt cannot reach a local VM.
 # Needs limactl, Docker with buildx, jq and openssl. Not part of CI.
 # The test images go to the public anonymous registry ttl.sh and expire after two hours.
 # Usage: bash tests/integration/deploy-compare.sh [coolify|dokku|both]
@@ -13,20 +14,23 @@ kit="$(cd "$(dirname "$0")/../.." && pwd)"
 coolify_version=4.7.10 dokku_version=0.38.34
 vm_template=ubuntu-24.04 vm_cpus=2 vm_memory=2
 domain=app.test
-# Coolify's root user needs a deliverable-looking address; nothing is sent to it.
-contact=deploy-test@meabeclick.com
+# Coolify's root user needs an email address; nothing is sent to it.
+contact=deploy-test@example.com
 case "${1:-both}" in both) tools="coolify dokku" ;; coolify|dokku) tools="$1" ;; *) echo "usage: $0 [coolify|dokku|both]" >&2; exit 2 ;; esac
 
 for command in limactl docker jq openssl python3; do
   command -v "$command" >/dev/null || { echo "missing prerequisite: $command" >&2; exit 1; }
 done
 
-run="nixkit-dc-$(date +%s)"
+# The random part keeps the public ttl.sh image names unguessable.
+run="nixkit-dc-$(date +%s)-$(openssl rand -hex 4)"
+pids=""
 # Logs and results stay after the run, so a failure can be read afterwards.
 tmp="${OUT_DIR:-$(mktemp -d)}"
 mkdir -p "$tmp"
 cleanup() {
   status=$?
+  [ -z "$pids" ] || kill $pids 2>/dev/null || true
   for tool in $tools; do
     if [ "${KEEP_VMS:-}" = 1 ]; then echo "Kept VM $run-$tool; delete it with: limactl delete -f $run-$tool" >&2
     else limactl delete -f "$run-$tool" >/dev/null 2>&1 || true; fi
@@ -77,7 +81,8 @@ setup_dokku() {
   on "dokku apps:create app && dokku domains:set app $domain && dokku ports:set app http:80:3000 \
     && dokku config:set --no-restart app MSG=$secret"
 }
-deploy_dokku() { on "dokku git:from-image app $registry-$1:2h"; }
+# Dokku deploys by digest, as a CI pipeline that publishes a verified digest would.
+deploy_dokku() { local digest; eval "digest=\$digest_$1"; on "dokku git:from-image app $registry-$1@$digest"; }
 installed_dokku() { on "dokku version"; }
 
 install_coolify() {
@@ -86,9 +91,9 @@ install_coolify() {
   for _ in $(seq 120); do on "curl -fsS localhost:8000/api/health" >/dev/null 2>&1 && return; sleep 2; done
   log "Coolify never became healthy"; return 1
 }
-# Call Coolify's API inside the VM: METHOD PATH [JSON].
-capi() { on "curl -sS --fail-with-body -X $1 -H \"Authorization: Bearer \$(cat /root/.coolify-token)\" \
-  -H 'Content-Type: application/json' -H 'Accept: application/json' ${3:+--data '$3'} http://localhost:8000/api/v1/$2"; }
+# Call Coolify's API inside the VM: METHOD PATH [JSON]. The body travels on stdin, so no quoting can break it.
+capi() { printf %s "${3:-}" | on "curl -sS --fail-with-body -X $1 -H \"Authorization: Bearer \$(cat /root/.coolify-token)\" \
+  -H 'Content-Type: application/json' -H 'Accept: application/json' ${3:+--data-binary @-} http://localhost:8000/api/v1/$2"; }
 setup_coolify() {
   # Coolify creates API tokens only in its UI, so enable the API and mint a root token with its console.
   on "docker exec coolify php artisan tinker --execute '\$s = \\App\\Models\\InstanceSettings::get(); \$s->is_api_enabled = true; \$s->save();
@@ -125,6 +130,7 @@ installed_coolify() { on "docker inspect coolify --format '{{.Config.Image}}'"; 
 
 test_tool() {
   tool="$1"
+  : > "$tmp/result-$tool"
   # No port forwarding to the Mac: the VMs would compete for ports 80 and 8000, and nothing needs them outside.
   limactl --log-level=warn create --tty=false --name "$run-$tool" --cpus "$vm_cpus" --memory "$vm_memory" \
     --set '.portForwards = [{"guestPortRange": [1, 65535], "ignore": true}]' "template:$vm_template"
@@ -146,10 +152,14 @@ test_tool() {
     || { log "the MSG secret did not reach the app"; return 1; }
   record "secret reached app" yes
   record "memory with app MB" "$(mem_mb)"
-  probed "redeploy v1 to v2" v2 "deploy_$tool" v2
-  probed "rollback v2 to v1" v1 "deploy_$tool" v1
+  local current=v1 next switch
+  for switch in $(seq "${SWITCHES:-6}"); do
+    if [ "$current" = v1 ]; then next=v2; else next=v1; fi
+    probed "switch $switch $current to $next" "$next" "deploy_$tool" "$next"
+    current="$next"
+  done
   limactl --log-level=warn stop "$run-$tool"
-  started="$(now)"; limactl --log-level=warn start --tty=false "$run-$tool"; serves v1 600 >/dev/null
+  started="$(now)"; limactl --log-level=warn start --tty=false "$run-$tool"; serves "$current" 600 >/dev/null
   record "serving after VM restart seconds" "$(since "$started")"
   log finished
 }
@@ -159,10 +169,11 @@ registry="ttl.sh/$run"
 for version in v1 v2; do
   docker buildx build -q --platform linux/arm64,linux/amd64 --build-arg "VERSION=$version" -t "$registry-$version:2h" --push \
     "$kit/tests/integration/fixtures/deploy-app" >/dev/null
+  eval "digest_$version=$(docker buildx imagetools inspect "$registry-$version:2h" --format '{{json .Manifest}}' | jq -er .digest)"
 done
+# Both values are random and live only in the throwaway VMs, so passing them as arguments there is fine.
 secret="$(openssl rand -hex 16)" password="Nix-$(openssl rand -hex 12)-Kit9"
 msg_hash="$(printf %s "$secret" | openssl dgst -sha256 -r | cut -c1-12)"
-pids=""
 for tool in $tools; do
   test_tool "$tool" > "$tmp/log-$tool" 2>&1 &
   pids="$pids $!"

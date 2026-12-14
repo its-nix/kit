@@ -1,7 +1,8 @@
 """Request URL every 0.1 s until STOP_FILE exists, then print a JSON summary. Usage: URL STOP_FILE [HOST].
 
 Counts failed requests, the longest run of failures, and which app versions answered,
-so a redeploy shows whether users would have seen an error.
+so a redeploy shows whether users would have seen an error. A request that fails counts
+for up to its 2 s timeout, so longest_failure_s is a ceiling, not a measured outage.
 """
 import json
 import os
