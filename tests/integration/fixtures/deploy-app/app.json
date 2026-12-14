@@ -1,0 +1,7 @@
+{
+  "healthchecks": {
+    "web": [
+      { "type": "startup", "name": "health", "path": "/health", "port": 3000, "attempts": 10 }
+    ]
+  }
+}
