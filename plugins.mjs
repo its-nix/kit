@@ -1,0 +1,28 @@
+const MARKETPLACE = 'nixkit';
+const NIXKIT = 'its-nix/kit';
+
+// Returns the argv lists that install (or update) the plugin for one agent.
+// Opencode installs through a config entry (see the installer), and pi has no plugin support.
+export function pluginCommands(agent, { plugin }, { installed, prefix }) {
+  const name = plugin.split('/').pop();
+  const vendor = `${prefix}/.gemini/config/vendor/${name}`;
+  const commands = {
+    'claude-code': installed
+      ? [['claude', 'plugin', 'marketplace', 'update', MARKETPLACE], ['claude', 'plugin', 'update', `${name}@${MARKETPLACE}`]]
+      : [['claude', 'plugin', 'marketplace', 'add', NIXKIT, '--scope', 'user'], ['claude', 'plugin', 'install', `${name}@${MARKETPLACE}`, '--scope', 'user']],
+    codex: installed
+      ? [['codex', 'plugin', 'marketplace', 'upgrade', MARKETPLACE]]
+      : [['codex', 'plugin', 'marketplace', 'add', NIXKIT], ['codex', 'plugin', 'add', `${name}@${MARKETPLACE}`]],
+    opencode: installed ? [['opencode', 'plugin', 'update', name]] : [],
+    hermes: installed
+      ? [['hermes', 'plugins', 'update', name]]
+      : [['hermes', 'plugins', 'install', plugin, '--enable']],
+    grok: installed
+      ? [['grok', 'plugin', 'update', name]]
+      : [['grok', 'plugin', 'install', plugin, '--trust']],
+    agy: installed
+      ? [['git', '-C', vendor, 'pull', '--ff-only']]
+      : [['git', 'clone', `https://github.com/${plugin}`, vendor]],
+  };
+  return commands[agent] ?? [];
+}

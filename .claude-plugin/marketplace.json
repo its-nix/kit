@@ -1,0 +1,25 @@
+{
+  "name": "nixkit",
+  "owner": {
+    "name": "NixKit"
+  },
+  "metadata": {
+    "description": "NixKit agent skills and the Superpowers plugin"
+  },
+  "plugins": [
+    {
+      "name": "nixkit",
+      "source": "./",
+      "description": "NixKit agent skills",
+      "skills": "./skills/",
+      "strict": false
+    },
+    {
+      "name": "superpowers",
+      "source": {
+        "source": "github",
+        "repo": "obra/superpowers"
+      }
+    }
+  ]
+}
