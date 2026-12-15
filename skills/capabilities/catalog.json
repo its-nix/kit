@@ -251,14 +251,14 @@
       "id": "cross-model-review",
       "area": "quality",
       "title": "Independent cross-model code review",
-      "summary": "Every push is reviewed against the real requirements by a model other than the one that wrote it, and the PR carries an attestation line that CI can check. Review by another vendor's model is the stronger standard. The current gate tries another Claude tier first for Claude-built changes (Sonnet for Opus) and falls back to a DeepSeek model through OpenCode, so same-vendor review is the default path today.",
+      "summary": "Every push is reviewed against the real requirements by a model other than the one that wrote it, and the PR carries an attestation line that CI can check. The gate asks another vendor first: Codex for Claude-built changes and Claude for Codex-built changes. Without one it uses another model from the same vendor, then a DeepSeek model through OpenCode.",
       "skills": ["pre-push-review", "requesting-code-review", "receiving-code-review", "self-review"],
       "tools": [
         { "name": "pre-push-review gate", "status": "verified", "usage": "node <pre-push-review>/gate.mjs review origin <branch>", "docs": "https://github.com/its-nix/kit/blob/main/skills/pre-push-review/SKILL.md" }
       ],
       "inputs": ["Requirements file", "Intended PR base", "Implementation session IDs"],
       "outputs": ["Local review receipt bound to the pushed commits", "Independent-review attestation line for the PR description"],
-      "prerequisites": ["The pre-push-review hook installed from a pinned NixKit release", "Claude Code, or OpenCode with a DeepSeek fallback, for the reviewer"],
+      "prerequisites": ["The pre-push-review hook installed from a pinned NixKit release", "Codex or Claude Code for the reviewer, or OpenCode with a DeepSeek fallback"],
       "example": "node <pre-push-review>/gate.mjs begin origin feat/x main requirements.md claude:<session-id>; implement; git push; node <pre-push-review>/gate.mjs attest origin feat/x and paste the line into the PR.",
       "validation": { "status": "verified", "evidence": "tests/pre-push-review.test.mjs exercises the gate (builder-model exclusion, receipts, attestation) in this repository's CI on every pull request, and the hook runs the review on each push from a managed clone." }
     },

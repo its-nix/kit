@@ -58,3 +58,9 @@ test('AGENTS.md links rules/ and the Superpowers review gate', () => {
   assert.match(agents, /Superpowers/);
   assert.match(agents, /pre-push-review/);
 });
+
+test('the review gate ships the current blocking rules', () => {
+  const blocking = files['core.md'].split('## Blocking rules')[1].split('## Advisory rules')[0];
+  assert.equal(fs.readFileSync(path.join(repository, 'skills/pre-push-review/blocking-rules.md'), 'utf8'),
+    '## Blocking rules' + blocking.trimEnd() + '\n');
+});

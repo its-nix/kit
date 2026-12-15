@@ -48,7 +48,7 @@ The first-party [orchestration skill](skills/orchestration/SKILL.md) is the sing
 
 ## Engineering rules
 
-[rules/](rules/) holds the shared engineering rules. Superpowers owns independent review and remediation. The local [pre-push-review skill](skills/pre-push-review/SKILL.md) invokes the upstream reviewer and binds a successful cross-model assessment to the outgoing changes. Install its hook in each managed clone. Existing hook managers can call the same entry point from their pre-push chain. Hermes users can read `rules/core.md` directly.
+[rules/](rules/) holds the shared engineering rules. Superpowers owns independent review and remediation. The local [pre-push-review skill](skills/pre-push-review/SKILL.md) bundles the Superpowers review template and the blocking rules, asks a model that did not build the change, from another vendor when one is available, and binds its approval to the outgoing changes. Install its hook in each managed clone. Existing hook managers can call the same entry point from their pre-push chain. Hermes users can read `rules/core.md` directly.
 
 To add a skill's principles, add one short `rules/<skill>.md`, list it in `rules/manifest.json`, and keep the whole rulebook within 12 KB (blocking rules within 6 KB). Do not copy third-party skill text into it.
 
