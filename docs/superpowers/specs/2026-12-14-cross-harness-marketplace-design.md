@@ -242,7 +242,7 @@ Each one keeps its current test, or gains one before its code is replaced:
 5. An unreadable verdict, a missing reviewer or an unknown model blocks the push.
 6. The gate runs from a copy outside the repository under review.
 
-One guarantee changes on purpose: low-tier changes no longer get a model review. The Nix OS plan says every PR gets one, so this replaces that line of its review policy. **Open:** the owner confirms it.
+One guarantee changes on purpose: low-tier changes no longer get a model review. The Nix OS plan says every PR gets one, so this replaces that line of its review policy. The owner approved this on 2026-12-15.
 
 ### Build order
 
