@@ -1,17 +1,11 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, mkdirSync, openSync, closeSync, writeFileSync } from 'node:fs';
-import { tmpdir, homedir } from 'node:os';
+import { existsSync, mkdtempSync, realpathSync, rmSync, mkdirSync, openSync, closeSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 
+import { codexModel, reviewWithCodex } from './codex.mjs';
 import { git, identity } from './provenance.mjs';
-
-function passing(report) {
-  const lines = report.split('\n').filter(line => /^[\s>*_#`-]*Ready to merge\b/i.test(line));
-  const verdict = lines.length === 1 && /^\s*\**Ready to merge[?:]?\**\s*:?[ \t]*(Yes|No|With fixes)\**[. \t]*$/i.exec(lines[0]);
-  if (!verdict) throw new Error('Unreadable independent review verdict:\n' + report);
-  if (verdict[1].toLowerCase() !== 'yes')
-    throw Object.assign(new Error('Review requires attention:\n' + report), { rejected: true });
-}
+import { passing } from './verdict.mjs';
 
 export function assessment(events, builders) {
   if (!builders.length) throw new Error('Missing builder provenance');
@@ -58,10 +52,6 @@ export function openCodeAssessment({ info, messages }, builders, session, prompt
   return { model: reviewer, report };
 }
 
-export function upstreamTemplate() {
-  return readFileSync(join(homedir(), '.agents/skills/requesting-code-review/code-reviewer.md'), 'utf8');
-}
-
 function snapshot(head, cwd) {
   if (!head) return;
   // Write exact committed blobs, including files hidden by export-ignore. Stream
@@ -102,9 +92,21 @@ function snapshot(head, cwd) {
   flush();
 }
 
+const claudeFamilies = builders => ['sonnet', 'opus', 'haiku']
+  .filter(family => !builders.some(model => identity(model).startsWith('claude-' + family + '-')));
+
+// Another vendor first, then another model from a vendor that built the change. OpenCode is the last resort.
+export function reviewerOrder(builders) {
+  const built = prefix => builders.some(model => identity(model).startsWith(prefix));
+  const vendors = [
+    { name: 'claude', eligible: claudeFamilies(builders).length > 0, built: built('claude-') },
+    { name: 'codex', eligible: Boolean(codexModel(builders)), built: built('gpt-') }
+  ].filter(vendor => vendor.eligible).sort((a, b) => a.built - b.built);
+  return [...vendors.map(vendor => vendor.name), 'opencode'];
+}
+
 function reviewWithClaude(builders, head, options) {
-  const families = ['sonnet', 'opus', 'haiku'].filter(family => !builders.some(model => identity(model).startsWith('claude-' + family + '-')));
-  if (!families.length) return;
+  const families = claudeFamilies(builders);
   const args = ['-p', '--restricted', '--safe-mode', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
     '--tools', head ? 'Read,Glob,Grep' : '', '--permission-mode', 'dontAsk', '--no-session-persistence',
     '--model', families[0], '--verbose', '--output-format', 'stream-json'];
@@ -136,7 +138,7 @@ function reviewWithOpenCode(builders, head, options) {
   writeFileSync(config, JSON.stringify({ update: 'disable', agents: { [openCodeAgent]: { mode: 'primary', permissions } } }));
   const env = { ...options.env, XDG_CONFIG_HOME: configHome, OPENCODE_CONFIG: config };
   delete env.CLAUDE_CONFIG_DIR;
-  const prompt = options.input + (head ? '\nThe exact committed files are in the tree/ directory.\n' : '');
+  const prompt = options.input;
   const command = (args, input, timeout = options.timeout) => spawnSync('opencode',
     ['--standalone', ...args], { ...options, input, env, timeout });
   const implementedBy = builders.map(identity);
@@ -172,14 +174,28 @@ function runOpenCodeReview(command, prompt, builders, reviewer) {
 }
 
 export async function review(prompt, builders, head) {
-  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'nixkit-review-')));
+  const temporary = realpathSync(tmpdir());
+  // Reviewers load skills and instructions from a surrounding repository, which is the one under review.
+  for (let dir = temporary; dir !== dirname(dir); dir = dirname(dir))
+    if (existsSync(join(dir, '.git'))) throw new Error('The temporary folder is inside a Git repository: ' + temporary + '. Set TMPDIR to a folder outside it');
+  const cwd = mkdtempSync(join(temporary, 'nixkit-review-'));
   try {
     const env = Object.fromEntries(['HOME', 'PATH', 'USER', 'LOGNAME', 'TMPDIR', 'CLAUDE_CONFIG_DIR'].filter(key => process.env[key]).map(key => [key, process.env[key]]));
-    const options = { cwd, input: prompt, encoding: 'utf8', timeout: 600000, maxBuffer: 16 * 1024 * 1024, env };
+    const options = { cwd, input: prompt, encoding: 'utf8', timeout: 1200000, maxBuffer: 16 * 1024 * 1024, env };
     const checkout = join(cwd, 'tree');
     mkdirSync(checkout);
     snapshot(head, checkout);
-    return reviewWithClaude(builders, head, { ...options, cwd: checkout }) ?? reviewWithOpenCode(builders, head, options);
+    // Codex and OpenCode load skills and instructions from the folder they start in, so they start above the
+    // reviewed files. Claude's safe mode ignores such files.
+    const reviewers = {
+      claude: () => reviewWithClaude(builders, head, { ...options, cwd: checkout }),
+      codex: () => reviewWithCodex(builders, options),
+      opencode: () => reviewWithOpenCode(builders, head, options)
+    };
+    for (const name of reviewerOrder(builders)) {
+      const result = reviewers[name]();
+      if (result) return result;
+    }
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
