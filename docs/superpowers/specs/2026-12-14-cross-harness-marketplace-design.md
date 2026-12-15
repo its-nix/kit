@@ -3,7 +3,7 @@
 > [!WARNING]
 > Draft for approval. Nothing here is built yet. Items marked **open** need research or a decision before implementation.
 
-NixKit gives every harness the same curated set of skills, which stays current with upstream. Superpowers is the main stack and is linked as a whole plugin. A few skills come from Matt Pocock, pstack and gstack, through a pinned list that a daily job moves forward when the checks pass. One curation file in NixKit drives both paths and every harness's config.
+NixKit gives every harness the same curated set of skills, which stays current with upstream. Superpowers is the main stack and is linked as a whole plugin. A few skills come from Matt Pocock, pstack and gstack, through a pinned list that a daily job moves forward when the checks pass. One file in NixKit, `sources.json`, drives both paths and every harness's config.
 
 ## Goals and non-goals
 
@@ -46,9 +46,9 @@ The others supply single skills only:
 
 | Stack | Why not the main stack | What we take |
 | --- | --- | --- |
-| Matt Pocock | Thin verification, no evals, closed to contributions, a competing workflow | `grilling`, `to-tickets`, `code-review` (manual-only) |
-| pstack | Cursor-first, router-dependent, too autonomous | `interrogate` (manual-only), `create-verification-skill`, `benchmark-checklist` |
-| gstack | 152 MB runtime, Claude-only in practice, ships without asking | `careful`, `freeze`, `write-skill` |
+| Matt Pocock | Thin verification, no evals, closed to contributions, a competing workflow | `grilling` and `to-tickets`, which are already installed. `code-review` is left out: it is not manual-only upstream and competes with `pre-push-review` |
+| pstack | Cursor-first, router-dependent, too autonomous | Only `benchmark-checklist`. `interrogate` runs steps from pstack's `arena` skill, and `create-verification-skill` writes into `.cursor/skills` |
+| gstack | 152 MB runtime, Claude-only in practice, ships without asking | Nothing. `careful`, `freeze` and `write-skill` call gstack's own tools at `$HOME/.claude/skills/gstack/`, so they break as standalone copies |
 | Karpathy | One page of guidance, not a stack | Four principles, rewritten in our own words in `rules/core.md` |
 
 The gstack `office-hours` questioning text is rewritten into `grilling` guidance or `rules/`, not installed.
@@ -77,13 +77,15 @@ A scheduled GitHub Action runs once a day:
 1. Finds the latest upstream commit for each listed skill.
 2. If a skill's content changed, updates the lock and opens a PR that shows the text change.
 3. Runs the [checks](#checks).
-4. Merges automatically when every check passes, and waits for a human when one flags.
+4. Opens the PR and leaves it for review. The repository ruleset requires PR review, both CI checks and extra approval for unattributed changes, so merging without a human depends on a decision recorded in Task 8.
 
 It uses no model. Reverting the PR undoes the update.
 
 ## Curation file
 
-One file in NixKit, `curation.json`, is the only place where skills are chosen:
+One file in NixKit, `sources.json`, is the only place where skills are chosen. It gains one `plugin` entry for Superpowers. No separate `curation.json` is created.
+
+It holds:
 
 - the Superpowers skills turned off, per harness;
 - the cherry-picked skills from the other stacks, with their source;
@@ -114,9 +116,9 @@ Superpowers owns the workflow: brainstorming, plans, building, verifying and fin
 | Debugging | Superpowers `systematic-debugging` | Matt `diagnosing-bugs` |
 | Review | `pre-push-review`, with Codex as the second model | Matt `code-review` and pstack `interrogate` manual-only; gstack `review` left out |
 | Ship | Superpowers `finishing-a-development-branch` and `pre-push-review` | gstack `ship`, `land-and-deploy`; Matt `pr` |
-| Verifying the real app | pstack `create-verification-skill` | — |
-| Guardrails | gstack `careful`, `freeze` (they block only on Claude Code and Codex) | Matt `git-guardrails-claude-code` |
-| Writing skills | Superpowers `writing-skills`, with gstack `write-skill` as a reference | gstack `skillify` |
+| Verifying the real app | **Open** | pstack `create-verification-skill` left out |
+| Guardrails | **Open** | gstack `careful`, `freeze` and Matt `git-guardrails-claude-code` left out |
+| Writing skills | Superpowers `writing-skills` | gstack `write-skill` and `skillify` |
 | Principles | `rules/core.md` | pstack `principle-*` |
 | Retro | **Open** | gstack `retro` or Matt `retro` |
 | Browser QA | **Open:** `playwright-cli` or `agent-browser` | gstack `qa`, `browse` |
@@ -139,7 +141,7 @@ The Nix OS refactor (Phase 0 plan, tracking issue its-nix/os#191) makes T3 Code 
 
 Changes:
 
-- The curated list and lock move from Nix OS `deploy/packs/packs.json` into NixKit `curation.json`. Nix OS reads it from a NixKit release.
+- The curated list and lock move from Nix OS `deploy/packs/packs.json` into NixKit `sources.json`. Nix OS reads it from a NixKit release.
 - The T3 host installs Superpowers as a plugin per harness, as on the Mac, and mounts the pinned skills through `deploy/packs`.
 - The `nix-master` skill and the factory rules live in NixKit.
 - Nix OS docs drop Paperclip.
@@ -184,7 +186,7 @@ They live in `rules/` and stay under the 12 KB limit.
 1. Approve this design.
 2. Recheck open item 1 at the start of the build.
 3. Write the implementation plan with `writing-plans`.
-4. Build `curation.json`, the installer translation and the checks.
+4. Add the `plugin` entry to `sources.json`, then build the installer translation and the checks.
 5. Add the daily update job.
 6. Move Nix OS packs to read from NixKit.
-7. Retire `sources.json` and the copy-install code in `install.mjs` that nothing uses any more.
+7. Retire the code in `install.mjs` that nothing uses any more.
