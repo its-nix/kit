@@ -3,6 +3,7 @@ import { mkdtempSync, realpathSync, rmSync, mkdirSync, openSync, closeSync, writ
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 
+import { codexModel, reviewWithCodex } from './codex.mjs';
 import { git, identity } from './provenance.mjs';
 import { passing } from './verdict.mjs';
 
@@ -91,9 +92,21 @@ function snapshot(head, cwd) {
   flush();
 }
 
+const claudeFamilies = builders => ['sonnet', 'opus', 'haiku']
+  .filter(family => !builders.some(model => identity(model).startsWith('claude-' + family + '-')));
+
+// Another vendor first, then another model from a vendor that built the change. OpenCode is the last resort.
+export function reviewerOrder(builders) {
+  const built = prefix => builders.some(model => identity(model).startsWith(prefix));
+  const vendors = [
+    { name: 'claude', eligible: claudeFamilies(builders).length > 0, built: built('claude-') },
+    { name: 'codex', eligible: Boolean(codexModel(builders)), built: built('gpt-') }
+  ].filter(vendor => vendor.eligible).sort((a, b) => a.built - b.built);
+  return [...vendors.map(vendor => vendor.name), 'opencode'];
+}
+
 function reviewWithClaude(builders, head, options) {
-  const families = ['sonnet', 'opus', 'haiku'].filter(family => !builders.some(model => identity(model).startsWith('claude-' + family + '-')));
-  if (!families.length) return;
+  const families = claudeFamilies(builders);
   const args = ['-p', '--restricted', '--safe-mode', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
     '--tools', head ? 'Read,Glob,Grep' : '', '--permission-mode', 'dontAsk', '--no-session-persistence',
     '--model', families[0], '--verbose', '--output-format', 'stream-json'];
@@ -125,7 +138,7 @@ function reviewWithOpenCode(builders, head, options) {
   writeFileSync(config, JSON.stringify({ update: 'disable', agents: { [openCodeAgent]: { mode: 'primary', permissions } } }));
   const env = { ...options.env, XDG_CONFIG_HOME: configHome, OPENCODE_CONFIG: config };
   delete env.CLAUDE_CONFIG_DIR;
-  const prompt = options.input + (head ? '\nThe exact committed files are in the tree/ directory.\n' : '');
+  const prompt = options.input;
   const command = (args, input, timeout = options.timeout) => spawnSync('opencode',
     ['--standalone', ...args], { ...options, input, env, timeout });
   const implementedBy = builders.map(identity);
@@ -164,11 +177,22 @@ export async function review(prompt, builders, head) {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'nixkit-review-')));
   try {
     const env = Object.fromEntries(['HOME', 'PATH', 'USER', 'LOGNAME', 'TMPDIR', 'CLAUDE_CONFIG_DIR'].filter(key => process.env[key]).map(key => [key, process.env[key]]));
-    const options = { cwd, input: prompt, encoding: 'utf8', timeout: 600000, maxBuffer: 16 * 1024 * 1024, env };
+    const options = { cwd, input: prompt, encoding: 'utf8', timeout: 1200000, maxBuffer: 16 * 1024 * 1024, env };
     const checkout = join(cwd, 'tree');
     mkdirSync(checkout);
     snapshot(head, checkout);
-    return reviewWithClaude(builders, head, { ...options, cwd: checkout }) ?? reviewWithOpenCode(builders, head, options);
+    // Codex and OpenCode load skills and instructions from the folder they start in, so they start above the
+    // reviewed files. Claude's safe mode ignores such files.
+    const above = { ...options, input: prompt + (head ? '\nThe exact committed files are in the tree/ directory.\n' : '') };
+    const reviewers = {
+      claude: () => reviewWithClaude(builders, head, { ...options, cwd: checkout }),
+      codex: () => reviewWithCodex(builders, above),
+      opencode: () => reviewWithOpenCode(builders, head, above)
+    };
+    for (const name of reviewerOrder(builders)) {
+      const result = reviewers[name]();
+      if (result) return result;
+    }
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
