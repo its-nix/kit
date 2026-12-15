@@ -242,3 +242,13 @@ Expected: a finished assessment from `gpt-6.2-sol`, either a pass or a rejection
 1. Whole-branch review, then push. The installed gate reviews the push with Sonnet. Open the PR with the `Independent-review:` line.
 2. After the merge, install the new release beside the others under `~/.local/share/nixkit/releases/` and point this clone's hook at it. Other clones follow when they next update.
 3. `feat/cross-harness-skills` takes the new `main`. Its daily update job then also reports when upstream changes `code-reviewer.md`.
+
+## Changes made while building
+
+These replace the matching text above.
+
+- Codex starts in the folder above the snapshot, and the prompt names `tree/`. Started inside the snapshot, it loaded the reviewed repository's own skills. The gate also refuses a temporary folder inside a Git repository.
+- `--sandbox read-only` is replaced by the permission profile `nixkit-review`, which reads only the reviewed files and basic system files. The old setting let the reviewer read the login.
+- The gate does not copy a renewed login back. Codex renews it safely through the link.
+- The evidence check also needs one complete turn with matching IDs, the permission profile, and a printed reply that agrees. A reroute printed on stdout blocks.
+- Codex counts as unavailable only when neither stdout nor the session file shows that it started. `sign in again` also counts as a login failure.

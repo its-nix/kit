@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync, mkdirSync, openSync, closeSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmSync, mkdirSync, openSync, closeSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 
@@ -174,7 +174,11 @@ function runOpenCodeReview(command, prompt, builders, reviewer) {
 }
 
 export async function review(prompt, builders, head) {
-  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'nixkit-review-')));
+  const temporary = realpathSync(tmpdir());
+  // Reviewers load skills and instructions from a surrounding repository, which is the one under review.
+  for (let dir = temporary; dir !== dirname(dir); dir = dirname(dir))
+    if (existsSync(join(dir, '.git'))) throw new Error('The temporary folder is inside a Git repository: ' + temporary + '. Set TMPDIR to a folder outside it');
+  const cwd = mkdtempSync(join(temporary, 'nixkit-review-'));
   try {
     const env = Object.fromEntries(['HOME', 'PATH', 'USER', 'LOGNAME', 'TMPDIR', 'CLAUDE_CONFIG_DIR'].filter(key => process.env[key]).map(key => [key, process.env[key]]));
     const options = { cwd, input: prompt, encoding: 'utf8', timeout: 1200000, maxBuffer: 16 * 1024 * 1024, env };
