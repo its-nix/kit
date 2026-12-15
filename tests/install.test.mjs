@@ -309,7 +309,7 @@ test('repository subpath is used for fetch and bound in the integrity lock', (t)
   fs.writeFileSync(sourceFile, JSON.stringify(sources));
   const mismatch = f.run(['--apply', '--offline', '--agent', 'codex', '--prefix', f.prefix]);
   assert.notEqual(mismatch.status, 0);
-  assert.match(mismatch.stderr, /integrity\/provenance metadata mismatch/i);
+  assert.match(mismatch.stderr, /outdated: sample-skill\. Their provenance does not match/);
 });
 
 test('shared repository path preview selects only requested names without acquiring', (t) => {
@@ -1768,3 +1768,72 @@ test('--plugins uses an existing opencode.jsonc and refuses two OpenCode configs
   assert.match(commented.stderr, /opencode\.jsonc has comments/);
   assert.equal(fs.existsSync(json), false);
 });
+
+// A cached skill whose pin then moves in sources.json, as a merged daily update leaves it.
+function movedPinFixture(t) {
+  const f = fixture(t);
+  const args = ['--apply', '--agent', 'codex', '--prefix', f.prefix];
+  const first = f.run([...args, '--offline']);
+  assert.equal(first.status, 0, first.stderr);
+  fs.writeFileSync(path.join(f.root, 'sources.json'), JSON.stringify([
+    reviewedSource(), { repo: 'example/skills', ref: '2'.repeat(40), skills: ['sample-skill'] },
+  ]));
+  f.mock('npx', { fetch: true });
+  const document = path.join(f.skill, 'SKILL.md');
+  const lockText = () => fs.readFileSync(path.join(f.root, 'skills-lock.json'), 'utf8');
+  const leftovers = () => fs.readdirSync(f.root).filter((name) => /^\.nixkit-|^skills-lock\.json\./.test(name));
+  return { ...f, args, document, lockText, leftovers, oldText: fs.readFileSync(document, 'utf8'), oldLock: lockText() };
+}
+
+test('rerunning the installer applies a moved pin to the cache, the lock and existing links', (t) => {
+  const f = movedPinFixture(t);
+  const result = f.run(f.args);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(JSON.stringify(f.commands()[0].args), /example\/skills\/tree\/2{40}/);
+  assert.equal(fs.readFileSync(path.join(f.prefix, '.agents/skills/sample-skill/SKILL.md'), 'utf8'), 'upstream fixture');
+  const entry = JSON.parse(f.lockText()).skills['sample-skill'];
+  assert.equal(entry.ref, '2'.repeat(40));
+  assert.equal(entry.sha256, directoryHash(f.skill));
+  assert.deepEqual(f.leftovers(), []);
+});
+
+test('a moved pin never replaces a cached skill that was edited', (t) => {
+  const f = movedPinFixture(t);
+  fs.writeFileSync(f.document, 'my edit');
+  const result = f.run(f.args);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Content hash mismatch for sample-skill/);
+  assert.equal(fs.readFileSync(f.document, 'utf8'), 'my edit');
+  assert.equal(f.lockText(), f.oldLock);
+  assert.deepEqual(f.commands(), []);
+});
+
+test('a moved pin needs the network, and a failed fetch keeps the old skill', (t) => {
+  const f = movedPinFixture(t);
+  const offline = f.run([...f.args, '--offline']);
+  assert.notEqual(offline.status, 0);
+  assert.match(offline.stderr, /Offline skill files missing or outdated: sample-skill/);
+  f.mock('npx', { fail: true });
+  assert.notEqual(f.run(f.args).status, 0);
+  assert.equal(fs.readFileSync(f.document, 'utf8'), f.oldText);
+  assert.equal(f.lockText(), f.oldLock);
+  assert.deepEqual(f.leftovers(), []);
+});
+
+for (const point of ['after-cache-retire', 'after-cache-publish', 'after-lock-publish']) {
+  test(`a moved pin interrupted ${point} restores the old skill and then applies`, (t) => {
+    const f = movedPinFixture(t);
+    assert.notEqual(f.run(f.args, { NIXKIT_TEST_CRASH: point }).status, 0);
+    assert.ok(f.leftovers().includes('.nixkit-transaction.json'));
+    // The recovering run cannot fetch, so what it leaves behind is the restored state.
+    f.mock('npx', { fail: true });
+    assert.notEqual(f.run(f.args).status, 0);
+    assert.equal(fs.readFileSync(f.document, 'utf8'), f.oldText);
+    assert.equal(f.lockText(), f.oldLock);
+    f.mock('npx', { fetch: true });
+    const result = f.run(f.args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fs.readFileSync(f.document, 'utf8'), 'upstream fixture');
+    assert.deepEqual(f.leftovers(), []);
+  });
+}

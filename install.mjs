@@ -436,6 +436,21 @@ function readLock() {
   }
 }
 
+const sameProvenance = (entry, source) => entry.repo === source.repo && entry.ref === source.ref
+  && (entry.path ?? null) === (source.path ?? null);
+
+// Finds unmodified cached skills whose source moved in sources.json, for example after a merged pin update.
+function outdatedSkills(names, sourceBySkill, skillsRoot, lock) {
+  return names.filter((name) => {
+    const entry = lock?.skills[name];
+    if (!entry || sameProvenance(entry, sourceBySkill.get(name))) return false;
+    const directory = path.join(skillsRoot, name);
+    validateSkillTree(directory, name);
+    if (directoryHash(directory) !== entry.sha256) fail(`Content hash mismatch for ${name}: its source moved, but the cached skill was edited. Move ${directory} aside and rerun.`);
+    return true;
+  });
+}
+
 function validateIntegrity(names, sourceBySkill, skillsRoot, lock) {
   assertRepositoryMutationPath(path.join(root, '.agents'), 'cache ancestor');
   assertRepositoryMutationPath(skillsRoot, 'cache root');
@@ -444,7 +459,7 @@ function validateIntegrity(names, sourceBySkill, skillsRoot, lock) {
     const source = sourceBySkill.get(name);
     const entry = lock.skills[name];
     if (!entry) fail(`Missing integrity lock entry for ${name}.`);
-    if (entry.repo !== source.repo || entry.ref !== source.ref || (entry.path ?? null) !== (source.path ?? null)) fail(`Integrity/provenance metadata mismatch for ${name}: expected ${sourceLabel(source)}.`);
+    if (!sameProvenance(entry, source)) fail(`Integrity/provenance metadata mismatch for ${name}: expected ${sourceLabel(source)}.`);
     const directory = path.join(skillsRoot, name);
     validateSkillTree(directory, name);
     const actual = directoryHash(directory);
@@ -523,7 +538,7 @@ function writeLock(lock) { atomicWrite(lockPath, `${JSON.stringify(lock, null, 2
 function writeJournal(journal) { atomicWrite(journalPath, `${JSON.stringify(journal, null, 2)}\n`, 'transaction journal'); }
 
 function newJournal(previousLock) {
-  const journal = { version: 1, token: randomBytes(16).toString('hex'), previousLock, lockIdentity: null, objects: [] };
+  const journal = { version: 1, token: randomBytes(16).toString('hex'), previousLock, lockIdentity: null, objects: [], retired: [] };
   writeJournal(journal);
   return journal;
 }
@@ -563,6 +578,26 @@ function createOwnedObject(journal, base, target, create) {
   }
 }
 
+// Moves a cached skill aside so recovery can put it back. The intent is journaled before the move.
+function retireCached(journal, target) {
+  const object = { path: path.resolve(target), backup: path.join(root, `.nixkit-fetch-${randomBytes(8).toString('hex')}`), identity: plannedRenameIdentity(target) };
+  assertRepositoryMutationPath(object.path, 'cache replacement');
+  journal.retired.push(object);
+  writeJournal(journal);
+  fs.renameSync(object.path, object.backup); syncDirectory(path.dirname(object.path)); syncDirectory(root);
+  maybeCrash('after-cache-retire');
+}
+
+function restoreRetired(object) {
+  if (!exactKeys(object, ['path', 'backup', 'identity']) || !isContained(path.join(root, '.agents/skills'), object.path)
+      || path.dirname(object.backup) !== root || !/^\.nixkit-fetch-[a-f0-9]{16}$/.test(path.basename(object.backup))) fail('Invalid transaction journal object.');
+  // No backup means that the move never happened.
+  if (!lstat(object.backup)) return;
+  assertRepositoryMutationPath(object.path, 'cache recovery');
+  if (!sameIdentity(object.backup, object.identity) || lstat(object.path)) fail(`Cannot restore ${object.path}; its previous copy is kept at ${object.backup}.`);
+  fs.renameSync(object.backup, object.path); syncDirectory(root); syncDirectory(path.dirname(object.path));
+}
+
 function removeOwnedObject(object) {
   if (!isContained(object.base, object.path)) fail(`Unsafe recovery path outside recorded root: ${object.path}`);
   assertNoSymlinkPath(object.base, object.path, 'transaction recovery path', { includeTarget: false });
@@ -579,13 +614,16 @@ function recoverTransaction() {
   if (lstat(journalPath).isSymbolicLink() || !lstat(journalPath).isFile()) fail('Unsafe transaction journal.');
   let journal;
   try { journal = JSON.parse(fs.readFileSync(journalPath, 'utf8')); } catch (error) { fail(`Invalid transaction journal: ${error.message}`); }
-  if (!exactKeys(journal, ['version', 'token', 'previousLock', 'lockIdentity', 'objects']) || journal.version !== 1
-      || !/^[a-f0-9]{32}$/.test(journal.token) || !Array.isArray(journal.objects)
+  // Journals written before pins could move have no retired list.
+  const retired = journal?.retired ?? [];
+  if (!exactKeys({ ...journal, retired }, ['version', 'token', 'previousLock', 'lockIdentity', 'objects', 'retired']) || journal.version !== 1
+      || !Array.isArray(retired) || !/^[a-f0-9]{32}$/.test(journal.token) || !Array.isArray(journal.objects)
       || (journal.previousLock !== null && typeof journal.previousLock !== 'string')) fail('Invalid transaction journal format.');
   for (const object of [...journal.objects].reverse()) {
     if (!exactKeys(object, ['base', 'path', 'identity']) || (object.identity !== null && typeof object.identity !== 'object')) fail('Invalid transaction journal object.');
     removeOwnedObject(object);
   }
+  for (const object of retired) restoreRetired(object);
   if (journal.lockIdentity && sameIdentity(lockPath, journal.lockIdentity)) {
     if (journal.previousLock === null) fs.rmSync(lockPath, { force: true });
     else atomicWrite(lockPath, journal.previousLock, 'integrity lock');
@@ -735,10 +773,12 @@ function fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, 
   const existing = names.filter((name) => lstat(path.join(skillsRoot, name)));
   validateReviewedCache(skillsRoot, reviewed);
   let lock = readLock();
-  if (existing.length) validateIntegrity(existing, sourceBySkill, skillsRoot, lock);
-  const missing = names.filter((name) => !lstat(path.join(skillsRoot, name)));
+  const outdated = outdatedSkills(existing.filter((name) => !reviewed?.names.has(name)), sourceBySkill, skillsRoot, lock);
+  const current = existing.filter((name) => !outdated.includes(name));
+  if (current.length) validateIntegrity(current, sourceBySkill, skillsRoot, lock);
+  const missing = names.filter((name) => !current.includes(name));
   const externalMissing = missing.filter((name) => !reviewed?.names.has(name));
-  if (options.offline && externalMissing.length) fail(`Offline skill files missing: ${externalMissing.join(', ')}`);
+  if (options.offline && externalMissing.length) fail(`Offline skill files missing or outdated: ${externalMissing.join(', ')}. Their provenance does not match sources.json.`);
 
   const previousLock = lstat(lockPath) ? fs.readFileSync(lockPath, 'utf8') : null;
   const journal = newJournal(previousLock);
@@ -798,8 +838,7 @@ function fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, 
     }
     for (const name of names) {
       const source = sourceBySkill.get(name); const entry = prospective.skills[name];
-      if (!entry || entry.repo !== source.repo || entry.ref !== source.ref
-          || (entry.path ?? null) !== (source.path ?? null)) fail(`Integrity/provenance metadata mismatch for ${name}.`);
+      if (!entry || !sameProvenance(entry, source)) fail(`Integrity/provenance metadata mismatch for ${name}.`);
       if (reviewed?.names.has(name)) validateReviewedSnapshot(sourceDirectories.get(name), name, reviewed, { published: true, pathRoot: root });
       else validateSkillTree(sourceDirectories.get(name), name);
       if (directoryHash(sourceDirectories.get(name)) !== entry.sha256) fail(`Content hash mismatch for ${name}.`);
@@ -820,6 +859,7 @@ function fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, 
         ensureRepositoryDirectory(skillsRoot);
         for (const name of missing) {
           const destination = path.join(skillsRoot, name);
+          if (outdated.includes(name)) retireCached(journal, destination);
           if (lstat(destination)) fail(`Cache destination appeared during serialized publication: ${name}`);
           const staged = sourceDirectories.get(name);
           const planned = recordPlannedObject(journal, root, destination, plannedRenameIdentity(staged));
@@ -944,6 +984,8 @@ function finishTransaction(journal) {
     const current = JSON.parse(fs.readFileSync(journalPath, 'utf8'));
     if (current.token !== journal.token) fail('Transaction journal ownership changed before commit.');
     fs.unlinkSync(journalPath); syncDirectory(root);
+    // The install is committed, so the replaced copies are no longer needed for recovery.
+    for (const { backup } of journal.retired) fs.rmSync(backup, { recursive: true, force: true });
   }
 }
 
