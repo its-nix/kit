@@ -33,6 +33,9 @@ jobs:
         run: node --test tests/*.test.mjs
       - name: Check skill curation
         run: node scripts/check-skills.mjs
+      - name: Check changed skill pins
+        if: github.event_name == 'pull_request' && runner.os == 'Linux'
+        run: node scripts/update-skills.mjs --check "origin/$GITHUB_BASE_REF"
       - name: Check Bash syntax
         run: bash -n install.sh
       - name: Run watch skill tests

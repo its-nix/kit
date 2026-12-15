@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { skillNamePattern, validateSources } from '../install.mjs';
-import { frontmatter, scanSkillChange } from './check-skills.mjs';
+import { frontmatter, scanSkillChange, skillErrors } from './check-skills.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 // The its-nix/kit refs pin reviewed snapshots that skills/snapshots.json checks
@@ -220,6 +220,48 @@ export async function updateSources(sources, { resolveUrl }) {
   return { sources: updated, report, flagged };
 }
 
+// Checks every pin that differs from the base catalog at the exact commit it names. Errors block a
+// merge; the report holds the same findings that the daily update gives a reviewer.
+export async function checkPins(sources, base, { resolveUrl }) {
+  const pins = (catalog) => {
+    const { copies, plugin } = validateSources(structuredClone(catalog));
+    return [
+      ...copies.filter((entry) => Object.hasOwn(entry, 'repo') && entry.repo !== reviewedSnapshotRepo),
+      ...(plugin ? [{ repo: plugin.plugin, ref: plugin.observed, skills: plugin.skills, plugin: true }] : []),
+    ];
+  };
+  const known = pins(base);
+  const report = [];
+  const errors = [];
+  for (const entry of pins(sources)) {
+    const old = known.find(({ repo, path: folder }) => repo === entry.repo && folder === entry.path);
+    if (old?.ref === entry.ref && entry.skills.every((name) => old.skills.includes(name))) continue;
+    const commits = [...new Set([old?.ref, entry.ref].filter(Boolean))];
+    withCommits(resolveUrl(entry.repo), commits, (directory) => {
+      const root = entry.plugin ? 'skills' : entry.path ?? '';
+      const read = (commit) => {
+        const files = listFiles(directory, commit, root);
+        return { files, folders: entry.plugin ? pluginSkillFolders(files) : copySkillFolders(directory, files) };
+      };
+      const before = old && read(old.ref);
+      const after = read(entry.ref);
+      for (const name of entry.skills) {
+        const folder = after.folders.get(name);
+        if (folder === undefined) { errors.push(`${name} does not exist in ${entry.repo} at ${entry.ref}`); continue; }
+        const tree = skillTree(after.files, folder);
+        errors.push(...skillErrors(name, skillTexts(directory, tree)));
+        const oldFolder = before?.folders.get(name);
+        compareSkill(directory, name, entry.repo, oldFolder === undefined ? null : skillTree(before.files, oldFolder), tree, report);
+      }
+      if (!entry.plugin) return;
+      for (const name of after.folders.keys()) {
+        if (!entry.skills.includes(name)) errors.push(`${name} is in ${entry.repo} at ${entry.ref} but not in sources.json`);
+      }
+    });
+  }
+  return { report, errors };
+}
+
 function renderValue(value, indent, key) {
   if (!Array.isArray(value)) return JSON.stringify(value);
   const items = value.map((item) => JSON.stringify(item));
@@ -263,9 +305,19 @@ export function renderSources(text, sources) {
 async function main() {
   const sourcesPath = path.join(root, 'sources.json');
   const text = fs.readFileSync(sourcesPath, 'utf8');
-  const { sources, report, flagged } = await updateSources(JSON.parse(text), {
-    resolveUrl: (repo) => `https://github.com/${repo}.git`,
-  });
+  const resolveUrl = (repo) => `https://github.com/${repo}.git`;
+  const [mode, revision] = process.argv.slice(2);
+  if (mode === '--check' && revision) {
+    const base = JSON.parse(git(root, ['show', `${revision}:sources.json`]).toString());
+    const { report, errors } = await checkPins(JSON.parse(text), base, { resolveUrl });
+    for (const line of report) console.log(line);
+    for (const line of errors) console.error(`Error: ${line}`);
+    if (errors.length) process.exitCode = 1;
+    else console.log('Changed skill pins passed.');
+    return;
+  }
+  if (mode) throw new Error('Usage: update-skills.mjs [--check BASE_REVISION]');
+  const { sources, report, flagged } = await updateSources(JSON.parse(text), { resolveUrl });
   const rendered = renderSources(text, sources);
   if (rendered !== text) fs.writeFileSync(sourcesPath, rendered);
   const reportPath = path.join(process.env.RUNNER_TEMP || root, 'update-report.md');

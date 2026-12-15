@@ -36,12 +36,36 @@ const words = (text) => text.split(/\s+/).filter(Boolean).length;
 export function frontmatter(text) {
   const block = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text.replace(/^﻿/, ''))?.[1];
   if (block === undefined) return {};
-  const field = (key) => new RegExp(`^${key}:[ \\t]*(.*)$`, 'm').exec(block)?.[1].trim().replace(/^(["'])(.*)\1$/, '$2');
-  return { name: field('name'), description: field('description') };
+  return { name: scalar(block, 'name'), description: scalar(block, 'description') };
+}
+
+// Reads one top-level text value, or undefined when YAML would reject it or read something else.
+// Covers the scalar styles that skills use, so that the checks need no YAML dependency.
+function scalar(block, key) {
+  const match = new RegExp(`^${key}:(?:[ \\t]+(.*))?((?:\\r?\\n(?:[ \\t].*)?)*)`, 'm').exec(block);
+  if (!match) return undefined;
+  const first = (match[1] ?? '').trim();
+  const rest = match[2].split('\n').map((line) => line.trim()).filter(Boolean);
+  if (/^[|>][+-]?\d?[+-]?$/.test(first)) return rest.join(' ') || undefined;
+  const value = [first, ...rest].join(' ').trim();
+  if (value.startsWith('"')) return /^"((?:[^"\\]|\\.)*)"(?:\s+#.*)?$/.exec(value)?.[1] || undefined;
+  if (value.startsWith("'")) return /^'((?:[^']|'')*)'(?:\s+#.*)?$/.exec(value)?.[1].replaceAll("''", "'") || undefined;
+  const plain = value.replace(/(?:^|\s)#.*$/, '');
+  return /^[[\]{},&*!%@`|>]|^[-?:](?:\s|$)|:(?:\s|$)/.test(plain) ? undefined : plain || undefined;
+}
+
+// Frontmatter problems that stop a harness from loading the skill.
+export function skillErrors(name, files) {
+  if (!files.has('SKILL.md')) return [];
+  const meta = frontmatter(files.get('SKILL.md'));
+  return [
+    ...(meta.name === name ? [] : [`${name}/SKILL.md: frontmatter name ${meta.name ?? '(missing)'} does not match the folder name`]),
+    ...(meta.description ? [] : [`${name}/SKILL.md: frontmatter has no valid description`]),
+  ];
 }
 
 export function scanSkillChange(name, before, after) {
-  const findings = [];
+  const findings = skillErrors(name, after);
   for (const [file, text] of after) {
     const previous = before?.get(file);
     if (invisible.test(text)) findings.push(`${name}/${file}: contains an invisible or bidirectional control character`);
@@ -54,9 +78,6 @@ export function scanSkillChange(name, before, after) {
   }
   const skill = after.get('SKILL.md');
   if (skill !== undefined) {
-    const meta = frontmatter(skill);
-    if (meta.name !== name) findings.push(`${name}/SKILL.md: frontmatter name ${meta.name ?? '(missing)'} does not match the folder name`);
-    if (!meta.description) findings.push(`${name}/SKILL.md: frontmatter has no description`);
     const old = before?.get('SKILL.md');
     if (old !== undefined && words(skill) > words(old) * 1.5) findings.push(`${name}/SKILL.md: grew from ${words(old)} to ${words(skill)} words`);
   }

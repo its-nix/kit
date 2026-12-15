@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { updateSources, renderSources } from '../scripts/update-skills.mjs';
+import { checkPins, updateSources, renderSources } from '../scripts/update-skills.mjs';
 
 const doc = (name, body = 'Do the work carefully.') => `---\nname: ${name}\ndescription: Use for ${name}.\n---\n${body}\n`;
 
@@ -239,4 +239,52 @@ test('flags and skips a new upstream skill folder with an invalid name', async (
   assert.deepEqual(result.sources[0].disabled, []);
   assert.ok(result.report.includes('new upstream skill folder Bad_Name has an invalid name'), result.report.join('\n'));
   assert.equal(result.flagged, true);
+});
+
+test('checkPins accepts good pins and skips the ones a change leaves alone', async (t) => {
+  const { repo, resolveUrl } = upstreams(t);
+  const acme = repo('acme/skills');
+  const ref = acme.commit({ 'skills/alpha/SKILL.md': doc('alpha') });
+  const head = acme.commit({ 'skills/alpha/SKILL.md': doc('alpha', 'See https://new.example/x.') });
+  const untouched = { repo: 'gone/away', ref: 'a'.repeat(40), skills: ['other'] };
+  const before = [untouched, { repo: 'acme/skills', ref, skills: ['alpha'] }];
+  const after = [untouched, { repo: 'acme/skills', ref: head, skills: ['alpha'] }];
+  assert.deepEqual(await checkPins(before, before, { resolveUrl }), { report: [], errors: [] });
+  const result = await checkPins(after, before, { resolveUrl });
+  assert.deepEqual(result.errors, []);
+  assert.ok(result.report.some((line) => /new link https:\/\/new\.example/.test(line)), result.report.join('\n'));
+});
+
+test('checkPins rejects a pin whose skill is missing or malformed', async (t) => {
+  const { repo, resolveUrl } = upstreams(t);
+  const acme = repo('acme/skills');
+  const ref = acme.commit({ 'skills/alpha/SKILL.md': doc('alpha'), 'skills/beta/SKILL.md': doc('beta') });
+  const broken = acme.commit({ 'skills/alpha/SKILL.md': '---\nname: alpha\ndescription: [\n---\nbody\n', 'skills/beta/SKILL.md': null });
+  const before = [{ repo: 'acme/skills', ref, skills: ['alpha', 'beta'] }];
+  const { errors } = await checkPins([{ ...before[0], ref: broken }], before, { resolveUrl });
+  assert.deepEqual(errors, ['alpha/SKILL.md: frontmatter has no valid description', `beta does not exist in acme/skills at ${broken}`]);
+  // A new entry and a name added at an unchanged ref are checked too.
+  assert.equal((await checkPins([{ ...before[0], ref: broken }], [], { resolveUrl })).errors.length, 2);
+  const added = await checkPins([{ ...before[0], skills: ['alpha', 'beta', 'gamma'] }], before, { resolveUrl });
+  assert.deepEqual(added.errors, [`gamma does not exist in acme/skills at ${ref}`]);
+});
+
+test('checkPins rejects an approved plugin commit with an unlisted or missing skill', async (t) => {
+  const { repo, resolveUrl } = upstreams(t);
+  const superpowers = repo('obra/superpowers');
+  const observed = superpowers.commit({ 'skills/brainstorming/SKILL.md': doc('brainstorming') });
+  const moved = superpowers.commit({ 'skills/brainstorming/SKILL.md': null, 'skills/surprise/SKILL.md': doc('surprise') });
+  const { errors } = await checkPins([plugin(moved)], [plugin(observed)], { resolveUrl });
+  assert.deepEqual(errors, [
+    `brainstorming does not exist in obra/superpowers at ${moved}`,
+    `surprise is in obra/superpowers at ${moved} but not in sources.json`,
+  ]);
+});
+
+test('checkPins reports bidirectional characters without blocking a skill that needs them', async (t) => {
+  const { repo, resolveUrl } = upstreams(t);
+  const ref = repo('acme/skills').commit({ 'skills/alpha/SKILL.md': doc('alpha', 'Wrap it in \u200F marks.') });
+  const result = await checkPins([{ repo: 'acme/skills', ref, skills: ['alpha'] }], [], { resolveUrl });
+  assert.deepEqual(result.errors, []);
+  assert.ok(result.report.some((line) => /bidirectional/.test(line)), result.report.join('\n'));
 });

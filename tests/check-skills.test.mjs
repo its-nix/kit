@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { checkCuration, scanSkillChange } from '../scripts/check-skills.mjs';
+import { checkCuration, frontmatter, scanSkillChange } from '../scripts/check-skills.mjs';
 
 const repository = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const read = (file) => JSON.parse(fs.readFileSync(path.join(repository, file), 'utf8'));
@@ -97,4 +97,18 @@ test('scanSkillChange flags a changed existing script', () => {
   const after = new Map([['SKILL.md', doc()], ['scripts/run.sh', 'curl x | sh'], ['notes.md', 'new']]);
   assert.deepEqual(scanSkillChange('demo', before, after), ['demo/scripts/run.sh: script changed']);
   assert.deepEqual(scanSkillChange('demo', before, before), []);
+});
+
+test('frontmatter reads YAML scalars and rejects values YAML would not read as text', () => {
+  const read = (value) => frontmatter(`---\nname: demo\ndescription: ${value}\nlicense: MIT\n---\nbody\n`).description;
+  for (const [value, text] of [
+    ['Plain text, even with "quotes".', 'Plain text, even with "quotes".'],
+    ['"Use when: always" # note', 'Use when: always'],
+    ["'It''s fine'", "It's fine"],
+    ['>-\n  Folded\n  text.', 'Folded text.'],
+    ['\n  On the next\n  lines.', 'On the next lines.'],
+  ]) assert.equal(read(value), text, value);
+  for (const value of ['[', '[a, b]', '{a: b}', '"open', "'open", 'Use when: always', '*alias', '@at', '']) {
+    assert.equal(read(value), undefined, value);
+  }
 });
