@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 const bundled = name => readFileSync(new URL(name, import.meta.url), 'utf8').trimEnd();
 
 const instructions = 'Review the complete patch supplied below. Use the upstream assessment format. '
+  + 'The exact committed files are in the current directory, or under tree/ if you start above them. '
   + 'A violation of a blocking rule above is an Important issue; cite its ID. '
   + 'A Critical or Important issue names the file, the line and the input that fails. '
   + 'Answer Yes when there are no Critical or Important issues, and list Minor issues as follow-ups. '

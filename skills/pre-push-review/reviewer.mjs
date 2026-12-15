@@ -187,11 +187,10 @@ export async function review(prompt, builders, head) {
     snapshot(head, checkout);
     // Codex and OpenCode load skills and instructions from the folder they start in, so they start above the
     // reviewed files. Claude's safe mode ignores such files.
-    const above = { ...options, input: prompt + (head ? '\nThe exact committed files are in the tree/ directory.\n' : '') };
     const reviewers = {
       claude: () => reviewWithClaude(builders, head, { ...options, cwd: checkout }),
-      codex: () => reviewWithCodex(builders, above),
-      opencode: () => reviewWithOpenCode(builders, head, above)
+      codex: () => reviewWithCodex(builders, options),
+      opencode: () => reviewWithOpenCode(builders, head, options)
     };
     for (const name of reviewerOrder(builders)) {
       const result = reviewers[name]();

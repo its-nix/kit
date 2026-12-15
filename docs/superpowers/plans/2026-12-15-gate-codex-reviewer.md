@@ -252,3 +252,4 @@ These replace the matching text above.
 - The gate does not copy a renewed login back. Codex renews it safely through the link.
 - The evidence check also needs one complete turn with matching IDs, the permission profile, and a printed reply that agrees. A reroute printed on stdout blocks.
 - Codex counts as unavailable only when neither stdout nor the session file shows that it started. `sign in again` also counts as a login failure.
+- The permission profile denies the login file by name, and the evidence must show that rule. The `tree/` instruction is part of the hashed brief, so every reviewer gets the same text. The Superpowers license sits in the skill folder, because installers copy that folder alone.

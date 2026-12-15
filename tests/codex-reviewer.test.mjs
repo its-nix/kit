@@ -10,13 +10,14 @@ const thread = '00000000-0000-0000-0000-000000000009';
 const prompt = 'Review this exact patch\n';
 const message = (role, text, extra) => ({ type: 'response_item', payload: { type: 'message', role, content: [{ text }], ...extra } });
 const turn = 'turn-1';
-const session = (report = good) => [
+const session = (report = good, login = '/login/auth.json') => [
   { type: 'session_meta', payload: { id: thread, model_provider: 'openai' } },
   { type: 'event_msg', payload: { type: 'task_started', turn_id: turn } },
   message('user', '<environment_context>'),
   { type: 'turn_context', payload: { turn_id: turn, model: 'gpt-6.2-sol', approval_policy: 'never',
     sandbox_policy: { type: 'read-only' }, active_permission_profile: { id: 'nixkit-review' },
-    permission_profile: { network: 'restricted', file_system: { type: 'restricted', entries: [{ path: '/snapshot', access: 'read' }] } } } },
+    permission_profile: { network: 'restricted', file_system: { type: 'restricted', entries: [{ path: { type: 'path', path: '/snapshot' }, access: 'read' },
+      { path: { type: 'path', path: login }, access: 'deny' }] } } } },
   message('user', prompt),
   message('assistant', 'I will read the files.', { phase: 'commentary' }),
   { type: 'response_item', payload: { type: 'custom_tool_call', name: 'exec' } },
@@ -24,7 +25,7 @@ const session = (report = good) => [
   message('assistant', report, { phase: 'final_answer' }),
   { type: 'event_msg', payload: { type: 'task_complete', turn_id: turn, last_agent_message: report } }
 ];
-const expected = { builders: ['claude-opus-5-5'], model: 'gpt-6.2-sol', thread, prompt, printed: good };
+const expected = { builders: ['claude-opus-5-5'], model: 'gpt-6.2-sol', thread, prompt, printed: good, login: '/login/auth.json' };
 
 test('Codex offers a model that did not build the change', () => {
   assert.equal(codexModel(['claude-opus-5-5']), 'gpt-6.2-sol');
@@ -46,6 +47,7 @@ test('refuses a Codex session with any mismatched evidence', () => {
     'a writable sandbox': rows => { context(rows).sandbox_policy.type = 'danger-full-access'; },
     'the default permissions': rows => { delete context(rows).active_permission_profile; },
     'a writable path': rows => { context(rows).permission_profile.file_system.entries.push({ path: '/', access: 'write' }); },
+    'a readable login': rows => { context(rows).permission_profile.file_system.entries.pop(); },
     'network access': rows => { context(rows).permission_profile.network = 'enabled'; },
     'unrestricted files': rows => { context(rows).permission_profile.file_system = { type: 'unrestricted' }; },
     'an aborted turn': rows => { rows.splice(5, 0, { type: 'event_msg', payload: { type: 'turn_aborted', turn_id: turn } }); },
@@ -88,7 +90,7 @@ function fixture(t) {
   process.env.CODEX_HOME = join(root, 'real');
   const seen = name => readFileSync(join(root, name), 'utf8');
   const json = (...rows) => rows.map(row => JSON.stringify(row)).join('\n') + '\n';
-  const fake = ({ rows = session(), events = [said(good), { type: 'turn.completed' }], body = '', status = 0, files = 1 } = {}) => {
+  const fake = ({ rows = session(good, auth), events = [said(good), { type: 'turn.completed' }], body = '', status = 0, files = 1 } = {}) => {
     writeFileSync(join(root, 'rows'), json(...rows));
     writeFileSync(join(root, 'events'), json({ type: 'thread.started', thread_id: thread }, { type: 'turn.started' }, ...events));
     writeFileSync(join(root, 'bin/codex'), `#!/bin/sh
@@ -124,7 +126,7 @@ test('runs Codex read-only in a private home that holds only the login', t => {
   // `--sandbox` would switch off the permission profile, which is what hides the login and the rest of the disk.
   assert.ok(!args.includes('--sandbox'));
   assert.ok(args.includes('default_permissions="nixkit-review"'));
-  assert.ok(args.includes('permissions.nixkit-review.filesystem={":minimal"="read",":workspace_roots"={"."="read"}}'));
+  assert.ok(args.includes(`permissions.nixkit-review.filesystem={":minimal"="read",":workspace_roots"={"."="read"},${JSON.stringify(auth)}="deny"}`));
   assert.equal(args[args.indexOf('--model') + 1], 'gpt-6.2-sol');
   const disabled = args.filter((_, i) => args[i - 1] === '--disable');
   assert.deepEqual(disabled, ['apps', 'plugins', 'hooks', 'multi_agent', 'multi_agent_v2', 'memories', 'browser_use', 'computer_use',
@@ -151,7 +153,7 @@ test('reports Codex as unavailable without a binary, a login file or quota', t =
 });
 
 test('a Codex failure that is not plain unavailability blocks', t => {
-  const { fake, run } = fixture(t);
+  const { auth, fake, run } = fixture(t);
   for (const options of [
     { events: [{ type: 'item.completed', item: { type: 'agent_message', text: 'Reading.' } }, failure(limit)], status: 1 },
     { events: [{ type: 'item.started', item: { type: 'command_execution' } }, failure(limit)], status: 1 },
@@ -159,12 +161,14 @@ test('a Codex failure that is not plain unavailability blocks', t => {
     { status: 1 },
     { events: [] },
     // Codex saved progress that it never printed.
-    { rows: [...session().slice(0, 5), { type: 'response_item', payload: { type: 'reasoning', summary: [] } }], events: [failure(limit)], status: 1 }
+    { rows: [...session(good, auth).slice(0, 5), { type: 'response_item', payload: { type: 'reasoning', summary: [] } }], events: [failure(limit)], status: 1 }
   ]) {
     fake(options);
     assert.throws(run, /Codex review failed to complete/);
   }
   fake({ events: [{ type: 'item.completed', item: { type: 'error', message: 'model rerouted: gpt-6.2-sol -> gpt-6.3-astra (HighRisk)' } }, said(good), { type: 'turn.completed' }] });
+  assert.throws(run, /Codex review evidence: the model was rerouted/);
+  fake({ rows: session().slice(0, 5), events: [{ type: 'item.completed', item: { type: 'error', message: 'model rerouted: a -> b' } }, failure(limit)], status: 1 });
   assert.throws(run, /Codex review evidence: the model was rerouted/);
   fake({ files: 2 });
   assert.throws(run, /Codex review evidence/);
