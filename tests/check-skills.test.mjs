@@ -1,0 +1,93 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { checkCuration, scanSkillChange } from '../scripts/check-skills.mjs';
+
+const repository = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const read = (file) => JSON.parse(fs.readFileSync(path.join(repository, file), 'utf8'));
+const sha = 'a'.repeat(40);
+const ownership = [{ step: 'Debugging', owner: 'systematic-debugging', excluded: ['diagnosing-bugs'] }];
+const plugin = (extra = {}) => ({ plugin: 'obra/superpowers', skills: ['systematic-debugging'], disabled: [], observed: sha, ...extra });
+
+test('the repository passes its own curation checks', () => {
+  assert.deepEqual(checkCuration(read('sources.json'), read('ownership.json')), []);
+  const run = spawnSync(process.execPath, [path.join(repository, 'scripts/check-skills.mjs')], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+});
+
+test('checkCuration reports an active excluded skill', () => {
+  const sources = [plugin(), { repo: 'a/b', ref: sha, skills: ['diagnosing-bugs'] }];
+  assert.deepEqual(checkCuration(sources, ownership), ['excluded skill diagnosing-bugs is active for step Debugging']);
+});
+
+test('checkCuration reports an owner that is not active', () => {
+  const sources = [plugin({ disabled: ['systematic-debugging'] })];
+  assert.deepEqual(checkCuration(sources, ownership), ['owner systematic-debugging is not active for step Debugging']);
+});
+
+test('checkCuration accepts several owners and reports a missing one', () => {
+  const sources = [plugin()];
+  const found = checkCuration(sources, [{ step: 'Ship', owner: ['systematic-debugging', 'pre-push-review'], excluded: [] }]);
+  assert.deepEqual(found, ['owner pre-push-review is not active for step Ship']);
+});
+
+test('checkCuration reports a name provided by two copy entries', () => {
+  const sources = [plugin(), { repo: 'a/b', ref: sha, skills: ['x-skill'] }, { repo: 'c/d', ref: sha, skills: ['x-skill'] }];
+  assert.deepEqual(checkCuration(sources, ownership), ['skill x-skill is provided more than once']);
+});
+
+const doc = (body = 'Do the work carefully.', name = 'demo') => `---\nname: ${name}\ndescription: Use for demos.\n---\n${body}\n`;
+
+test('scanSkillChange flags invisible characters and bidi controls', () => {
+  for (const ch of ['​', '⁠', '﻿', '‪', '‮']) {
+    const found = scanSkillChange('demo', new Map([['SKILL.md', doc()]]), new Map([['SKILL.md', doc(`Do${ch} it.`)]]));
+    assert.equal(found.length, 1, JSON.stringify(ch));
+    assert.match(found[0], /SKILL\.md/);
+  }
+});
+
+test('scanSkillChange flags only new links', () => {
+  const before = new Map([['SKILL.md', doc('See https://old.example/a.')]]);
+  assert.deepEqual(scanSkillChange('demo', before, before), []);
+  const found = scanSkillChange('demo', before, new Map([['SKILL.md', doc('See https://old.example/a and https://evil.example/x.')]]));
+  assert.equal(found.length, 1);
+  assert.match(found[0], /SKILL\.md.*evil\.example/);
+});
+
+test('scanSkillChange flags a new non-Markdown file', () => {
+  const before = new Map([['SKILL.md', doc()]]);
+  const after = new Map([['SKILL.md', doc()], ['scripts/run.sh', 'echo hi'], ['notes.md', 'fine']]);
+  const found = scanSkillChange('demo', before, after);
+  assert.equal(found.length, 1);
+  assert.match(found[0], /scripts\/run\.sh/);
+});
+
+test('scanSkillChange flags bad frontmatter', () => {
+  const mismatch = scanSkillChange('demo', null, new Map([['SKILL.md', doc('x', 'other')]]));
+  assert.equal(mismatch.length, 1);
+  assert.match(mismatch[0], /SKILL\.md.*name/);
+  const none = scanSkillChange('demo', null, new Map([['SKILL.md', '---\nname: demo\n---\nbody\n']]));
+  assert.equal(none.length, 1);
+  assert.match(none[0], /SKILL\.md.*description/);
+});
+
+test('scanSkillChange flags SKILL.md growing by more than 50 percent', () => {
+  const before = new Map([['SKILL.md', doc('one two three four five six seven eight nine ten')]]);
+  const grown = new Map([['SKILL.md', doc('one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty')]]);
+  const found = scanSkillChange('demo', before, grown);
+  assert.equal(found.length, 1);
+  assert.match(found[0], /SKILL\.md.*grew/);
+});
+
+test('scanSkillChange treats a new skill as all new and skips growth', () => {
+  const found = scanSkillChange('demo', null, new Map([['SKILL.md', doc('See https://x.example/y')], ['run.py', 'print(1)']]));
+  assert.equal(found.length, 2);
+});
+
+test('scanSkillChange accepts an ordinary wording edit', () => {
+  const before = new Map([['SKILL.md', doc('Do the work carefully.')]]);
+  assert.deepEqual(scanSkillChange('demo', before, new Map([['SKILL.md', doc('Do the work with care.')]])), []);
+});

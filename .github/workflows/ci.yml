@@ -31,6 +31,8 @@ jobs:
           python-version: '3.11'
       - name: Run tests
         run: node --test tests/*.test.mjs
+      - name: Check skill curation
+        run: node scripts/check-skills.mjs
       - name: Check Bash syntax
         run: bash -n install.sh
       - name: Run watch skill tests
