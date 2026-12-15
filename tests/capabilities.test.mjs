@@ -153,17 +153,34 @@ test('the query script lists, searches, shows and prints install commands', () =
   assert.match(run('list', 'quality').stdout, /^browser-acceptance\tquality\tverified\t/m);
 });
 
+test('the catalog lists exactly the capability skills that the plugin provides', () => {
+  const provided = new Set(sources.find((source) => source.plugin).skills);
+  const used = new Set(catalog.capabilities.flatMap(({ skills }) => skills).filter((skill) => provided.has(skill)));
+  assert.deepEqual(catalog.plugin_skills, [...used].sort());
+});
+
 test('the NixKit installer accepts every printed install command', (t) => {
   const prefix = fs.mkdtempSync(path.join(os.tmpdir(), 'nixkit-capabilities-'));
   t.after(() => fs.rmSync(prefix, { recursive: true, force: true }));
+  const pluginSkills = new Set(sources.find((source) => source.plugin).skills);
   for (const id of [...catalog.recipes.map((recipe) => recipe.id), ...capabilityIds]) {
-    const line = run('install', id).stdout.split('\n').find((candidate) => candidate.startsWith('./install.sh'));
-    if (!line) continue;
-    assert.doesNotMatch(line, /--apply/, 'the printed line previews by default');
-    const args = line.split(' ').slice(1);
-    const preview = spawnSync(process.execPath, [path.join(repository, 'install.mjs'), ...args, '--agent', 'codex', '--prefix', prefix],
-      { cwd: repository, encoding: 'utf8' });
-    assert.equal(preview.status, 0, `${id}: ${preview.stderr}`);
+    const capabilities = catalog.recipes.find((recipe) => recipe.id === id)?.capabilities ?? [id];
+    const needed = capabilities.flatMap((name) => catalog.capabilities.find((capability) => capability.id === name).skills);
+    const lines = run('install', id).stdout.split('\n').filter((candidate) => candidate.startsWith('./install.sh'));
+    let previews = '';
+    for (const line of lines) {
+      assert.doesNotMatch(line, /--apply/, 'the printed line previews by default');
+      const args = line.split(' ').slice(1);
+      const preview = spawnSync(process.execPath, [path.join(repository, 'install.mjs'), ...args, '--agent', 'codex', '--prefix', prefix],
+        { cwd: repository, encoding: 'utf8' });
+      assert.equal(preview.status, 0, `${id}: ${preview.stderr}`);
+      assert.equal(preview.stderr, '', `${id}: no requested skill is skipped`);
+      previews += preview.stdout;
+    }
+    for (const skill of needed) {
+      const delivered = pluginSkills.has(skill) ? 'Superpowers plugin for: codex' : `/skills/${skill}\n`;
+      assert.ok(previews.includes(delivered), `${id}: the printed commands install ${skill}`);
+    }
   }
   assert.deepEqual(fs.readdirSync(prefix), [], 'preview writes nothing');
 });

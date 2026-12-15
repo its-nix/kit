@@ -90,6 +90,8 @@ function install(ids) {
   if (ids.length === 0) fail('install needs at least one capability or recipe');
   const selected = capabilityIds(ids).map((id) => byId.get(id));
   const skills = [...new Set(selected.flatMap((capability) => capability.skills))];
+  const copied = skills.filter((skill) => !catalog.plugin_skills.includes(skill));
+  const bundled = skills.filter((skill) => catalog.plugin_skills.includes(skill));
   const tools = selected.flatMap((capability) => capability.tools);
   const label = (tool) => `# ${tool.name}${tool.version ? ` ${tool.version}` : ''} [${tool.status}]${tool.note ? `: ${tool.note}` : ''}`;
   const toolLines = [...new Set(tools.map((tool) => (tool.install ? `${label(tool)}\n${tool.install}` : `#   ${tool.name}${tool.note ? ` (${tool.note})` : ''}: ${tool.usage}`)))];
@@ -97,10 +99,9 @@ function install(ids) {
   console.log(`# Validation: ${selected.map((capability) => `${capability.id}=${capability.validation.status}`).join(', ')}`);
   if (withStatus('pinned').length) console.log(`# Not yet exercised, check before relying on: ${withStatus('pinned').join(', ')}`);
   if (withStatus('venture').length) console.log(`# Running in a venture repository, reuse its cited files: ${withStatus('venture').join(', ')}`);
-  if (skills.length) {
-    console.log('# From the NixKit checkout. This previews; add --apply to install.');
-    console.log(`./install.sh --skills ${skills.map((skill) => `--skill ${skill}`).join(' ')}`);
-  }
+  if (skills.length) console.log('# From the NixKit checkout. This previews; add --apply to install.');
+  if (copied.length) console.log(`./install.sh --skills ${copied.map((skill) => `--skill ${skill}`).join(' ')}`);
+  if (bundled.length) console.log(`# From the Superpowers plugin: ${bundled.join(', ')}\n./install.sh --plugins`);
   if (toolLines.length) {
     console.log('# Tools in capability order, so a scaffold comes before what it hosts. Each line stands alone:');
     console.log('# review it and run it where it belongs (project, machine or server); do not run this block as one script.');
