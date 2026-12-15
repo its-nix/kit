@@ -1524,9 +1524,65 @@ test('--plugins --apply removes NixKit links to retired Superpowers copies', (t)
   assert.equal(result.status, 0, result.stderr);
   assert.equal(fs.existsSync(link), false);
   assert.equal(fs.existsSync(claudeLink), false);
-  assert.equal(f.lockEntries().includes('brainstorming'), false);
-  assert.ok(f.lockEntries().includes('sample-skill'));
+  // The lock is shared with Hermes runs, so the retired entry stays, and a stale entry is harmless.
+  assert.ok(f.lockEntries().includes('brainstorming'));
   assert.ok(fs.existsSync(f.cached));
+  const skills = f.run(['--apply', '--offline', '--agent', 'codex', '--prefix', f.prefix]);
+  assert.equal(skills.status, 0, skills.stderr);
+  assert.equal(fs.realpathSync(path.join(f.prefix, '.agents/skills/sample-skill')), f.skill);
+});
+
+test('a native --plugins run leaves the lock entry a later Hermes run needs', (t) => {
+  const f = pluginFixture(t);
+  f.linkRetired();
+  const hermesHome = path.join(f.base, 'hermes home');
+  const copy = path.join(hermesHome, 'skills/brainstorming');
+  fs.mkdirSync(path.dirname(copy), { recursive: true });
+  fs.cpSync(f.cached, copy, { recursive: true });
+  assert.equal(f.echo(['--plugins', '--apply', '--agent', 'codex', '--prefix', f.prefix]).status, 0);
+  const hermes = f.echo(['--plugins', '--apply', '--agent', 'hermes', '--prefix', hermesHome]);
+  assert.equal(hermes.status, 0, hermes.stderr);
+  assert.equal(fs.existsSync(copy), false);
+  assert.equal(hermes.stderr.includes('kept'), false, hermes.stderr);
+});
+
+test('--plugins preflight stops before any change and lists every failing agent', (t) => {
+  const f = pluginFixture(t); f.mock('codex');
+  const link = f.linkRetired();
+  fs.mkdirSync(path.join(f.prefix, '.config/opencode'), { recursive: true });
+  fs.writeFileSync(path.join(f.prefix, '.config/opencode/opencode.json'), '{ // comment\n}\n');
+  const before = treeSnapshot(f.prefix);
+  const result = f.run(['--plugins', '--apply', '--agent', 'codex', '--agent', 'claude-code', '--agent', 'opencode', '--prefix', f.prefix],
+    { PATH: f.bin });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Nothing was changed/);
+  assert.match(result.stderr, /claude-code: claude is not installed/);
+  assert.match(result.stderr, /opencode: .*opencode\.json.*has comments/);
+  assert.equal(result.stderr.includes('codex:'), false, result.stderr);
+  assert.deepEqual(treeSnapshot(f.prefix), before);
+  assert.equal(fs.readlinkSync(link), f.cached);
+  assert.deepEqual(f.commands(), []);
+});
+
+test('--plugins keeps a link into another NixKit checkout and names its target', (t) => {
+  const f = pluginFixture(t);
+  const other = path.join(f.base, 'other checkout/.agents/skills/brainstorming');
+  const link = path.join(f.prefix, '.agents/skills/brainstorming');
+  fs.mkdirSync(path.dirname(link), { recursive: true }); fs.symlinkSync(other, link);
+  const result = f.echo(['--plugins', '--apply', '--agent', 'codex', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.stderr.includes(`kept ${link}: links to another NixKit checkout (${other})\n`), result.stderr);
+  assert.equal(fs.readlinkSync(link), other);
+});
+
+test('--plugins keeps an existing config file mode', (t) => {
+  const f = pluginFixture(t);
+  const config = path.join(f.prefix, '.codex/config.toml');
+  fs.mkdirSync(path.dirname(config), { recursive: true });
+  fs.writeFileSync(config, 'model = "gpt-5"\n'); fs.chmodSync(config, 0o644);
+  assert.equal(f.echo(['--plugins', '--apply', '--agent', 'codex', '--prefix', f.prefix]).status, 0);
+  assert.match(fs.readFileSync(config, 'utf8'), /nixkit superpowers/);
+  assert.equal(fs.statSync(config).mode & 0o777, 0o644);
 });
 
 test('--plugins --apply keeps a user\'s own brainstorming folder and warns', (t) => {
@@ -1571,10 +1627,12 @@ test('--plugins runs commands through the default runner, or echoes them with NI
     ['plugin', 'marketplace', 'add', 'its-nix/kit'], ['plugin', 'add', 'superpowers@nixkit'],
   ]);
   const g = pluginFixture(t); g.mock('codex', { fail: true });
+  const link = g.linkRetired();
   const failed = g.run(['--plugins', '--apply', '--agent', 'codex', '--prefix', g.prefix]);
   assert.notEqual(failed.status, 0);
   assert.match(failed.stderr, /codex failed \(42\)/);
   assert.equal(fs.existsSync(path.join(g.prefix, '.codex/config.toml')), false);
+  assert.equal(fs.readlinkSync(link), g.cached);
 });
 
 test('--plugins detects an installed plugin from each harness config file', (t) => {

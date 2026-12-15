@@ -504,13 +504,13 @@ function plannedRenameIdentity(target) {
 
 const assertRepositoryParent = (target, label) => assertRepositoryMutationPath(target, label, { includeTarget: false });
 
-function atomicWrite(file, contents, label, assertPath = assertRepositoryParent) {
+function atomicWrite(file, contents, label, assertPath = assertRepositoryParent, mode = 0o600) {
   assertPath(file, label);
   const temporary = `${file}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
   try {
     assertPath(temporary, `${label} temporary`);
     const fd = fs.openSync(temporary, 'wx', 0o600);
-    try { fs.writeFileSync(fd, contents); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    try { fs.fchmodSync(fd, mode); fs.writeFileSync(fd, contents); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     assertPath(file, label);
     fs.renameSync(temporary, file);
     syncDirectory(path.dirname(file));
@@ -1052,10 +1052,17 @@ function removeRetired(agent, destinations) {
     fs.rmSync(destination, { recursive: agent === 'hermes', force: true });
     syncDirectory(path.dirname(destination));
   }
-  const locked = destinations.map((destination) => path.basename(destination)).filter((name) => lock?.skills[name]);
-  if (!locked.length) return;
-  for (const name of locked) delete lock.skills[name];
-  writeLock(lock);
+}
+
+function keptWarning(destination) {
+  const entry = lstat(destination);
+  if (entry?.isSymbolicLink()) {
+    const target = path.resolve(path.dirname(destination), fs.readlinkSync(destination));
+    if (target.endsWith(path.join(path.sep, '.agents/skills', path.basename(destination)))) {
+      return `kept ${destination}: links to another NixKit checkout (${target})`;
+    }
+  }
+  return `kept ${destination}: not a NixKit link`;
 }
 
 function readHarnessConfig(file) {
@@ -1081,30 +1088,49 @@ function runPluginCommand(argv) {
   if (options.apply && process.env.NIXKIT_PLUGIN_RUNNER !== 'echo') execute(argv[0], argv.slice(1));
 }
 
-// For each agent: remove retired links, run the plugin commands, then write the config.
-function installPlugins(plugin) {
+// Plans every selected agent and fails, listing each problem, before anything changes.
+function planPlugins(plugin) {
   const seen = new Set();
+  const plans = []; const problems = [];
+  const executes = options.apply && process.env.NIXKIT_PLUGIN_RUNNER !== 'echo';
   for (const agent of options.agents) {
     const { remove, keep } = retiredLinks(agent, plugin.skills, options.prefix);
     // Several agents share ~/.agents/skills; handle each path once.
     const kept = keep.filter((destination) => !seen.has(destination));
     const retired = remove.filter((destination) => !seen.has(destination));
     for (const destination of [...kept, ...retired]) seen.add(destination);
-    for (const destination of kept) console.error(`kept ${destination}: not a NixKit link`);
     const commands = pluginCommands(agent, plugin, { installed: pluginInstalled[agent]?.() ?? false, prefix: options.prefix });
-    // Fails on an unmergeable config before anything changes.
-    let config = pendingHarnessConfig(agent, plugin);
+    if (executes) {
+      for (const command of new Set(commands.map(([name]) => name))) {
+        if (!available(command)) problems.push(`${agent}: ${command} is not installed or not on PATH`);
+      }
+    }
+    let config = null;
+    try { config = pendingHarnessConfig(agent, plugin); }
+    catch (error) { problems.push(`${agent}: ${error.message}`); }
+    plans.push({ agent, kept, retired, commands, config });
+  }
+  if (problems.length) fail(`Nothing was changed. Fix these and rerun --plugins:\n  ${problems.join('\n  ')}`);
+  return plans;
+}
+
+// For each agent: run the plugin commands, remove retired links, then write the config.
+// A failed command stops the run while the old copies still work.
+function installPlugins(plugin) {
+  for (const { agent, kept, retired, commands, config: planned } of planPlugins(plugin)) {
+    for (const destination of kept) console.error(keptWarning(destination));
+    for (const argv of commands) runPluginCommand(argv);
     for (const destination of retired) console.log(`remove: ${destination}`);
     if (options.apply) removeRetired(agent, retired);
-    for (const argv of commands) runPluginCommand(argv);
     // The plugin commands may have edited the same file, so render it again.
-    if (options.apply) config = pendingHarnessConfig(agent, plugin);
+    const config = options.apply ? pendingHarnessConfig(agent, plugin) : planned;
     if (!config) continue;
     console.log(`write: ${config.file}`);
     if (options.apply) {
       ensureSafeDirectory(path.dirname(config.file));
       readHarnessConfig(config.file);
-      atomicWrite(config.file, config.text, 'harness config', checkSafeDestination);
+      const existing = lstat(config.file);
+      atomicWrite(config.file, config.text, 'harness config', checkSafeDestination, existing ? portableMode(existing) : 0o600);
     }
   }
 }
