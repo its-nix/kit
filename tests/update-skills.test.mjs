@@ -288,3 +288,19 @@ test('checkPins reports bidirectional characters without blocking a skill that n
   assert.deepEqual(result.errors, []);
   assert.ok(result.report.some((line) => /bidirectional/.test(line)), result.report.join('\n'));
 });
+
+test('flags an upstream change to the review template that the push gate copies', async (t) => {
+  const { repo, resolveUrl } = upstreams(t);
+  const superpowers = repo('obra/superpowers');
+  const template = 'skills/requesting-code-review/code-reviewer.md';
+  const skills = { skills: ['requesting-code-review'] };
+  const observed = superpowers.commit({ 'skills/requesting-code-review/SKILL.md': doc('requesting-code-review'), [template]: 'Review.\n' });
+  superpowers.commit({ 'skills/requesting-code-review/SKILL.md': doc('requesting-code-review', 'Reworded.') });
+  const line = 'update the copy in skills/pre-push-review/code-reviewer.md: the upstream review template changed';
+  const unchanged = await updateSources([plugin(observed, skills)], { resolveUrl });
+  assert.equal(unchanged.report.includes(line), false);
+  superpowers.commit({ [template]: 'Review harder.\n' });
+  const changed = await updateSources([plugin(observed, skills)], { resolveUrl });
+  assert.ok(changed.report.includes(line), changed.report.join('\n'));
+  assert.equal(changed.flagged, true);
+});

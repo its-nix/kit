@@ -11,6 +11,8 @@ const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 // The its-nix/kit refs pin reviewed snapshots that skills/snapshots.json checks
 // against an immutable commit, so moving them would break that validation.
 const reviewedSnapshotRepo = 'its-nix/kit';
+// The push gate ships a copy of this file, which no pin in sources.json tracks.
+const reviewTemplate = 'skills/requesting-code-review/code-reviewer.md';
 const lineWidth = 100;
 
 function git(cwd, args, input) {
@@ -171,6 +173,11 @@ function updatePlugin(plugin, copied, resolveUrl, report) {
     const afterFolders = pluginSkillFolders(afterFiles);
     let flagged = false;
     const short = plugin.plugin.split('/').pop();
+    const template = (files) => files.find((file) => file.path === reviewTemplate)?.oid;
+    if (template(beforeFiles) !== template(afterFiles)) {
+      report.push('update the copy in skills/pre-push-review/code-reviewer.md: the upstream review template changed');
+      flagged = true;
+    }
     for (const file of changedOutsideSkills(directory, plugin.observed, head)) {
       report.push(`${short}: ${file} changed outside skills/`);
       flagged = true;
