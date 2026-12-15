@@ -3,7 +3,7 @@
 > [!WARNING]
 > Draft for approval. Nothing here is built yet. Items marked **open** need research or a decision before implementation.
 
-NixKit gives every harness the same curated set of skills, which stays current with upstream. Superpowers is the main stack and is linked as a whole plugin. A few skills come from Matt Pocock, pstack and gstack, through a pinned list that a daily job moves forward when the checks pass. One file in NixKit, `sources.json`, drives both paths and every harness's config.
+NixKit gives every harness the same curated set of skills, which stays current with upstream. Superpowers is the main stack and is linked as a whole plugin. A few skills come from Matt Pocock, pstack and gstack, through a pinned list. A daily job opens a PR to move the pins. One file in NixKit, `sources.json`, drives both paths and every harness's config.
 
 ## Goals and non-goals
 
@@ -70,7 +70,7 @@ Every harness installs Superpowers from upstream through its own plugin system. 
 
 ### 2. Other stacks: a pinned, curated list
 
-The cherry-picked skills are installed as skill folders from a lock file: repo, path, commit and content hash per skill. This works the same on every harness and is a true allowlist.
+The cherry-picked skills are installed as skill folders from their pinned entries in `sources.json` (repo, path and commit). The installer's lock records the content hash. This works the same on every harness and is a true allowlist.
 
 A scheduled GitHub Action runs once a day:
 
@@ -114,10 +114,10 @@ Superpowers owns the workflow: brainstorming, plans, building, verifying and fin
 | Splitting work into tickets | Matt `to-tickets` | — |
 | TDD | Superpowers `test-driven-development` | Matt and pstack `tdd` |
 | Debugging | Superpowers `systematic-debugging` | Matt `diagnosing-bugs` |
-| Review | `pre-push-review`, with Codex as the second model | Matt `code-review` and pstack `interrogate` manual-only; gstack `review` left out |
+| Review | `pre-push-review`, with Codex as the second model | Matt `code-review`, pstack `interrogate` and gstack `review` left out |
 | Ship | Superpowers `finishing-a-development-branch` and `pre-push-review` | gstack `ship`, `land-and-deploy`; Matt `pr` |
 | Verifying the real app | **Open** | pstack `create-verification-skill` left out |
-| Guardrails | **Open** | gstack `careful`, `freeze` and Matt `git-guardrails-claude-code` left out |
+| Guardrails | **Open** | gstack `careful`, `freeze` and Matt `git-guardrails-claude-code` left out. gstack's guards block only on Claude Code and Codex anyway |
 | Writing skills | Superpowers `writing-skills` | gstack `write-skill` and `skillify` |
 | Principles | `rules/core.md` | pstack `principle-*` |
 | Retro | **Open** | gstack `retro` or Matt `retro` |
@@ -129,7 +129,7 @@ These are enforced in code, in CI on every PR and in the daily job:
 
 1. No two active skills share a name.
 2. No step in the ownership table has a second auto-triggering skill.
-3. Every skill in the curation file still exists upstream under the same name.
+3. Every skill in `sources.json` still exists upstream under the same name.
 4. A new upstream skill in a linked plugin is reported and added to the turned-off list until someone decides otherwise.
 5. Skill files stay within a size limit, so a skill that suddenly doubles is flagged.
 6. Prompt-injection scan: invisible Unicode, new links and new scripts in changed skill files are flagged for a human.
