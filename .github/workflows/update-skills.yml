@@ -9,6 +9,10 @@ permissions:
   contents: write
   pull-requests: write
 
+concurrency:
+  group: update-skills
+  cancel-in-progress: false
+
 jobs:
   update:
     name: Move skill pins forward
@@ -30,6 +34,12 @@ jobs:
           REPORT: ${{ runner.temp }}/update-report.md
         run: |
           if git diff --quiet -- sources.json; then
+            if [ "$FLAGGED" = "true" ]; then
+              # Nothing to open a pull request for, so fail the run to tell a human.
+              cat "$REPORT"
+              echo "::error::Upstream skill findings need a human, and no skill pin moved."
+              exit 1
+            fi
             echo "No skill pins moved."
             exit 0
           fi
@@ -39,13 +49,14 @@ jobs:
           git switch -c "$branch"
           git commit -m "Move skill pins forward" -- sources.json
           git push --force origin "HEAD:refs/heads/$branch"
-          # A rerun on the same day updates that day's pull request.
-          if gh pr view "$branch" > /dev/null 2>&1; then
-            gh pr edit "$branch" --body-file "$REPORT"
+          # A rerun on the same day updates that day's open pull request.
+          pr="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number')"
+          if [ -n "$pr" ]; then
+            gh pr edit "$pr" --body-file "$REPORT"
           else
-            gh pr create --head "$branch" --title "Move skill pins forward" --body-file "$REPORT"
+            pr="$(gh pr create --head "$branch" --title "Move skill pins forward" --body-file "$REPORT")"
           fi
           if [ "$FLAGGED" = "true" ]; then
             gh label create needs:review --force --color d93f0b --description "Needs a human review"
-            gh pr edit "$branch" --add-label needs:review
+            gh pr edit "$pr" --add-label needs:review
           fi

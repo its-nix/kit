@@ -38,7 +38,7 @@ function withCommits(url, commits, use) {
   }
 }
 
-// Reads "<commit>:<path>" blobs in one git process. Entries that are not blobs map to null.
+// Reads blobs as UTF-8 text by object ID in one git process.
 function readBlobs(directory, specs) {
   const texts = new Map();
   if (!specs.length) return texts;
@@ -55,30 +55,40 @@ function readBlobs(directory, specs) {
   return texts;
 }
 
+// Lists the blobs below base as { mode, oid, path }; the object ID and mode identify a file exactly.
 function listFiles(directory, commit, base) {
-  const args = ['ls-tree', '-r', '-z', '--name-only', commit];
+  const args = ['ls-tree', '-r', '-z', commit];
   if (base) args.push('--', base);
-  return git(directory, args).toString().split('\0').filter(Boolean);
+  return git(directory, args).toString().split('\0').filter(Boolean).map((line) => {
+    const tab = line.indexOf('\t');
+    const [mode, type, oid] = line.slice(0, tab).split(' ');
+    return { mode, type, oid, path: line.slice(tab + 1) };
+  }).filter((file) => file.type === 'blob');
 }
 
-function skillFiles(directory, commit, files, folder) {
+// A skill folder as relative path -> { mode, oid }.
+function skillTree(files, folder) {
   const prefix = folder ? `${folder}/` : '';
-  const relative = files.filter((file) => file.startsWith(prefix)).map((file) => file.slice(prefix.length));
-  const texts = readBlobs(directory, relative.map((file) => `${commit}:${prefix}${file}`));
-  return new Map(relative.map((file) => [file, texts.get(`${commit}:${prefix}${file}`)]).filter(([, text]) => text !== null));
+  return new Map(files.filter((file) => file.path.startsWith(prefix))
+    .map((file) => [file.path.slice(prefix.length), { mode: file.mode, oid: file.oid }]));
+}
+
+function skillTexts(directory, tree) {
+  const texts = readBlobs(directory, [...tree.values()].map(({ oid }) => oid));
+  return new Map([...tree].map(([file, { oid }]) => [file, texts.get(oid)]));
 }
 
 // Mirrors how the skills installer used by install.mjs selects a skill: the folder
 // below the entry path whose SKILL.md frontmatter name matches, the shallowest first.
-function copySkillFolders(directory, commit, base) {
-  const documents = listFiles(directory, commit, base)
-    .filter((file) => file === 'SKILL.md' || file.endsWith('/SKILL.md'))
-    .sort((a, b) => a.split('/').length - b.split('/').length);
-  const texts = readBlobs(directory, documents.map((file) => `${commit}:${file}`));
+function copySkillFolders(directory, files) {
+  const documents = files
+    .filter((file) => file.path === 'SKILL.md' || file.path.endsWith('/SKILL.md'))
+    .sort((a, b) => a.path.split('/').length - b.path.split('/').length);
+  const texts = readBlobs(directory, documents.map((file) => file.oid));
   const folders = new Map();
   for (const file of documents) {
-    const name = frontmatter(texts.get(`${commit}:${file}`) ?? '').name?.toLowerCase();
-    if (name && !folders.has(name)) folders.set(name, path.posix.dirname(file).replace(/^\.$/, ''));
+    const name = frontmatter(texts.get(file.oid) ?? '').name?.toLowerCase();
+    if (name && !folders.has(name)) folders.set(name, path.posix.dirname(file.path).replace(/^\.$/, ''));
   }
   return folders;
 }
@@ -86,18 +96,21 @@ function copySkillFolders(directory, commit, base) {
 // Superpowers ships each skill as skills/<name>/SKILL.md.
 function pluginSkillFolders(files) {
   const folders = new Map();
-  for (const file of files) {
+  for (const { path: file } of files) {
     const name = /^skills\/([^/]+)\/SKILL\.md$/.exec(file)?.[1];
     if (name) folders.set(name, `skills/${name}`);
   }
   return folders;
 }
 
-// Compares one skill across two commits, reports it, and returns { changed, flagged }.
-function compareSkill(name, label, before, after, report) {
+// Compares one skill's trees across two commits, reports it, and returns { changed, flagged }.
+function compareSkill(directory, name, label, before, after, report) {
   if (before && isDeepStrictEqual(before, after)) return { changed: false, flagged: false };
   report.push(`${name} changed in ${label}`);
-  const findings = scanSkillChange(name, before, after);
+  const findings = scanSkillChange(name, before && skillTexts(directory, before), skillTexts(directory, after));
+  for (const [file, { mode }] of after) {
+    if (mode === '100755' && before?.get(file)?.mode !== '100755') findings.push(`${name}/${file}: is executable now`);
+  }
   report.push(...findings);
   return { changed: true, flagged: findings.length > 0 };
 }
@@ -109,8 +122,8 @@ function updateCopy(entry, resolveUrl, report) {
     const base = entry.path ?? '';
     const beforeFiles = listFiles(directory, entry.ref, base);
     const afterFiles = listFiles(directory, head, base);
-    const beforeFolders = copySkillFolders(directory, entry.ref, base);
-    const afterFolders = copySkillFolders(directory, head, base);
+    const beforeFolders = copySkillFolders(directory, beforeFiles);
+    const afterFolders = copySkillFolders(directory, afterFiles);
     let changed = false;
     let flagged = false;
     let missing = false;
@@ -122,9 +135,8 @@ function updateCopy(entry, resolveUrl, report) {
         continue;
       }
       const old = beforeFolders.get(name.toLowerCase());
-      const result = compareSkill(name, entry.repo,
-        old === undefined ? null : skillFiles(directory, entry.ref, beforeFiles, old),
-        skillFiles(directory, head, afterFiles, folder), report);
+      const result = compareSkill(directory, name, entry.repo,
+        old === undefined ? null : skillTree(beforeFiles, old), skillTree(afterFiles, folder), report);
       changed ||= result.changed;
       flagged ||= result.flagged;
     }
@@ -137,7 +149,7 @@ function updateCopy(entry, resolveUrl, report) {
   });
 }
 
-function updatePlugin(plugin, resolveUrl, report) {
+function updatePlugin(plugin, copied, resolveUrl, report) {
   const url = resolveUrl(plugin.plugin);
   const head = remoteHead(url);
   if (head === plugin.observed) return false;
@@ -155,15 +167,18 @@ function updatePlugin(plugin, resolveUrl, report) {
         continue;
       }
       const old = beforeFolders.get(name);
-      flagged = compareSkill(name, plugin.plugin,
-        old === undefined ? null : skillFiles(directory, plugin.observed, beforeFiles, old),
-        skillFiles(directory, head, afterFiles, folder), report).flagged || flagged;
+      flagged = compareSkill(directory, name, plugin.plugin,
+        old === undefined ? null : skillTree(beforeFiles, old), skillTree(afterFiles, folder), report).flagged || flagged;
     }
     for (const name of [...afterFolders.keys()].filter((name) => !plugin.skills.includes(name)).sort()) {
+      flagged = true;
+      if (copied.has(name)) {
+        report.push(`new upstream skill ${name} collides with a copied skill`);
+        continue;
+      }
       plugin.skills.push(name);
       plugin.disabled.push(name);
       report.push(`new upstream skill ${name} is turned off`);
-      flagged = true;
     }
     report.push(`${plugin.plugin} observed moves from ${plugin.observed} to ${head}`);
     plugin.observed = head;
@@ -180,7 +195,8 @@ export async function updateSources(sources, { resolveUrl }) {
     if (!Object.hasOwn(entry, 'repo') || entry.repo === reviewedSnapshotRepo) continue;
     flagged = updateCopy(entry, resolveUrl, report) || flagged;
   }
-  if (plugin) flagged = updatePlugin(plugin, resolveUrl, report) || flagged;
+  const copied = new Set(copies.flatMap((entry) => entry.skills));
+  if (plugin) flagged = updatePlugin(plugin, copied, resolveUrl, report) || flagged;
   return { sources: updated, report, flagged };
 }
 
