@@ -160,7 +160,20 @@ Restart active agents after adding skills. Use the host's skill loader or read a
 
 ### Skill files versus plugins
 
-This installation supplies selected skill files, including the seven local snapshots and all supporting files. It does not install Superpowers' native bootstrap hooks, Caveman's proxy/model routing, or Ponytail's UI extensions.
+NixKit delivers skills by two paths.
+
+- **Superpowers is a plugin.** `./install.sh --apply --plugins` installs or updates it for each selected agent as a linked plugin from the `nixkit` marketplace (`.claude-plugin/marketplace.json` for Claude Code, `.agents/plugins/marketplace.json` for Codex). It also writes the per-agent config that turns off any skill named in the `disabled` list of the plugin entry in `sources.json`.
+- **Every other skill is a pinned copy.** `./install.sh --apply --skills` installs the commit-pinned skills from `sources.json`.
+
+Pi has no plugin support, so Pi no longer receives the Superpowers skills. The other agents get them through the plugin.
+
+Plugin commands such as `claude plugin install` write to each agent's own home directory. `--prefix` moves skill, instruction and plugin config files only. If you pass `--skill` with a Superpowers skill name, the installer prints `<name> comes from the Superpowers plugin; use --plugins` on stderr and skips it.
+
+A daily GitHub workflow (`.github/workflows/update-skills.yml`) opens a pull request that moves the pins forward. A human reviews and merges it. Nothing changes on a machine until you rerun the installer.
+
+Run `node scripts/check-skills.mjs` to check the curation against `ownership.json`. CI runs it too.
+
+This installation does not install Caveman's proxy/model routing or Ponytail's UI extensions.
 
 Full native plugins remain an upstream option. Avoid installing the same skills through both routes. Some skills request subagents or interactive browser capabilities; use a documented sequential fallback when one exists, and report unsupported capabilities rather than pretending they ran. Matt's engineering skills also need `setup-matt-pocock-skills` once in each project where you use them.
 

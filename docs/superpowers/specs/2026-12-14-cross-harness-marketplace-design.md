@@ -141,7 +141,7 @@ The Nix OS refactor (Phase 0 plan, tracking issue its-nix/os#191) makes T3 Code 
 
 Changes:
 
-- The curated list and lock move from Nix OS `deploy/packs/packs.json` into NixKit `sources.json`. Nix OS reads it from a NixKit release.
+- The curated list moves from Nix OS `deploy/packs/packs.json` into NixKit `sources.json`. The installer's lock stays a local, git-ignored file. Nix OS reads it from a NixKit release.
 - The T3 host installs Superpowers as a plugin per harness, as on the Mac, and mounts the pinned skills through `deploy/packs`.
 - The `nix-master` skill and the factory rules live in NixKit.
 - Nix OS docs drop Paperclip.

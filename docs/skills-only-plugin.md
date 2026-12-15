@@ -29,6 +29,8 @@ codex plugin marketplace upgrade nixkit
 
 This marketplace entry points to `./` (the repository root), so it packages the committed `skills/` tree without duplication.
 
+The same marketplace also lists `superpowers`, sourced from `https://github.com/obra/superpowers.git`. Claude Code reads the matching entry in `.claude-plugin/marketplace.json` (`nixkit` from `./` and `superpowers` from the `obra/superpowers` GitHub repository). `./install.sh --apply --plugins` adds the marketplace and installs Superpowers for you.
+
 ## ChatGPT workspace GitHub sync
 
 If your ChatGPT workspace supports GitHub marketplace import, a workspace administrator can go to **Admin Console → Plugins → Add → Import marketplace**, enter `https://github.com/its-nix/kit`, leave **Path** empty, and select branch `main`. Authorize access to this private repository. Install/enable **NixKit** in the workspace.
