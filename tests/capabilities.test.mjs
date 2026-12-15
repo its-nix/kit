@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const repository = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const skillDirectory = path.join(repository, 'skills', 'capabilities');
 const catalog = JSON.parse(fs.readFileSync(path.join(skillDirectory, 'catalog.json'), 'utf8'));
-const sources = JSON.parse(fs.readFileSync(path.join(repository, 'sources.json'), 'utf8'));
+const sources = JSON.parse(fs.readFileSync(process.env.NIXKIT_TEST_SOURCES ?? path.join(repository, 'sources.json'), 'utf8'));
 const selectedSkills = new Set(sources.flatMap((source) => source.skills));
 const capabilityIds = catalog.capabilities.map(({ id }) => id);
 

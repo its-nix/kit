@@ -6,13 +6,13 @@ import { fileURLToPath } from 'node:url';
 import { validateSources } from '../install.mjs';
 
 const repository = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const sources = JSON.parse(fs.readFileSync(path.join(repository, 'sources.json'), 'utf8'));
+const sources = JSON.parse(fs.readFileSync(process.env.NIXKIT_TEST_SOURCES ?? path.join(repository, 'sources.json'), 'utf8'));
 const copies = sources.filter((source) => !source.plugin);
 const plugin = sources.find((source) => source.plugin);
 
 test('accepts one plugin entry', () => {
   const result = validateSources([...copies, plugin]);
-  assert.equal(result.plugin.skills.length, 15);
+  assert.deepEqual(result.plugin, plugin);
   assert.equal(result.copies.length, copies.length);
 });
 
