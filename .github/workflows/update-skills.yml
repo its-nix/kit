@@ -1,0 +1,51 @@
+name: Update skills
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update:
+    name: Move skill pins forward
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Set up Node.js
+        uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b # v4.0.3
+        with:
+          node-version: 24.22.1
+      - name: Check upstream skills
+        id: update
+        run: node scripts/update-skills.mjs
+      - name: Open a pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLAGGED: ${{ steps.update.outputs.flagged }}
+          REPORT: ${{ runner.temp }}/update-report.md
+        run: |
+          if git diff --quiet -- sources.json; then
+            echo "No skill pins moved."
+            exit 0
+          fi
+          branch="bot/update-skills-$(date -u +%Y-%m-%d)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -m "Move skill pins forward" -- sources.json
+          git push --force origin "HEAD:refs/heads/$branch"
+          # A rerun on the same day updates that day's pull request.
+          if gh pr view "$branch" > /dev/null 2>&1; then
+            gh pr edit "$branch" --body-file "$REPORT"
+          else
+            gh pr create --head "$branch" --title "Move skill pins forward" --body-file "$REPORT"
+          fi
+          if [ "$FLAGGED" = "true" ]; then
+            gh label create needs:review --force --color d93f0b --description "Needs a human review"
+            gh pr edit "$branch" --add-label needs:review
+          fi

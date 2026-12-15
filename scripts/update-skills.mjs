@@ -1,0 +1,244 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { validateSources } from '../install.mjs';
+import { frontmatter, scanSkillChange } from './check-skills.mjs';
+
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+// The its-nix/kit refs pin reviewed snapshots that skills/snapshots.json checks
+// against an immutable commit, so moving them would break that validation.
+const reviewedSnapshotRepo = 'its-nix/kit';
+const lineWidth = 100;
+
+function git(cwd, args, input) {
+  const result = spawnSync('git', args, { cwd, input, maxBuffer: 1 << 30 });
+  if (result.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${result.stderr.toString().trim()}`);
+  return result.stdout;
+}
+
+function remoteHead(url) {
+  const head = git(undefined, ['ls-remote', url, 'HEAD']).toString().split('\t')[0];
+  if (!/^[a-f0-9]{40}$/.test(head)) throw new Error(`No HEAD commit found at ${url}`);
+  return head;
+}
+
+// Fetches only the given commits into a throwaway repository and passes it to use().
+function withCommits(url, commits, use) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'nixkit-update-'));
+  try {
+    git(directory, ['init', '-q']);
+    git(directory, ['remote', 'add', 'origin', url]);
+    git(directory, ['fetch', '-q', '--depth', '1', 'origin', ...commits]);
+    return use(directory);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+// Reads "<commit>:<path>" blobs in one git process. Entries that are not blobs map to null.
+function readBlobs(directory, specs) {
+  const texts = new Map();
+  if (!specs.length) return texts;
+  const output = git(directory, ['cat-file', '--batch'], `${specs.join('\n')}\n`);
+  let offset = 0;
+  for (const spec of specs) {
+    const end = output.indexOf(10, offset);
+    const [, type, size] = output.subarray(offset, end).toString().split(' ');
+    offset = end + 1;
+    if (size === undefined) { texts.set(spec, null); continue; }
+    texts.set(spec, type === 'blob' ? output.subarray(offset, offset + Number(size)).toString('utf8') : null);
+    offset += Number(size) + 1;
+  }
+  return texts;
+}
+
+function listFiles(directory, commit, base) {
+  const args = ['ls-tree', '-r', '-z', '--name-only', commit];
+  if (base) args.push('--', base);
+  return git(directory, args).toString().split('\0').filter(Boolean);
+}
+
+function skillFiles(directory, commit, files, folder) {
+  const prefix = folder ? `${folder}/` : '';
+  const relative = files.filter((file) => file.startsWith(prefix)).map((file) => file.slice(prefix.length));
+  const texts = readBlobs(directory, relative.map((file) => `${commit}:${prefix}${file}`));
+  return new Map(relative.map((file) => [file, texts.get(`${commit}:${prefix}${file}`)]).filter(([, text]) => text !== null));
+}
+
+// Mirrors how the skills installer used by install.mjs selects a skill: the folder
+// below the entry path whose SKILL.md frontmatter name matches, the shallowest first.
+function copySkillFolders(directory, commit, base) {
+  const documents = listFiles(directory, commit, base)
+    .filter((file) => file === 'SKILL.md' || file.endsWith('/SKILL.md'))
+    .sort((a, b) => a.split('/').length - b.split('/').length);
+  const texts = readBlobs(directory, documents.map((file) => `${commit}:${file}`));
+  const folders = new Map();
+  for (const file of documents) {
+    const name = frontmatter(texts.get(`${commit}:${file}`) ?? '').name?.toLowerCase();
+    if (name && !folders.has(name)) folders.set(name, path.posix.dirname(file).replace(/^\.$/, ''));
+  }
+  return folders;
+}
+
+// Superpowers ships each skill as skills/<name>/SKILL.md.
+function pluginSkillFolders(files) {
+  const folders = new Map();
+  for (const file of files) {
+    const name = /^skills\/([^/]+)\/SKILL\.md$/.exec(file)?.[1];
+    if (name) folders.set(name, `skills/${name}`);
+  }
+  return folders;
+}
+
+// Compares one skill across two commits, reports it, and returns { changed, flagged }.
+function compareSkill(name, label, before, after, report) {
+  if (before && isDeepStrictEqual(before, after)) return { changed: false, flagged: false };
+  report.push(`${name} changed in ${label}`);
+  const findings = scanSkillChange(name, before, after);
+  report.push(...findings);
+  return { changed: true, flagged: findings.length > 0 };
+}
+
+function updateCopy(entry, resolveUrl, report) {
+  const head = remoteHead(resolveUrl(entry.repo));
+  if (head === entry.ref) return false;
+  return withCommits(resolveUrl(entry.repo), [entry.ref, head], (directory) => {
+    const base = entry.path ?? '';
+    const beforeFiles = listFiles(directory, entry.ref, base);
+    const afterFiles = listFiles(directory, head, base);
+    const beforeFolders = copySkillFolders(directory, entry.ref, base);
+    const afterFolders = copySkillFolders(directory, head, base);
+    let changed = false;
+    let flagged = false;
+    let missing = false;
+    for (const name of entry.skills) {
+      const folder = afterFolders.get(name.toLowerCase());
+      if (folder === undefined) {
+        report.push(`${name} no longer exists in ${entry.repo}`);
+        missing = flagged = true;
+        continue;
+      }
+      const old = beforeFolders.get(name.toLowerCase());
+      const result = compareSkill(name, entry.repo,
+        old === undefined ? null : skillFiles(directory, entry.ref, beforeFiles, old),
+        skillFiles(directory, head, afterFiles, folder), report);
+      changed ||= result.changed;
+      flagged ||= result.flagged;
+    }
+    if (changed && missing) report.push(`${entry.repo} keeps ref ${entry.ref} because a listed skill is missing`);
+    else if (changed) {
+      report.push(`${entry.repo} moves from ${entry.ref} to ${head}`);
+      entry.ref = head;
+    }
+    return flagged;
+  });
+}
+
+function updatePlugin(plugin, resolveUrl, report) {
+  const url = resolveUrl(plugin.plugin);
+  const head = remoteHead(url);
+  if (head === plugin.observed) return false;
+  return withCommits(url, [plugin.observed, head], (directory) => {
+    const beforeFiles = listFiles(directory, plugin.observed, 'skills');
+    const afterFiles = listFiles(directory, head, 'skills');
+    const beforeFolders = pluginSkillFolders(beforeFiles);
+    const afterFolders = pluginSkillFolders(afterFiles);
+    let flagged = false;
+    for (const name of plugin.skills) {
+      const folder = afterFolders.get(name);
+      if (folder === undefined) {
+        report.push(`${name} no longer exists in ${plugin.plugin}`);
+        flagged = true;
+        continue;
+      }
+      const old = beforeFolders.get(name);
+      flagged = compareSkill(name, plugin.plugin,
+        old === undefined ? null : skillFiles(directory, plugin.observed, beforeFiles, old),
+        skillFiles(directory, head, afterFiles, folder), report).flagged || flagged;
+    }
+    for (const name of [...afterFolders.keys()].filter((name) => !plugin.skills.includes(name)).sort()) {
+      plugin.skills.push(name);
+      plugin.disabled.push(name);
+      report.push(`new upstream skill ${name} is turned off`);
+      flagged = true;
+    }
+    report.push(`${plugin.plugin} observed moves from ${plugin.observed} to ${head}`);
+    plugin.observed = head;
+    return flagged;
+  });
+}
+
+export async function updateSources(sources, { resolveUrl }) {
+  const updated = structuredClone(sources);
+  const { copies, plugin } = validateSources(updated);
+  const report = [];
+  let flagged = false;
+  for (const entry of copies) {
+    if (!Object.hasOwn(entry, 'repo') || entry.repo === reviewedSnapshotRepo) continue;
+    flagged = updateCopy(entry, resolveUrl, report) || flagged;
+  }
+  if (plugin) flagged = updatePlugin(plugin, resolveUrl, report) || flagged;
+  return { sources: updated, report, flagged };
+}
+
+function renderValue(value, indent, key) {
+  if (!Array.isArray(value)) return JSON.stringify(value);
+  const items = value.map((item) => JSON.stringify(item));
+  const inline = `[${items.join(', ')}]`;
+  if (`${indent}"${key}": ${inline},`.length <= lineWidth) return inline;
+  const inner = `${indent}  `;
+  const lines = [];
+  let line = '';
+  items.forEach((item, index) => {
+    const piece = index < items.length - 1 ? `${item},` : item;
+    if (line && `${inner}${line} ${piece}`.length > lineWidth) { lines.push(line); line = piece; }
+    else line = line ? `${line} ${piece}` : piece;
+  });
+  lines.push(line);
+  return `[\n${lines.map((text) => `${inner}${text}`).join('\n')}\n${indent}]`;
+}
+
+// Rewrites only the values that changed so the hand-wrapped layout of sources.json survives.
+export function renderSources(text, sources) {
+  const original = JSON.parse(text);
+  const objects = [...text.matchAll(/\{[^{}]*\}/g)];
+  if (objects.length !== original.length || original.length !== sources.length) throw new Error('sources.json entries cannot change in number.');
+  let output = text;
+  for (let index = objects.length - 1; index >= 0; index -= 1) {
+    const before = original[index];
+    const after = sources[index];
+    if (isDeepStrictEqual(before, after)) continue;
+    if (!isDeepStrictEqual(Object.keys(before), Object.keys(after))) throw new Error('sources.json entries cannot change their keys.');
+    let body = objects[index][0];
+    for (const key of Object.keys(after)) {
+      if (isDeepStrictEqual(before[key], after[key])) continue;
+      body = body.replace(new RegExp(`^( *)"${key}": (\\[[^\\]]*\\]|"[^"]*")`, 'm'),
+        (_, indent) => `${indent}"${key}": ${renderValue(after[key], indent, key)}`);
+    }
+    output = output.slice(0, objects[index].index) + body + output.slice(objects[index].index + objects[index][0].length);
+  }
+  if (!isDeepStrictEqual(JSON.parse(output), sources)) throw new Error('Rendering sources.json lost a change.');
+  return output;
+}
+
+async function main() {
+  const sourcesPath = path.join(root, 'sources.json');
+  const text = fs.readFileSync(sourcesPath, 'utf8');
+  const { sources, report, flagged } = await updateSources(JSON.parse(text), {
+    resolveUrl: (repo) => `https://github.com/${repo}.git`,
+  });
+  const rendered = renderSources(text, sources);
+  if (rendered !== text) fs.writeFileSync(sourcesPath, rendered);
+  const reportPath = path.join(process.env.RUNNER_TEMP || root, 'update-report.md');
+  const body = [...(report.length ? report : ['No listed skill changed upstream.']), `flagged: ${flagged}`].join('\n');
+  fs.writeFileSync(reportPath, `${body}\n`);
+  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `flagged=${flagged}\n`);
+  console.log(body);
+}
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
+  main().catch((error) => { console.error(`Error: ${error.message}`); process.exitCode = 1; });
+}

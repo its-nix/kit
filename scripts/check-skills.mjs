@@ -33,7 +33,7 @@ const invisible = /[​-‍⁠﻿‪-‮⁦-⁩]/u;
 const links = (text) => new Set((text.match(/https?:\/\/[^\s)>"'\]]+/g) ?? []).map((link) => link.replace(/[.,;:!?]+$/, '')));
 const words = (text) => text.split(/\s+/).filter(Boolean).length;
 
-function frontmatter(text) {
+export function frontmatter(text) {
   const block = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text.replace(/^﻿/, ''))?.[1];
   if (block === undefined) return {};
   const field = (key) => new RegExp(`^${key}:[ \\t]*(.*)$`, 'm').exec(block)?.[1].trim().replace(/^(["'])(.*)\1$/, '$2');
