@@ -142,3 +142,75 @@ test('opencode: an object plugin entry counts as listed', () => {
   const entry = { package: 'superpowers@git+https://github.com/obra/superpowers.git' };
   assert.deepEqual(JSON.parse(render('opencode', JSON.stringify({ plugins: [entry] })).text).plugins, [entry]);
 });
+
+const refused = {
+  grok: {
+    'a spaced, quoted table': '[ "skills" ]\nx = 1\n',
+    'a table with a comment': '[skills] # mine\nx = 1\n',
+    'a dotted root key': 'skills.disabled = ["mine"]\n',
+    'an inline root table': 'skills = { disabled = ["mine"] }\n',
+  },
+  codex: {
+    'an inline root table': 'skills = { config = [] }\n',
+    'a dotted root key': '"skills".config = []\n',
+    'a table that may hold config': '[skills]\nconfig = []\n',
+    'a config table': '[skills.config]\nx = 1\n',
+  },
+  hermes: {
+    'a quoted key': '"skills":\n  a: 1\n',
+    'a spaced key': "'skills' : {}\n",
+    'a flow mapping at the root': '{model: gpt-5}\n',
+    'an indented root mapping': '  model: gpt-5\n',
+    'a document end marker': 'model: gpt-5\n...\n',
+  },
+};
+for (const [agent, inputs] of Object.entries(refused)) {
+  for (const [label, current] of Object.entries(inputs)) {
+    test(`${agent}: refuses ${label}`, () => {
+      assert.throws(() => render(agent, current), (error) => error.message.includes(cases[agent].file) && /by hand/.test(error.message));
+    });
+  }
+}
+
+test('keys named skills inside other tables do not block the writer', () => {
+  for (const agent of ['codex', 'grok']) {
+    const current = '[features]\nskills = true\n';
+    assert.equal(render(agent, current).text, `${current}\n${cases[agent].absent}`);
+  }
+  const current = '[[skills.config]]\nname = "mine"\nenabled = false\n\n[skills.bundled]\nenabled = true\n';
+  assert.equal(render('codex', current).text, `${current}\n${cases.codex.absent}`);
+});
+
+test('marker text that NixKit did not write is never removed', () => {
+  const start = '# >>> nixkit superpowers'; const end = '# <<< nixkit superpowers';
+  const foreign = {
+    'inside a multiline string': `notes = """\n${start}\n[skills]\ndisabled = []\n${end}\n"""\n`,
+    'around user content': `${start}\nkeep = "me"\n${end}\n`,
+    'within a longer line': `a = "${start}"\nkeep = 1\nb = "${end}"\n`,
+  };
+  for (const agent of ['codex', 'grok', 'hermes']) {
+    for (const [label, current] of Object.entries(foreign)) {
+      assert.throws(() => render(agent, current), /by hand/, `${agent}: ${label}`);
+    }
+  }
+});
+
+test('opencode: writes to the config file the caller found', () => {
+  const opencodeFile = `${prefix}/.config/opencode/opencode.jsonc`;
+  assert.equal(renderHarnessConfig('opencode', '{}', plugin, prefix, { opencodeFile }).file, opencodeFile);
+  assert.throws(() => renderHarnessConfig('opencode', '{ // c\n}', plugin, prefix, { opencodeFile }), /opencode\.jsonc has comments/);
+});
+
+test('a hand-merged disabled list that already names every skill needs no block', () => {
+  const merged = {
+    hermes: ['skills:\n  disabled: [mine, "superpowers:writing-skills"]\n', 'skills:\n  disabled:\n    - superpowers:writing-skills\n    - mine\n'],
+    grok: ['[skills]\ndisabled = [\n  "writing-skills",\n  "superpowers:writing-skills",\n]\n'],
+  };
+  for (const [agent, inputs] of Object.entries(merged)) {
+    for (const current of inputs) assert.equal(render(agent, current).text, current);
+  }
+  // With nothing turned off there is nothing to write into the user's own table.
+  const own = 'skills:\n  external_dirs: []\n';
+  assert.equal(render('hermes', own, { ...plugin, disabled: [] }).text, own);
+  assert.throws(() => render('hermes', 'skills:\n  # disabled: [superpowers:writing-skills]\n  a: 1\n'), /by hand/);
+});

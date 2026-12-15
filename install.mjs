@@ -1021,13 +1021,22 @@ const fileJson = (file) => {
   try { return JSON.parse(fileText(file)); } catch { return null; }
 };
 
+// OpenCode reads opencode.json and opencode.jsonc; write to the one in use, never to a second file.
+function opencodeConfig() {
+  const json = path.join(options.prefix, '.config/opencode/opencode.json');
+  const jsonc = `${json}c`;
+  if (lstat(json) && lstat(jsonc)) fail(`${json} and ${jsonc} both exist; merge them into one file by hand.`);
+  return lstat(jsonc) ? jsonc : json;
+}
+
 // Whether each agent already has the Superpowers plugin, read from files only.
 const pluginInstalled = {
   'claude-code': () => Object.hasOwn(fileJson(path.join(claudeDirectory(), 'settings.json'))?.enabledPlugins ?? {}, 'superpowers@nixkit'),
   codex: () => /^\[plugins\."superpowers@nixkit"\]\s*$/m.test(prefixText('.codex/config.toml') ?? ''),
   opencode: () => {
-    const plugins = fileJson(path.join(options.prefix, '.config/opencode/opencode.json'))?.plugins;
-    return Array.isArray(plugins) && plugins.some((entry) => String(opencodePluginName(entry) ?? '').startsWith('superpowers@'));
+    const plugins = ['opencode.json', 'opencode.jsonc']
+      .flatMap((name) => fileJson(path.join(options.prefix, '.config/opencode', name))?.plugins ?? []);
+    return plugins.some((entry) => String(opencodePluginName(entry) ?? '').startsWith('superpowers@'));
   },
   // `grok plugin install` adds the plugin's name or ID to [plugins] enabled.
   grok: () => {
@@ -1095,7 +1104,10 @@ function readHarnessConfig(file) {
 // Returns the agent's config file and its new text, or null when it needs no change.
 function pendingHarnessConfig(agent, plugin) {
   // Rendering from an empty config only names the agent's config file.
-  const settings = agent === 'claude-code' ? { claudeDir: claudeDirectory() } : {};
+  const settings = {
+    ...(agent === 'claude-code' && { claudeDir: claudeDirectory() }),
+    ...(agent === 'opencode' && { opencodeFile: opencodeConfig() }),
+  };
   const file = renderHarnessConfig(agent, null, plugin, options.prefix, settings)?.file;
   if (!file) return null;
   const current = readHarnessConfig(file);

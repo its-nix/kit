@@ -1743,3 +1743,28 @@ test('--plugins detects an OpenCode plugin listed as an object', (t) => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /^run: opencode plugin update superpowers$/m);
 });
+
+test('--plugins uses an existing opencode.jsonc and refuses two OpenCode configs', (t) => {
+  const f = pluginFixture(t);
+  const directory = path.join(f.prefix, '.config/opencode');
+  fs.mkdirSync(directory, { recursive: true });
+  const jsonc = path.join(directory, 'opencode.jsonc'); const json = path.join(directory, 'opencode.json');
+  fs.writeFileSync(jsonc, '{"theme":"dark"}\n');
+  const run = () => f.echo(['--plugins', '--apply', '--agent', 'opencode', '--prefix', f.prefix]);
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.existsSync(json), false);
+  const config = JSON.parse(fs.readFileSync(jsonc, 'utf8'));
+  assert.equal(config.theme, 'dark');
+  assert.equal(config.permissions[0].resource, 'writing-plans');
+  assert.match(run().stdout, /^run: opencode plugin update superpowers$/m);
+  fs.writeFileSync(json, '{}\n');
+  const both = run();
+  assert.notEqual(both.status, 0);
+  assert.match(both.stderr, /opencode: .*opencode\.json and .*opencode\.jsonc both exist/);
+  fs.rmSync(json); fs.writeFileSync(jsonc, '{ // mine\n}\n');
+  const commented = run();
+  assert.notEqual(commented.status, 0);
+  assert.match(commented.stderr, /opencode\.jsonc has comments/);
+  assert.equal(fs.existsSync(json), false);
+});
