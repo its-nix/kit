@@ -1169,7 +1169,7 @@ function installPlugins(plugin) {
   }
 }
 
-const skillNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+export const skillNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 export function validateSources(sources) {
   const isPlugin = (source) => source && typeof source === 'object' && Object.hasOwn(source, 'plugin');

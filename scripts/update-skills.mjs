@@ -4,7 +4,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { validateSources } from '../install.mjs';
+import { skillNamePattern, validateSources } from '../install.mjs';
 import { frontmatter, scanSkillChange } from './check-skills.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -142,11 +142,22 @@ function updateCopy(entry, resolveUrl, report) {
     }
     if (changed && missing) report.push(`${entry.repo} keeps ref ${entry.ref} because a listed skill is missing`);
     else if (changed) {
-      report.push(`${entry.repo} moves from ${entry.ref} to ${head}`);
+      report.push(`${entry.repo} moves from ${entry.ref} to ${head}`, compareLink(entry.repo, entry.ref, head));
       entry.ref = head;
     }
     return flagged;
   });
+}
+
+const compareLink = (repo, from, to) => `https://github.com/${repo}/compare/${from}...${to}`;
+
+// Paths outside skills/ that were added, removed or changed; the plugin also ships hooks and code.
+function changedOutsideSkills(directory, from, to) {
+  const outside = (commit) => new Map(listFiles(directory, commit).filter((file) => !file.path.startsWith('skills/'))
+    .map((file) => [file.path, `${file.mode} ${file.oid}`]));
+  const before = outside(from);
+  const after = outside(to);
+  return [...new Set([...before.keys(), ...after.keys()])].filter((file) => before.get(file) !== after.get(file)).sort();
 }
 
 function updatePlugin(plugin, copied, resolveUrl, report) {
@@ -159,6 +170,11 @@ function updatePlugin(plugin, copied, resolveUrl, report) {
     const beforeFolders = pluginSkillFolders(beforeFiles);
     const afterFolders = pluginSkillFolders(afterFiles);
     let flagged = false;
+    const short = plugin.plugin.split('/').pop();
+    for (const file of changedOutsideSkills(directory, plugin.observed, head)) {
+      report.push(`${short}: ${file} changed outside skills/`);
+      flagged = true;
+    }
     for (const name of plugin.skills) {
       const folder = afterFolders.get(name);
       if (folder === undefined) {
@@ -172,6 +188,10 @@ function updatePlugin(plugin, copied, resolveUrl, report) {
     }
     for (const name of [...afterFolders.keys()].filter((name) => !plugin.skills.includes(name)).sort()) {
       flagged = true;
+      if (!skillNamePattern.test(name)) {
+        report.push(`new upstream skill folder ${name} has an invalid name`);
+        continue;
+      }
       if (copied.has(name)) {
         report.push(`new upstream skill ${name} collides with a copied skill`);
         continue;
@@ -180,7 +200,7 @@ function updatePlugin(plugin, copied, resolveUrl, report) {
       plugin.disabled.push(name);
       report.push(`new upstream skill ${name} is turned off`);
     }
-    report.push(`${plugin.plugin} observed moves from ${plugin.observed} to ${head}`);
+    report.push(`${plugin.plugin} observed moves from ${plugin.observed} to ${head}`, compareLink(plugin.plugin, plugin.observed, head));
     plugin.observed = head;
     return flagged;
   });

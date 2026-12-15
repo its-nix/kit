@@ -29,7 +29,7 @@ export function checkCuration(sources, ownership) {
   return findings;
 }
 
-const invisible = /[​-‍⁠﻿‪-‮⁦-⁩]/u;
+const invisible = /[\u200B-\u200F\u2060-\u2064\uFEFF\u202A-\u202E\u2066-\u2069]/u;
 const links = (text) => new Set((text.match(/https?:\/\/[^\s)>"'\]]+/g) ?? []).map((link) => link.replace(/[.,;:!?]+$/, '')));
 const words = (text) => text.split(/\s+/).filter(Boolean).length;
 
@@ -47,7 +47,10 @@ export function scanSkillChange(name, before, after) {
     if (invisible.test(text)) findings.push(`${name}/${file}: contains an invisible or bidirectional control character`);
     const known = links(previous ?? '');
     for (const link of links(text)) if (!known.has(link)) findings.push(`${name}/${file}: new link ${link}`);
-    if (previous === undefined && !file.endsWith('.md')) findings.push(`${name}/${file}: new non-Markdown file`);
+    if (!file.endsWith('.md')) {
+      if (previous === undefined) findings.push(`${name}/${file}: new non-Markdown file`);
+      else if (previous !== text) findings.push(`${name}/${file}: script changed`);
+    }
   }
   const skill = after.get('SKILL.md');
   if (skill !== undefined) {

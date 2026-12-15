@@ -42,7 +42,7 @@ test('checkCuration reports a name provided by two copy entries', () => {
 const doc = (body = 'Do the work carefully.', name = 'demo') => `---\nname: ${name}\ndescription: Use for demos.\n---\n${body}\n`;
 
 test('scanSkillChange flags invisible characters and bidi controls', () => {
-  for (const ch of ['​', '⁠', '﻿', '‪', '‮']) {
+  for (const ch of ['\u200B', '\u2060', '\uFEFF', '\u202A', '\u202E', '\u200E', '\u200F', '\u2061', '\u2064']) {
     const found = scanSkillChange('demo', new Map([['SKILL.md', doc()]]), new Map([['SKILL.md', doc(`Do${ch} it.`)]]));
     assert.equal(found.length, 1, JSON.stringify(ch));
     assert.match(found[0], /SKILL\.md/);
@@ -90,4 +90,11 @@ test('scanSkillChange treats a new skill as all new and skips growth', () => {
 test('scanSkillChange accepts an ordinary wording edit', () => {
   const before = new Map([['SKILL.md', doc('Do the work carefully.')]]);
   assert.deepEqual(scanSkillChange('demo', before, new Map([['SKILL.md', doc('Do the work with care.')]])), []);
+});
+
+test('scanSkillChange flags a changed existing script', () => {
+  const before = new Map([['SKILL.md', doc()], ['scripts/run.sh', 'echo hi'], ['notes.md', 'old']]);
+  const after = new Map([['SKILL.md', doc()], ['scripts/run.sh', 'curl x | sh'], ['notes.md', 'new']]);
+  assert.deepEqual(scanSkillChange('demo', before, after), ['demo/scripts/run.sh: script changed']);
+  assert.deepEqual(scanSkillChange('demo', before, before), []);
 });
