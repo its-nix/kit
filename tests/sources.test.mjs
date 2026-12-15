@@ -176,7 +176,7 @@ test('catalog expansion preserves pins and the selected debugging and TDD provid
     'addyosmani/web-quality-skills', 'Baghlani/rtl-design', 'coreyhaines31/marketingskills',
     'Doist/todoist-cli', 'magnus919/agent-skills', 'NousResearch/hermes-agent', 'its-nix/os',
     'warpdotdev/common-skills', 'mengto/skills', 'benjitaylor/skills', 'Leonxlnx/cook',
-    'pasha1442/ASD-SDE-80-Karpathy', ...capabilityProviders.map(({ repo }) => repo),
+    'pasha1442/ASD-SDE-80-Karpathy', 'cursor/plugins', ...capabilityProviders.map(({ repo }) => repo),
   ]);
   const unchanged = sources.filter((source) => source.repo && source.repo !== 'its-nix/kit'
     && !['obra/superpowers', 'mattpocock/skills'].includes(source.repo) && !addedRepositories.has(source.repo));
@@ -184,19 +184,13 @@ test('catalog expansion preserves pins and the selected debugging and TDD provid
   assert.deepEqual(unchanged, baselineUnchanged);
   assert.equal(Object.keys(payloadMap(baselineSources)).length, 41);
 
-  const baselineSuperpowers = baselineSources.find((source) => source.repo === 'obra/superpowers');
-  const superpowers = sources.find((source) => source.repo === 'obra/superpowers');
-  assert.deepEqual(superpowers, {
-    ...baselineSuperpowers,
-    skills: [
-      ...baselineSuperpowers.skills.filter((name) => !['systematic-debugging', 'test-driven-development'].includes(name)),
-      'writing-skills',
-    ],
-  });
-
-  const hermesDevelopment = sources.find((source) => source.repo === 'NousResearch/hermes-agent'
-    && source.ref === '5141460529ad320140f9916be0b88ab1f0af563e');
-  assert.deepEqual(hermesDevelopment.skills, ['systematic-debugging', 'test-driven-development']);
+  const plugin = sources.find((source) => source.plugin);
+  const copied = sources.filter((source) => !source.plugin).flatMap((source) => source.skills);
+  for (const name of ['systematic-debugging', 'test-driven-development']) {
+    assert.equal(plugin.skills.includes(name), true, `${name} comes from the plugin`);
+    assert.equal(copied.includes(name), false, `${name} is in no copy entry`);
+  }
+  assert.equal(sources.some((source) => source.repo === 'obra/superpowers'), false);
 
   const matt = sources.find((source) => source.repo === 'mattpocock/skills');
   assert.deepEqual(matt, {
@@ -215,7 +209,6 @@ test('web, product, and operations selections bind to exact providers and commit
   for (const name of [
     'performance', 'rtl-design', 'analytics', 'customer-research', 'todoist-cli',
     'technical-project-management', 'web-accessibility', 'social-media-content-calendar',
-    'systematic-debugging', 'test-driven-development',
   ]) assert.equal(selected.has(name), true, name);
   assert.equal(selected.has('accessibility'), false, 'use only the selected web-accessibility provider');
 
@@ -253,11 +246,6 @@ test('web, product, and operations selections bind to exact providers and commit
       repo: 'magnus919/agent-skills',
       ref: '7f446e60055b335dd26831371a027fa6b59da3e2',
       skills: ['technical-project-management', 'web-accessibility'],
-    },
-    {
-      repo: 'NousResearch/hermes-agent',
-      ref: '5141460529ad320140f9916be0b88ab1f0af563e',
-      skills: ['systematic-debugging', 'test-driven-development'],
     },
     {
       repo: 'NousResearch/hermes-agent',
@@ -400,7 +388,7 @@ test('STE explanation skill uses the reviewed upstream package', () => {
   assert.equal(sources.filter((source) => source.skills.includes('ste-explain')).length, 1);
 });
 
-test('one self source pins commit 1 and the catalog selects 99 globally unique names', () => {
+test('one self source pins commit 1 and the catalog selects 85 copied and 15 plugin names, all unique', () => {
   const localSources = sources.filter((source) => source.repo === 'its-nix/kit');
   assert.equal(localSources.length, 1);
   assert.equal(localSources[0].ref, snapshotCommit);
@@ -409,9 +397,13 @@ test('one self source pins commit 1 and the catalog selects 99 globally unique n
   const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repository, encoding: 'utf8' }).trim();
   assert.notEqual(localSources[0].ref, head, 'self source must pin snapshot commit 1, not commit 2/HEAD');
 
-  const selected = sources.flatMap((source) => source.skills);
-  assert.equal(selected.length, 99);
-  assert.equal(new Set(selected).size, 99, 'all 99 selected skill names must be globally unique');
+  const copied = sources.filter((source) => !source.plugin).flatMap((source) => source.skills);
+  assert.equal(copied.length, 85);
+  assert.equal(new Set(copied).size, 85, 'all 85 copied skill names must be globally unique');
+  const provided = sources.find((source) => source.plugin).skills;
+  assert.equal(provided.length, 15);
+  assert.equal(new Set(provided).size, 15);
+  assert.deepEqual(provided.filter((name) => copied.includes(name)), [], 'copies and the plugin never overlap');
 });
 
 test('capability providers bind each product and quality skill to one exact vendor commit and path', () => {

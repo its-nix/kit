@@ -985,20 +985,19 @@ function instructionPath(agent) {
   return locations[agent] ? path.join(options.prefix, locations[agent]) : null;
 }
 
-function main() {
-  if (!parse(process.argv.slice(2))) return;
-  if (Number(process.versions.node.split('.')[0]) < 24) fail('Node.js 24 or newer is required.');
-  if (options.skills || options.instructions) initializeDestinationPrefix();
-  let sources;
-  try { sources = JSON.parse(fs.readFileSync(path.join(root, 'sources.json'), 'utf8')); }
-  catch (error) { fail(`Invalid sources.json: ${error.message}`); }
-  if (!Array.isArray(sources)) fail('sources.json must contain an array.');
-  for (const source of sources) {
+const skillNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+export function validateSources(sources) {
+  const isPlugin = (source) => source && typeof source === 'object' && Object.hasOwn(source, 'plugin');
+  const copies = sources.filter((source) => !isPlugin(source));
+  const plugins = sources.filter(isPlugin);
+  if (plugins.length > 1) fail('sources.json may have only one plugin entry.');
+  for (const source of copies) {
     const github = exactKeys(source, ['repo', 'ref', 'skills']) || exactKeys(source, ['repo', 'ref', 'path', 'skills']);
     const local = exactKeys(source, ['local', 'skills']);
     if (!github && !local) fail('Each source must be exactly {repo,ref,skills}, {repo,ref,path,skills}, or {local,skills}.');
     if (!Array.isArray(source.skills) || source.skills.length === 0
-        || !source.skills.every((name) => typeof name === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name))) fail('Invalid skill name in sources.json');
+        || !source.skills.every((name) => typeof name === 'string' && skillNamePattern.test(name))) fail('Invalid skill name in sources.json');
     if (github && (!/^[\w.-]+\/[\w.-]+$/.test(source.repo) || !/^[a-f0-9]{40}$/.test(source.ref)
         || (Object.hasOwn(source, 'path') && !validRepositoryPath(source.path)))) fail('Each GitHub source needs a repository, full commit SHA, and optional normalized repository path.');
     if (local) {
@@ -1010,6 +1009,37 @@ function main() {
       for (const name of source.skills) validateLocalSkillTree(path.join(localRoot, name), name);
     }
   }
+  let plugin = null;
+  if (plugins.length) {
+    plugin = plugins[0];
+    if (!exactKeys(plugin, ['plugin', 'skills', 'disabled', 'observed'])) fail('The plugin entry must be exactly {plugin,skills,disabled,observed}.');
+    if (plugin.plugin !== 'obra/superpowers') fail(`Unsupported plugin: ${plugin.plugin}`);
+    for (const key of ['skills', 'disabled']) {
+      if (!Array.isArray(plugin[key]) || !plugin[key].every((name) => typeof name === 'string' && skillNamePattern.test(name))) fail(`Invalid ${key} names in the plugin entry.`);
+    }
+    if (plugin.skills.length === 0 || plugin.skills.length !== new Set(plugin.skills).size) fail('Plugin skills must be a non-empty list of unique names.');
+    for (const name of plugin.disabled) if (!plugin.skills.includes(name)) fail(`The disabled skill ${name} is not in skills.`);
+    if (plugin.disabled.length !== new Set(plugin.disabled).size) fail('Duplicate disabled skill in the plugin entry.');
+    if (typeof plugin.observed !== 'string' || !/^[a-f0-9]{40}$/.test(plugin.observed)) fail('The plugin observed must be a 40-character commit.');
+    const copied = new Set(copies.flatMap((source) => source.skills));
+    for (const name of plugin.skills) if (copied.has(name)) fail(`Skill ${name} is provided by both a copy entry and the plugin.`);
+  }
+  return { copies, plugin };
+}
+
+function main() {
+  if (!parse(process.argv.slice(2))) return;
+  if (Number(process.versions.node.split('.')[0]) < 24) fail('Node.js 24 or newer is required.');
+  if (options.skills || options.instructions) initializeDestinationPrefix();
+  let sources;
+  try { sources = JSON.parse(fs.readFileSync(path.join(root, 'sources.json'), 'utf8')); }
+  catch (error) { fail(`Invalid sources.json: ${error.message}`); }
+  if (!Array.isArray(sources)) fail('sources.json must contain an array.');
+  const validated = validateSources(sources);
+  sources = validated.copies;
+  // Plugin skills install through the plugin, so copy installs skip those selectors.
+  const pluginNames = new Set(validated.plugin?.skills ?? []);
+  const copySelected = options.selectedSkills.filter((name) => !pluginNames.has(name));
   const reviewed = readReviewedSnapshots(sources);
   for (const name of reviewed.names) {
     validateReviewedSnapshot(path.join(root, 'skills', name), name, reviewed, { pathRoot: root });
@@ -1018,9 +1048,9 @@ function main() {
   if (allNames.length !== new Set(allNames).size) fail('Duplicate skill name in sources.json');
   for (const name of options.selectedSkills) if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) fail(`Malformed skill selector: ${name}`);
   if (options.selectedSkills.length !== new Set(options.selectedSkills).size) fail('Duplicate --skill selector.');
-  const unknown = options.selectedSkills.filter((name) => !allNames.includes(name));
+  const unknown = copySelected.filter((name) => !allNames.includes(name));
   if (unknown.length) fail(`Unknown skill: ${unknown.join(', ')}`);
-  const names = options.selectedSkills.length ? options.selectedSkills : allNames;
+  const names = options.selectedSkills.length ? copySelected : allNames;
   const selectedSet = new Set(names);
   const selectedSources = sources.map((source) => ({ ...source, skills: source.skills.filter((name) => selectedSet.has(name)) })).filter((source) => source.skills.length);
   const sourceBySkill = new Map(sources.flatMap((source) => source.skills.map((name) => [name, source])));
