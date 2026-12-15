@@ -91,7 +91,8 @@ function fixture(t, {
   function run(args = [], environment = {}) {
     return spawnSync(process.execPath, [path.join(root, 'install.mjs'), ...selectSkills(args)], {
       cwd: root, encoding: 'utf8',
-      env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, HARNESS_TEST_LOG: log, ...environment },
+      // The caller's own Claude config dir must not leak into fixture runs.
+      env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, HARNESS_TEST_LOG: log, CLAUDE_CONFIG_DIR: undefined, ...environment },
     });
   }
   function runWithUmask(args, mask) {
@@ -1480,9 +1481,12 @@ function pluginFixture(t) {
     fs.symlinkSync(cached, link);
     return link;
   };
-  const echo = (args) => f.run(args, { NIXKIT_PLUGIN_RUNNER: 'echo' });
+  const echo = (args, environment = {}) => f.run(args, { NIXKIT_PLUGIN_RUNNER: 'echo', ...environment });
   return { ...f, cached, lockEntries, linkRetired, echo };
 }
+
+// Every agent that reads ~/.agents/skills.
+const sharedReaders = ['codex', 'opencode', 'pi', 'grok'].flatMap((agent) => ['--agent', agent]);
 
 function treeSnapshot(directory) {
   const entries = [];
@@ -1504,7 +1508,7 @@ test('--plugins dry run prints commands and config files and writes nothing', (t
   fs.mkdirSync(path.join(f.prefix, '.codex'));
   fs.writeFileSync(path.join(f.prefix, '.codex/config.toml'), 'model = "gpt-5"\n');
   const before = treeSnapshot(f.prefix); const lockBefore = f.lockEntries();
-  const result = f.run(['--plugins', '--agent', 'codex', '--prefix', f.prefix]);
+  const result = f.run(['--plugins', ...sharedReaders, '--prefix', f.prefix]);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Preview only/);
   assert.match(result.stdout, /^run: codex plugin marketplace add its-nix\/kit$/m);
@@ -1520,7 +1524,7 @@ test('--plugins --apply removes NixKit links to retired Superpowers copies', (t)
   const f = pluginFixture(t);
   const link = f.linkRetired();
   const claudeLink = f.linkRetired('.claude/skills');
-  const result = f.echo(['--plugins', '--apply', '--agent', 'codex', '--agent', 'claude-code', '--prefix', f.prefix]);
+  const result = f.echo(['--plugins', '--apply', ...sharedReaders, '--agent', 'claude-code', '--prefix', f.prefix]);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(fs.existsSync(link), false);
   assert.equal(fs.existsSync(claudeLink), false);
@@ -1690,4 +1694,52 @@ test('--plugins fails without a plugin entry and with mixed Hermes and native ag
   assert.notEqual(mixed.status, 0);
   assert.match(mixed.stderr, /Hermes and native agent targets cannot be mixed/);
   assert.equal(fs.existsSync(g.prefix), false);
+});
+
+test('--plugins keeps a shared link while another agent that reads it lacks the plugin', (t) => {
+  const f = pluginFixture(t);
+  const link = f.linkRetired();
+  const result = f.echo(['--plugins', '--apply', '--agent', 'codex', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.stderr.includes(`kept ${link}: still used by opencode, pi, grok\n`), result.stderr);
+  assert.equal(fs.readlinkSync(link), f.cached);
+  // Agents that already have the plugin no longer need the link; pi still does.
+  fs.mkdirSync(path.join(f.prefix, '.config/opencode'), { recursive: true });
+  fs.writeFileSync(path.join(f.prefix, '.config/opencode/opencode.json'), JSON.stringify({ plugins: ['superpowers@git+https://github.com/obra/superpowers.git'] }));
+  fs.mkdirSync(path.join(f.prefix, '.grok'), { recursive: true });
+  fs.writeFileSync(path.join(f.prefix, '.grok/config.toml'), '[plugins]\nenabled = ["superpowers"]\n');
+  const installed = f.echo(['--plugins', '--apply', '--agent', 'codex', '--prefix', f.prefix]);
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.ok(installed.stderr.includes(`kept ${link}: still used by pi\n`), installed.stderr);
+  const all = f.echo(['--plugins', '--apply', '--agent', 'codex', '--agent', 'pi', '--prefix', f.prefix]);
+  assert.equal(all.status, 0, all.stderr);
+  assert.equal(fs.existsSync(link), false);
+});
+
+test('--plugins uses CLAUDE_CONFIG_DIR without --prefix and <prefix>/.claude with it', (t) => {
+  const f = pluginFixture(t);
+  const home = f.prefix;
+  const configDir = path.join(home, '.claude-work');
+  const link = f.linkRetired('.claude-work/skills');
+  fs.writeFileSync(path.join(configDir, 'settings.json'), JSON.stringify({ enabledPlugins: { 'superpowers@nixkit': true } }));
+  const result = f.echo(['--plugins', '--apply', '--agent', 'claude-code'], { HOME: home, CLAUDE_CONFIG_DIR: configDir });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^run: claude plugin update superpowers@nixkit$/m);
+  assert.equal(fs.existsSync(link), false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(configDir, 'settings.json'), 'utf8')).permissions.deny, ['Skill(superpowers:writing-plans)']);
+  assert.equal(fs.existsSync(path.join(home, '.claude')), false);
+  const explicit = f.echo(['--plugins', '--apply', '--agent', 'claude-code', '--prefix', home], { HOME: home, CLAUDE_CONFIG_DIR: configDir });
+  assert.equal(explicit.status, 0, explicit.stderr);
+  assert.match(explicit.stdout, /^run: claude plugin install superpowers@nixkit --scope user$/m);
+  assert.ok(fs.existsSync(path.join(home, '.claude/settings.json')));
+});
+
+test('--plugins detects an OpenCode plugin listed as an object', (t) => {
+  const f = pluginFixture(t);
+  const config = path.join(f.prefix, '.config/opencode/opencode.json');
+  fs.mkdirSync(path.dirname(config), { recursive: true });
+  fs.writeFileSync(config, JSON.stringify({ plugins: [{ package: 'superpowers@git+https://github.com/obra/superpowers.git' }] }));
+  const result = f.run(['--plugins', '--agent', 'opencode', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^run: opencode plugin update superpowers$/m);
 });

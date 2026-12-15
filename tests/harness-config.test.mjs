@@ -117,3 +117,28 @@ test('hermes: rejects an existing skills key', () => {
 test('claude-code: rejects a non-array deny list naming the key', () => {
   assert.throws(() => render('claude-code', '{"permissions":{"deny":"x"}}'), /settings.json: permissions.deny must be an array/);
 });
+
+test('a damaged managed block is refused instead of rewritten', () => {
+  const start = '# >>> nixkit superpowers'; const end = '# <<< nixkit superpowers';
+  const damaged = {
+    'orphan start': `${start}\nold\n\n[mcp_servers.important]\ncommand = "keep-me"\n`,
+    'orphan end': `keep = 1\n${end}\n`,
+    'end before start': `${end}\nkeep = 1\n${start}\n`,
+    'two blocks': `${start}\n${end}\n${start}\n${end}\n`,
+  };
+  for (const agent of ['codex', 'grok', 'hermes']) {
+    for (const [label, current] of Object.entries(damaged)) {
+      assert.throws(() => render(agent, current), (error) => error.message === `${cases[agent].file}: the nixkit superpowers block is damaged; merge it by hand.`, `${agent}: ${label}`);
+    }
+  }
+});
+
+test('claude-code: writes settings into the given Claude config dir', () => {
+  const { file } = renderHarnessConfig('claude-code', null, plugin, prefix, { claudeDir: '/home/test/.claude-work' });
+  assert.equal(file, '/home/test/.claude-work/settings.json');
+});
+
+test('opencode: an object plugin entry counts as listed', () => {
+  const entry = { package: 'superpowers@git+https://github.com/obra/superpowers.git' };
+  assert.deepEqual(JSON.parse(render('opencode', JSON.stringify({ plugins: [entry] })).text).plugins, [entry]);
+});

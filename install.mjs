@@ -6,7 +6,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { pluginCommands } from './plugins.mjs';
-import { renderHarnessConfig } from './harness-config.mjs';
+import { opencodePluginName, renderHarnessConfig } from './harness-config.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const defaultAgents = ['codex', 'opencode', 'pi', 'claude-code', 'grok', 'agy'];
@@ -976,6 +976,24 @@ function commitProjectLinks(planned, journal) {
   }
 }
 
+// Claude Code reads CLAUDE_CONFIG_DIR when it is set. An explicit --prefix keeps <prefix>/.claude.
+function claudeDirectory() {
+  const configured = process.env.CLAUDE_CONFIG_DIR;
+  if (options.prefixExplicit || !configured) return path.join(options.prefix, '.claude');
+  const home = path.resolve(os.homedir());
+  const resolved = path.resolve(configured);
+  if (!isContained(home, resolved)) fail(`CLAUDE_CONFIG_DIR (${resolved}) is outside your home; pass --prefix to choose the destination.`);
+  // The prefix is the canonical home, so map the directory onto it.
+  return path.join(options.prefix, path.relative(home, resolved));
+}
+
+// The directory an agent reads user skills from.
+function skillDirectory(agent) {
+  if (agent === 'claude-code') return path.join(claudeDirectory(), 'skills');
+  if (agent === 'hermes') return path.join(options.prefix, 'skills');
+  return path.join(options.prefix, skillRelativeRoot(agent));
+}
+
 function skillRelativeRoot(agent) {
   // Grok already reads ~/.agents/skills. A second link under ~/.grok/skills would shadow it.
   // AGY's app and CLI both read ~/.gemini/config/skills. The CLI-only
@@ -995,20 +1013,21 @@ function instructionPath(agent) {
   return locations[agent] ? path.join(options.prefix, locations[agent]) : null;
 }
 
-const prefixText = (relative) => {
-  try { return fs.readFileSync(path.join(options.prefix, relative), 'utf8'); } catch { return null; }
+const fileText = (file) => {
+  try { return fs.readFileSync(file, 'utf8'); } catch { return null; }
 };
-const prefixJson = (relative) => {
-  try { return JSON.parse(prefixText(relative)); } catch { return null; }
+const prefixText = (relative) => fileText(path.join(options.prefix, relative));
+const fileJson = (file) => {
+  try { return JSON.parse(fileText(file)); } catch { return null; }
 };
 
 // Whether each agent already has the Superpowers plugin, read from files only.
 const pluginInstalled = {
-  'claude-code': () => Object.hasOwn(prefixJson('.claude/settings.json')?.enabledPlugins ?? {}, 'superpowers@nixkit'),
+  'claude-code': () => Object.hasOwn(fileJson(path.join(claudeDirectory(), 'settings.json'))?.enabledPlugins ?? {}, 'superpowers@nixkit'),
   codex: () => /^\[plugins\."superpowers@nixkit"\]\s*$/m.test(prefixText('.codex/config.toml') ?? ''),
   opencode: () => {
-    const plugins = prefixJson('.config/opencode/opencode.json')?.plugins;
-    return Array.isArray(plugins) && plugins.some((entry) => typeof entry === 'string' && entry.startsWith('superpowers@'));
+    const plugins = fileJson(path.join(options.prefix, '.config/opencode/opencode.json'))?.plugins;
+    return Array.isArray(plugins) && plugins.some((entry) => String(opencodePluginName(entry) ?? '').startsWith('superpowers@'));
   },
   // `grok plugin install` adds the plugin's name or ID to [plugins] enabled.
   grok: () => {
@@ -1033,8 +1052,8 @@ function isRetiredCopy(agent, destination, name, lock) {
 }
 
 // Splits the agent's existing skill paths for plugin skills into NixKit-installed copies and the user's own.
-export function retiredLinks(agent, names, prefix) {
-  const directory = path.join(prefix, agent === 'hermes' ? 'skills' : skillRelativeRoot(agent));
+export function retiredLinks(agent, names) {
+  const directory = skillDirectory(agent);
   const lock = agent === 'hermes' ? readLock() : null;
   const remove = []; const keep = [];
   for (const name of names) {
@@ -1076,10 +1095,11 @@ function readHarnessConfig(file) {
 // Returns the agent's config file and its new text, or null when it needs no change.
 function pendingHarnessConfig(agent, plugin) {
   // Rendering from an empty config only names the agent's config file.
-  const file = renderHarnessConfig(agent, null, plugin, options.prefix)?.file;
+  const settings = agent === 'claude-code' ? { claudeDir: claudeDirectory() } : {};
+  const file = renderHarnessConfig(agent, null, plugin, options.prefix, settings)?.file;
   if (!file) return null;
   const current = readHarnessConfig(file);
-  const { text } = renderHarnessConfig(agent, current, plugin, options.prefix);
+  const { text } = renderHarnessConfig(agent, current, plugin, options.prefix, settings);
   return text === current ? null : { file, text };
 }
 
@@ -1088,17 +1108,31 @@ function runPluginCommand(argv) {
   if (options.apply && process.env.NIXKIT_PLUGIN_RUNNER !== 'echo') execute(argv[0], argv.slice(1));
 }
 
+// Agents that read the same skill directory as agent, are not selected, and lack the plugin.
+// Pi never gets the plugin, so a link it reads goes only when pi is selected.
+function waitingReaders(agent) {
+  // Hermes has its own home; only the native agents can share a directory.
+  const readers = agent === 'hermes' ? [agent] : defaultAgents.filter((reader) => skillRelativeRoot(reader) === skillRelativeRoot(agent));
+  return readers.filter((reader) => !options.agents.includes(reader) && !(pluginInstalled[reader]?.() ?? false));
+}
+
 // Plans every selected agent and fails, listing each problem, before anything changes.
 function planPlugins(plugin) {
   const seen = new Set();
   const plans = []; const problems = [];
   const executes = options.apply && process.env.NIXKIT_PLUGIN_RUNNER !== 'echo';
   for (const agent of options.agents) {
-    const { remove, keep } = retiredLinks(agent, plugin.skills, options.prefix);
+    const { remove, keep } = retiredLinks(agent, plugin.skills);
     // Several agents share ~/.agents/skills; handle each path once.
-    const kept = keep.filter((destination) => !seen.has(destination));
-    const retired = remove.filter((destination) => !seen.has(destination));
-    for (const destination of [...kept, ...retired]) seen.add(destination);
+    const kept = keep.filter((destination) => !seen.has(destination)).map(keptWarning);
+    let retired = remove.filter((destination) => !seen.has(destination));
+    for (const destination of [...keep, ...remove]) seen.add(destination);
+    // A shared link stays while an agent that reads it is not selected and lacks the plugin.
+    const waiting = waitingReaders(agent);
+    if (waiting.length) {
+      kept.push(...retired.map((destination) => `kept ${destination}: still used by ${waiting.join(', ')}`));
+      retired = [];
+    }
     const commands = pluginCommands(agent, plugin, { installed: pluginInstalled[agent]?.() ?? false, prefix: options.prefix });
     if (executes) {
       for (const command of new Set(commands.map(([name]) => name))) {
@@ -1118,7 +1152,7 @@ function planPlugins(plugin) {
 // A failed command stops the run while the old copies still work.
 function installPlugins(plugin) {
   for (const { agent, kept, retired, commands, config: planned } of planPlugins(plugin)) {
-    for (const destination of kept) console.error(keptWarning(destination));
+    for (const warning of kept) console.error(warning);
     for (const argv of commands) runPluginCommand(argv);
     for (const destination of retired) console.log(`remove: ${destination}`);
     if (options.apply) removeRetired(agent, retired);
@@ -1225,7 +1259,7 @@ function main() {
   };
   const skillExists = (name) => lstat(path.join(skillsRoot, name, 'SKILL.md'))?.isFile() ?? false;
   const nativeAgents = options.agents.filter((agent) => agent !== 'hermes');
-  const nativeDestinations = [...new Set(nativeAgents.map((agent) => path.join(options.prefix, skillRelativeRoot(agent))))];
+  const nativeDestinations = [...new Set(nativeAgents.map(skillDirectory))];
   const hermesDestination = options.agents.includes('hermes') ? path.join(options.prefix, 'skills') : null;
   const links = [];
   const copies = [];
