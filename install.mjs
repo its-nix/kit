@@ -5,6 +5,8 @@ import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { pluginCommands } from './plugins.mjs';
+import { renderHarnessConfig } from './harness-config.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const defaultAgents = ['codex', 'opencode', 'pi', 'claude-code', 'grok', 'agy'];
@@ -20,7 +22,7 @@ const reviewedSnapshotNames = [
   'to-spec', 'writing-for-agents', 'nix-idea-to-mvp',
 ];
 const options = {
-  apply: false, skills: false, tools: false,
+  apply: false, skills: false, plugins: false, tools: false,
   instructions: false, offline: false, prefix: os.homedir(), prefixExplicit: false,
   agents: [], selectedSkills: [],
 };
@@ -36,6 +38,7 @@ When no action is specified, --skills is selected.
 
   --skills          Fetch pinned upstream skills and install them for selected agents
   --skill NAME      Install one exact skill; repeat to select a subset (default: all)
+  --plugins         Install or update the Superpowers plugin and write skill-disable config for selected agents
   --tools           Install the selected CLIs using Homebrew, npm, and uv
   --instructions    Also link AGENTS.md into supported agents' user instructions
   --agent NAME      codex, opencode, pi, claude-code, grok, agy, hermes, or all; repeat as needed
@@ -46,11 +49,13 @@ When no action is specified, --skills is selected.
 
 Examples:
   ./install.sh
-  ./install.sh --apply --skills --agent hermes --skill writing-plans
+  ./install.sh --apply --skills --agent hermes --skill grilling
   ./install.sh --apply --skills --agent codex --agent opencode
   ./install.sh --apply --tools
+  ./install.sh --apply --plugins --agent codex
 
---prefix changes skill/instruction destinations only.
+--prefix changes skill, instruction and plugin config destinations only;
+plugin commands such as \`claude plugin install\` use each agent's own home.
 Existing conflicting files and links are never replaced.`);
 }
 
@@ -58,7 +63,7 @@ function parse(args) {
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
     if (arg === '--help' || arg === '-h') { help(); return false; }
-    if (['--apply', '--skills', '--tools', '--instructions', '--offline'].includes(arg)) {
+    if (['--apply', '--skills', '--plugins', '--tools', '--instructions', '--offline'].includes(arg)) {
       options[arg.slice(2)] = true;
     } else if (arg === '--agent' || arg === '--prefix' || arg === '--skill') {
       const value = args[++index];
@@ -70,7 +75,7 @@ function parse(args) {
       else fail(`Unknown agent: ${value}`);
     } else fail(`Unknown option: ${arg}`);
   }
-  if (!options.skills && !options.tools) options.skills = true;
+  if (!options.skills && !options.plugins && !options.tools) options.skills = true;
   options.agents = [...new Set(options.agents.length ? options.agents : defaultAgents)];
   const hasHermes = options.agents.includes('hermes');
   const hasNative = options.agents.some((agent) => agent !== 'hermes');
@@ -88,7 +93,10 @@ function available(command) {
 
 function run(command, args, cwd = root) {
   console.log(`  ${command} ${args.map((value) => JSON.stringify(value)).join(' ')}`);
-  if (!options.apply) return;
+  if (options.apply) execute(command, args, cwd);
+}
+
+function execute(command, args, cwd = root) {
   const result = spawnSync(command, args, { cwd, stdio: 'inherit', shell: false });
   if (result.error) fail(`${command}: ${result.error.message}`);
   if (result.status !== 0) fail(`${command} failed (${result.signal ?? result.status}); fix the reported error and rerun`);
@@ -494,14 +502,16 @@ function plannedRenameIdentity(target) {
   return stable;
 }
 
-function atomicWrite(file, contents, label) {
-  assertRepositoryMutationPath(file, label, { includeTarget: false });
+const assertRepositoryParent = (target, label) => assertRepositoryMutationPath(target, label, { includeTarget: false });
+
+function atomicWrite(file, contents, label, assertPath = assertRepositoryParent) {
+  assertPath(file, label);
   const temporary = `${file}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
   try {
-    assertRepositoryMutationPath(temporary, `${label} temporary`, { includeTarget: false });
+    assertPath(temporary, `${label} temporary`);
     const fd = fs.openSync(temporary, 'wx', 0o600);
     try { fs.writeFileSync(fd, contents); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-    assertRepositoryMutationPath(file, label, { includeTarget: false });
+    assertPath(file, label);
     fs.renameSync(temporary, file);
     syncDirectory(path.dirname(file));
   } finally {
@@ -985,6 +995,120 @@ function instructionPath(agent) {
   return locations[agent] ? path.join(options.prefix, locations[agent]) : null;
 }
 
+const prefixText = (relative) => {
+  try { return fs.readFileSync(path.join(options.prefix, relative), 'utf8'); } catch { return null; }
+};
+const prefixJson = (relative) => {
+  try { return JSON.parse(prefixText(relative)); } catch { return null; }
+};
+
+// Whether each agent already has the Superpowers plugin, read from files only.
+const pluginInstalled = {
+  'claude-code': () => Object.hasOwn(prefixJson('.claude/settings.json')?.enabledPlugins ?? {}, 'superpowers@nixkit'),
+  codex: () => /^\[plugins\."superpowers@nixkit"\]\s*$/m.test(prefixText('.codex/config.toml') ?? ''),
+  opencode: () => {
+    const plugins = prefixJson('.config/opencode/opencode.json')?.plugins;
+    return Array.isArray(plugins) && plugins.some((entry) => typeof entry === 'string' && entry.startsWith('superpowers@'));
+  },
+  // `grok plugin install` adds the plugin's name or ID to [plugins] enabled.
+  grok: () => {
+    const section = (prefixText('.grok/config.toml') ?? '').split(/^\s*\[plugins\]\s*$/m)[1]?.split(/^\s*\[/m)[0] ?? '';
+    const enabled = section.match(/^\s*enabled\s*=\s*\[([^\]]*)\]/m)?.[1] ?? '';
+    return /"(?:[^"]*\/)?superpowers"/.test(enabled);
+  },
+  agy: () => Boolean(lstat(path.join(options.prefix, '.gemini/config/vendor/superpowers/.git'))),
+  // Hermes installs plugins into $HERMES_HOME/plugins/<manifest name>; the prefix is HERMES_HOME.
+  hermes: () => lstat(path.join(options.prefix, 'plugins/superpowers'))?.isDirectory() ?? false,
+};
+
+function isRetiredCopy(agent, destination, name, lock) {
+  const entry = lstat(destination);
+  if (!entry) return false;
+  if (agent !== 'hermes') {
+    return entry.isSymbolicLink()
+      && path.resolve(path.dirname(destination), fs.readlinkSync(destination)) === path.join(root, '.agents/skills', name);
+  }
+  if (entry.isSymbolicLink() || !entry.isDirectory() || !lock?.skills[name]) return false;
+  try { return directoryHash(destination) === lock.skills[name].sha256; } catch { return false; }
+}
+
+// Splits the agent's existing skill paths for plugin skills into NixKit-installed copies and the user's own.
+export function retiredLinks(agent, names, prefix) {
+  const directory = path.join(prefix, agent === 'hermes' ? 'skills' : skillRelativeRoot(agent));
+  const lock = agent === 'hermes' ? readLock() : null;
+  const remove = []; const keep = [];
+  for (const name of names) {
+    const destination = path.join(directory, name);
+    if (lstat(destination)) (isRetiredCopy(agent, destination, name, lock) ? remove : keep).push(destination);
+  }
+  return { remove, keep };
+}
+
+function removeRetired(agent, destinations) {
+  const lock = readLock();
+  for (const destination of destinations) {
+    checkSafeDestination(destination);
+    if (!isRetiredCopy(agent, destination, path.basename(destination), lock)) fail(`${destination} changed during installation; rerun.`);
+    fs.rmSync(destination, { recursive: agent === 'hermes', force: true });
+    syncDirectory(path.dirname(destination));
+  }
+  const locked = destinations.map((destination) => path.basename(destination)).filter((name) => lock?.skills[name]);
+  if (!locked.length) return;
+  for (const name of locked) delete lock.skills[name];
+  writeLock(lock);
+}
+
+function readHarnessConfig(file) {
+  checkSafeDestination(file);
+  const entry = lstat(file);
+  if (!entry) return null;
+  if (entry.isSymbolicLink() || !entry.isFile()) fail(`Refusing to replace ${file}: it must be a regular file, not a symlink. Merge the Superpowers settings by hand.`);
+  return fs.readFileSync(file, 'utf8');
+}
+
+// Returns the agent's config file and its new text, or null when it needs no change.
+function pendingHarnessConfig(agent, plugin) {
+  // Rendering from an empty config only names the agent's config file.
+  const file = renderHarnessConfig(agent, null, plugin, options.prefix)?.file;
+  if (!file) return null;
+  const current = readHarnessConfig(file);
+  const { text } = renderHarnessConfig(agent, current, plugin, options.prefix);
+  return text === current ? null : { file, text };
+}
+
+function runPluginCommand(argv) {
+  console.log(`run: ${argv.join(' ')}`);
+  if (options.apply && process.env.NIXKIT_PLUGIN_RUNNER !== 'echo') execute(argv[0], argv.slice(1));
+}
+
+// For each agent: remove retired links, run the plugin commands, then write the config.
+function installPlugins(plugin) {
+  const seen = new Set();
+  for (const agent of options.agents) {
+    const { remove, keep } = retiredLinks(agent, plugin.skills, options.prefix);
+    // Several agents share ~/.agents/skills; handle each path once.
+    const kept = keep.filter((destination) => !seen.has(destination));
+    const retired = remove.filter((destination) => !seen.has(destination));
+    for (const destination of [...kept, ...retired]) seen.add(destination);
+    for (const destination of kept) console.error(`kept ${destination}: not a NixKit link`);
+    const commands = pluginCommands(agent, plugin, { installed: pluginInstalled[agent]?.() ?? false, prefix: options.prefix });
+    // Fails on an unmergeable config before anything changes.
+    let config = pendingHarnessConfig(agent, plugin);
+    for (const destination of retired) console.log(`remove: ${destination}`);
+    if (options.apply) removeRetired(agent, retired);
+    for (const argv of commands) runPluginCommand(argv);
+    // The plugin commands may have edited the same file, so render it again.
+    if (options.apply) config = pendingHarnessConfig(agent, plugin);
+    if (!config) continue;
+    console.log(`write: ${config.file}`);
+    if (options.apply) {
+      ensureSafeDirectory(path.dirname(config.file));
+      readHarnessConfig(config.file);
+      atomicWrite(config.file, config.text, 'harness config', checkSafeDestination);
+    }
+  }
+}
+
 const skillNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 export function validateSources(sources) {
@@ -1030,15 +1154,19 @@ export function validateSources(sources) {
 function main() {
   if (!parse(process.argv.slice(2))) return;
   if (Number(process.versions.node.split('.')[0]) < 24) fail('Node.js 24 or newer is required.');
-  if (options.skills || options.instructions) initializeDestinationPrefix();
+  if (options.skills || options.instructions || options.plugins) initializeDestinationPrefix();
   let sources;
   try { sources = JSON.parse(fs.readFileSync(path.join(root, 'sources.json'), 'utf8')); }
   catch (error) { fail(`Invalid sources.json: ${error.message}`); }
   if (!Array.isArray(sources)) fail('sources.json must contain an array.');
   const validated = validateSources(sources);
   sources = validated.copies;
+  if (options.plugins && !validated.plugin) fail('sources.json has no plugin entry for --plugins.');
   // Plugin skills install through the plugin, so copy installs skip those selectors.
   const pluginNames = new Set(validated.plugin?.skills ?? []);
+  for (const name of options.selectedSkills) {
+    if (pluginNames.has(name)) console.error(`${name} comes from the Superpowers plugin; use --plugins`);
+  }
   const copySelected = options.selectedSkills.filter((name) => !pluginNames.has(name));
   const reviewed = readReviewedSnapshots(sources);
   for (const name of reviewed.names) {
@@ -1172,6 +1300,11 @@ function main() {
       try { commitDestinations(links, [], { skills: {} }, journal, reviewed); finishTransaction(journal); }
       catch (error) { if (lstat(journalPath)) recoverTransaction(); throw error; }
     });
+  }
+  if (options.plugins) {
+    console.log(`Superpowers plugin for: ${options.agents.join(', ')}`);
+    if (options.apply) withLockGuard(() => installPlugins(validated.plugin));
+    else installPlugins(validated.plugin);
   }
   if (options.apply) console.log('Selected actions completed. Restart active agents to discover added skills.');
 }
