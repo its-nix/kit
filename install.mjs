@@ -96,8 +96,8 @@ function run(command, args, cwd = root) {
   if (options.apply) execute(command, args, cwd);
 }
 
-function execute(command, args, cwd = root) {
-  const result = spawnSync(command, args, { cwd, stdio: 'inherit', shell: false });
+function execute(command, args, cwd = root, env = process.env) {
+  const result = spawnSync(command, args, { cwd, env, stdio: 'inherit', shell: false });
   if (result.error) fail(`${command}: ${result.error.message}`);
   if (result.status !== 0) fail(`${command} failed (${result.signal ?? result.status}); fix the reported error and rerun`);
 }
@@ -1104,11 +1104,12 @@ function isRetiredCopy(agent, destination, name, lock) {
 
 // Splits the agent's existing skill paths for plugin skills into NixKit-installed copies and the user's own.
 export function retiredLinks(agent, names) {
-  const directory = skillDirectory(agent);
+  // Claude Code also reads the links that --skills puts in this checkout.
+  const directories = [skillDirectory(agent), ...(agent === 'claude-code' ? [path.join(root, '.claude/skills')] : [])];
   const lock = agent === 'hermes' ? readLock() : null;
   const remove = []; const keep = [];
-  for (const name of names) {
-    const destination = path.join(directory, name);
+  for (const destination of directories.flatMap((directory) => names.map((name) => path.join(directory, name)))) {
+    const name = path.basename(destination);
     if (lstat(destination)) (isRetiredCopy(agent, destination, name, lock) ? remove : keep).push(destination);
   }
   return { remove, keep };
@@ -1117,7 +1118,8 @@ export function retiredLinks(agent, names) {
 function removeRetired(agent, destinations) {
   const lock = readLock();
   for (const destination of destinations) {
-    checkSafeDestination(destination);
+    if (isContained(root, destination)) assertRepositoryParent(destination, 'project skill link');
+    else checkSafeDestination(destination);
     if (!isRetiredCopy(agent, destination, path.basename(destination), lock)) fail(`${destination} changed during installation; rerun.`);
     fs.rmSync(destination, { recursive: agent === 'hermes', force: true });
     syncDirectory(path.dirname(destination));
@@ -1157,9 +1159,23 @@ function pendingHarnessConfig(agent, plugin) {
   return text === current ? null : { file, text };
 }
 
-function runPluginCommand(argv) {
+function runPluginCommand(agent, argv) {
   console.log(`run: ${argv.join(' ')}`);
-  if (options.apply && process.env.NIXKIT_PLUGIN_RUNNER !== 'echo') execute(argv[0], argv.slice(1));
+  // The prefix is the Hermes home, so the command must install where the links and config change.
+  const env = agent === 'hermes' ? { ...process.env, HERMES_HOME: options.prefix } : process.env;
+  if (options.apply && process.env.NIXKIT_PLUGIN_RUNNER !== 'echo') execute(argv[0], argv.slice(1), root, env);
+}
+
+// AGY's plugin is a plain clone that NixKit pulls, so it must be that clone and nothing else.
+function checkVendorClone(plugin) {
+  const vendor = path.join(options.prefix, '.gemini/config/vendor', plugin.plugin.split('/').pop());
+  checkSafeDestination(vendor);
+  if (!lstat(vendor)) return;
+  const url = `https://github.com/${plugin.plugin}`;
+  const gitDirectory = path.join(vendor, '.git');
+  const real = [vendor, gitDirectory].every((directory) => lstat(directory)?.isDirectory());
+  const origin = real && spawnSync('git', ['config', '--file', path.join(gitDirectory, 'config'), '--get', 'remote.origin.url'], { encoding: 'utf8' }).stdout?.trim();
+  if (origin !== url && origin !== `${url}.git`) fail(`${vendor} is not a clone of ${url}; move it aside.`);
 }
 
 // Agents that read the same skill directory as agent, are not selected, and lack the plugin.
@@ -1194,6 +1210,8 @@ function planPlugins(plugin) {
       }
     }
     let config = null;
+    try { if (agent === 'agy') checkVendorClone(plugin); }
+    catch (error) { problems.push(`${agent}: ${error.message}`); }
     try { config = pendingHarnessConfig(agent, plugin); }
     catch (error) { problems.push(`${agent}: ${error.message}`); }
     plans.push({ agent, kept, retired, commands, config });
@@ -1202,14 +1220,13 @@ function planPlugins(plugin) {
   return plans;
 }
 
-// For each agent: run the plugin commands, remove retired links, then write the config.
-// A failed command stops the run while the old copies still work.
+// For each agent: run the plugin commands, then write the config. Old copies go only after every
+// agent has its replacement, so a failed command leaves them all working.
 function installPlugins(plugin) {
-  for (const { agent, kept, retired, commands, config: planned } of planPlugins(plugin)) {
+  const plans = planPlugins(plugin);
+  for (const { agent, kept, commands, config: planned } of plans) {
     for (const warning of kept) console.error(warning);
-    for (const argv of commands) runPluginCommand(argv);
-    for (const destination of retired) console.log(`remove: ${destination}`);
-    if (options.apply) removeRetired(agent, retired);
+    for (const argv of commands) runPluginCommand(agent, argv);
     // The plugin commands may have edited the same file, so render it again.
     const config = options.apply ? pendingHarnessConfig(agent, plugin) : planned;
     if (!config) continue;
@@ -1221,6 +1238,14 @@ function installPlugins(plugin) {
       atomicWrite(config.file, config.text, 'harness config', checkSafeDestination, existing ? portableMode(existing) : 0o600);
     }
   }
+  for (const { agent, retired } of plans) {
+    for (const destination of retired) console.log(`remove: ${destination}`);
+    if (options.apply) removeRetired(agent, retired);
+  }
+  // Links in homes that this run did not select may still point into the checkout's cache.
+  const cache = path.join(root, '.agents/skills');
+  const cached = plugin.skills.filter((name) => lstat(path.join(cache, name)));
+  if (cached.length) console.error(`kept the old copies in ${cache}: ${cached.join(', ')}. Remove them by hand when no home links to them.`);
 }
 
 export const skillNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;

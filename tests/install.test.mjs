@@ -1547,7 +1547,7 @@ test('a native --plugins run leaves the lock entry a later Hermes run needs', (t
   const hermes = f.echo(['--plugins', '--apply', '--agent', 'hermes', '--prefix', hermesHome]);
   assert.equal(hermes.status, 0, hermes.stderr);
   assert.equal(fs.existsSync(copy), false);
-  assert.equal(hermes.stderr.includes('kept'), false, hermes.stderr);
+  assert.equal(hermes.stderr.includes(`kept ${copy}`), false, hermes.stderr);
 });
 
 test('--plugins preflight stops before any change and lists every failing agent', (t) => {
@@ -1645,8 +1645,8 @@ test('--plugins detects an installed plugin from each harness config file', (t) 
     ['codex', '.codex/config.toml', '[plugins."superpowers@nixkit"]\nenabled = true\n', 'codex plugin marketplace upgrade nixkit'],
     ['opencode', '.config/opencode/opencode.json', JSON.stringify({ plugins: ['superpowers@git+https://github.com/obra/superpowers.git'] }), 'opencode plugin update superpowers'],
     ['grok', '.grok/config.toml', '[plugins]\nenabled = ["user/a1b2c3d4/superpowers"]\n', 'grok plugin update superpowers'],
-    ['agy', '.gemini/config/vendor/superpowers/.git/HEAD', 'ref: refs/heads/main\n', 'git -C VENDOR pull --ff-only'],
-    ['hermes', 'plugins/superpowers/plugin.yaml', 'name: superpowers\n', 'hermes plugins update superpowers'],
+    ['agy', '.gemini/config/vendor/superpowers/.git/config', '[remote "origin"]\n\turl = https://github.com/obra/superpowers\n', 'git -C VENDOR pull --ff-only'],
+    ['hermes', 'plugins/superpowers/plugin.yaml', 'name: superpowers\n', 'hermes -p default plugins update superpowers'],
   ];
   for (const [agent, relative, contents, command] of cases) {
     const f = pluginFixture(t);
@@ -1837,3 +1837,77 @@ for (const point of ['after-cache-retire', 'after-cache-publish', 'after-lock-pu
     assert.deepEqual(f.leftovers(), []);
   });
 }
+
+test('--plugins keeps shared links when a later agent fails to install', (t) => {
+  const f = pluginFixture(t);
+  f.mock('codex'); f.mock('opencode'); f.mock('grok', { fail: true });
+  const link = f.linkRetired();
+  const failed = f.run(['--plugins', '--apply', ...sharedReaders, '--prefix', f.prefix]);
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stderr, /grok failed \(42\)/);
+  assert.equal(fs.readlinkSync(link), f.cached);
+  f.mock('grok');
+  const result = f.run(['--plugins', '--apply', ...sharedReaders, '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.existsSync(link), false);
+});
+
+test('--plugins removes the checkout\'s own Claude link and names the retired cache', (t) => {
+  const f = pluginFixture(t);
+  const link = path.join(f.root, '.claude/skills/brainstorming');
+  fs.mkdirSync(path.dirname(link), { recursive: true });
+  fs.symlinkSync('../../.agents/skills/brainstorming', link);
+  const mine = path.join(f.root, '.claude/skills/writing-plans');
+  fs.symlinkSync(f.base, mine);
+  const codex = f.echo(['--plugins', '--apply', '--agent', 'codex', '--prefix', f.prefix]);
+  assert.equal(codex.status, 0, codex.stderr);
+  assert.ok(fs.lstatSync(link).isSymbolicLink(), 'only Claude Code reads this link');
+  const claude = f.echo(['--plugins', '--apply', '--agent', 'claude-code', '--prefix', f.prefix]);
+  assert.equal(claude.status, 0, claude.stderr);
+  assert.equal(fs.lstatSync(link, { throwIfNoEntry: false }), undefined);
+  assert.equal(fs.readlinkSync(mine), f.base);
+  assert.ok(claude.stderr.includes(`kept the old copies in ${path.dirname(f.cached)}: brainstorming.`), claude.stderr);
+  assert.ok(fs.existsSync(f.cached));
+});
+
+test('--plugins points the hermes command at the selected profile', (t) => {
+  const body = `fs.appendFileSync(process.env.HARNESS_TEST_LOG, JSON.stringify({home:process.env.HERMES_HOME})+'\\n');\n`;
+  for (const [directory, flags] of [['hermes root', ['-p', 'default']], ['hermes root/profiles/work', []]]) {
+    const f = pluginFixture(t); f.mock('hermes', { body });
+    const home = path.join(f.base, directory);
+    fs.mkdirSync(home, { recursive: true });
+    const result = f.run(['--plugins', '--apply', '--agent', 'hermes', '--prefix', home], { HERMES_HOME: '/elsewhere' });
+    assert.equal(result.status, 0, result.stderr);
+    const [command, environment] = f.commands();
+    // A root home would otherwise follow the active profile that `hermes profile use` saved.
+    assert.deepEqual(command.args, [...flags, 'plugins', 'install', 'obra/superpowers', '--enable']);
+    assert.equal(environment.home, home);
+  }
+});
+
+test('--plugins refuses an AGY vendor folder that is not a Superpowers clone', (t) => {
+  const cases = {
+    'another origin': (vendor) => {
+      fs.mkdirSync(path.join(vendor, '.git'), { recursive: true });
+      fs.writeFileSync(path.join(vendor, '.git/config'), '[remote "origin"]\n\turl = https://github.com/someone/else\n');
+    },
+    'a link to another checkout': (vendor, base) => {
+      const elsewhere = path.join(base, 'elsewhere');
+      fs.mkdirSync(path.join(elsewhere, '.git'), { recursive: true });
+      fs.writeFileSync(path.join(elsewhere, '.git/config'), '[remote "origin"]\n\turl = https://github.com/obra/superpowers\n');
+      fs.symlinkSync(elsewhere, vendor);
+    },
+    'a worktree file': (vendor) => { fs.mkdirSync(vendor); fs.writeFileSync(path.join(vendor, '.git'), 'gitdir: /elsewhere\n'); },
+    'a folder without Git': (vendor) => { fs.mkdirSync(vendor); fs.writeFileSync(path.join(vendor, 'mine'), 'keep'); },
+  };
+  for (const [label, create] of Object.entries(cases)) {
+    const f = pluginFixture(t);
+    const vendor = path.join(f.prefix, '.gemini/config/vendor/superpowers');
+    fs.mkdirSync(path.dirname(vendor), { recursive: true });
+    create(vendor, f.base);
+    const result = f.echo(['--plugins', '--apply', '--agent', 'agy', '--prefix', f.prefix]);
+    assert.notEqual(result.status, 0, label);
+    assert.ok(result.stderr.includes(`agy: ${vendor} is not a clone of https://github.com/obra/superpowers`), `${label}: ${result.stderr}`);
+    assert.doesNotMatch(result.stdout, /^run:/m, label);
+  }
+});

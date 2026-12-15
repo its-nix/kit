@@ -6,6 +6,8 @@ const NIXKIT = 'its-nix/kit';
 export function pluginCommands(agent, { plugin }, { installed, prefix }) {
   const name = plugin.split('/').pop();
   const vendor = `${prefix}/.gemini/config/vendor/${name}`;
+  // Hermes follows the profile saved by `hermes profile use` unless its home is a named profile.
+  const hermes = /\/profiles\/[^/]+\/?$/.test(prefix) ? ['hermes'] : ['hermes', '-p', 'default'];
   const commands = {
     'claude-code': installed
       ? [['claude', 'plugin', 'marketplace', 'update', MARKETPLACE], ['claude', 'plugin', 'update', `${name}@${MARKETPLACE}`]]
@@ -15,8 +17,8 @@ export function pluginCommands(agent, { plugin }, { installed, prefix }) {
       : [['codex', 'plugin', 'marketplace', 'add', NIXKIT], ['codex', 'plugin', 'add', `${name}@${MARKETPLACE}`]],
     opencode: installed ? [['opencode', 'plugin', 'update', name]] : [],
     hermes: installed
-      ? [['hermes', 'plugins', 'update', name]]
-      : [['hermes', 'plugins', 'install', plugin, '--enable']],
+      ? [[...hermes, 'plugins', 'update', name]]
+      : [[...hermes, 'plugins', 'install', plugin, '--enable']],
     grok: installed
       ? [['grok', 'plugin', 'update', name]]
       : [['grok', 'plugin', 'install', plugin, '--trust']],
