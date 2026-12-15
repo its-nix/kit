@@ -149,7 +149,7 @@ The checked-in `AGENTS.md` applies when working in this repository. To use the s
 
 This links the checked-in `AGENTS.md` to `~/.agents/AGENTS.md` as a shared entry and to `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, `~/.pi/agent/AGENTS.md`, `~/.claude/CLAUDE.md`, `~/.grok/AGENTS.md`, or `~/.gemini/AGENTS.md` for the selected agents. The shared entry is not itself a global instruction discovery path for these agents; each harness link points to the same checked-in file. Grok loads `~/.grok/AGENTS.md` as a global instruction, and with Claude compatibility left on it also loads `~/.claude/CLAUDE.md`, so a default install contributes the same text twice in Grok. AGY loads `~/.gemini/AGENTS.md`. Existing instruction files are preserved; merge guidance manually if you already have one. Claude Code still receives skill links under `~/.claude/skills/` rather than relying on unverified `.agents/skills/` discovery, and the Claude instruction link works with releases that do not discover `AGENTS.md` directly.
 
-`--prefix /some/directory` changes skill and instruction destinations, which is useful for inspecting an installation in a temporary directory. For Hermes it sets the profile home.
+`--prefix /some/directory` changes skill and instruction destinations, which is useful for inspecting an installation in a temporary directory. For Hermes it sets the profile home. Without `--prefix`, Claude Code skills, `settings.json` and the plugin check use `CLAUDE_CONFIG_DIR` when it is set (it must be inside your home); with `--prefix` they use `<prefix>/.claude`.
 
 ```bash
 # Offline install (tracked local skills work on first use; upstream skills need cache + lock).
@@ -165,11 +165,19 @@ NixKit delivers skills by two paths.
 - **Superpowers is a plugin.** `./install.sh --apply --plugins` installs or updates it for each selected agent as a linked plugin from the `nixkit` marketplace (`.claude-plugin/marketplace.json` for Claude Code, `.agents/plugins/marketplace.json` for Codex). It also writes the per-agent config that turns off any skill named in the `disabled` list of the plugin entry in `sources.json`.
 - **Every other skill is a pinned copy.** `./install.sh --apply --skills` installs the commit-pinned skills from `sources.json`.
 
-Pi has no plugin support, so Pi no longer receives the Superpowers skills. The other agents get them through the plugin.
+Pi has no plugin support. Codex, OpenCode, Pi and Grok all read `~/.agents/skills`, so `--plugins` removes an old Superpowers link there only when every one of those agents is selected or already has the plugin. Otherwise it keeps the link and prints `kept <path>: still used by <agents>`. Select `--agent pi` to remove the links Pi still reads; Pi then has no Superpowers skills. The other agents get them through the plugin.
+
+NixKit owns two kinds of rule for Superpowers skill names: `Skill(superpowers:*)` deny rules in Claude Code's `settings.json`, and OpenCode `skill` permission rules. Each `--plugins` run replaces them, so a rule you add by hand for a Superpowers skill name is replaced on the next run.
+
+Grok installs the plugin with `grok plugin install --trust`, so Grok does not ask you to trust it.
+
+`NIXKIT_PLUGIN_RUNNER=echo` is for tests only. It prints the plugin commands instead of running them, but with `--apply` it still removes the old links and writes the config, so the agents are left without Superpowers.
 
 Plugin commands such as `claude plugin install` write to each agent's own home directory. `--prefix` moves skill, instruction and plugin config files only. If you pass `--skill` with a Superpowers skill name, the installer prints `<name> comes from the Superpowers plugin; use --plugins` on stderr and skips it.
 
-A daily GitHub workflow (`.github/workflows/update-skills.yml`) opens a pull request that moves the pins forward. A human reviews and merges it. Nothing changes on a machine until you rerun the installer.
+A daily GitHub workflow (`.github/workflows/update-skills.yml`) opens a pull request that moves the pins forward. A human reviews and merges it. The workflow scans changed skill files and flags any Superpowers file that changed outside `skills/`, such as hooks, because the plugin installs those too. Pinned copies change on a machine only when you rerun the installer.
+
+Superpowers updates arrive differently per agent. OpenCode checks for plugin updates every 24 hours and Grok at session start, on their own. Claude Code, Codex, Hermes and AGY update when you run `./install.sh --apply --plugins` again.
 
 Run `node scripts/check-skills.mjs` to check the curation against `ownership.json`. CI runs it too.
 

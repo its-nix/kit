@@ -1,7 +1,7 @@
 # Cross-harness NixKit design
 
 > [!WARNING]
-> Draft for approval. Nothing here is built yet. Items marked **open** need research or a decision before implementation.
+> Built on branch `feat/cross-harness-skills`, awaiting merge. Items marked **open** need research or a decision before implementation.
 
 NixKit gives every harness the same curated set of skills, which stays current with upstream. Superpowers is the main stack and is linked as a whole plugin. A few skills come from Matt Pocock, pstack and gstack, through a pinned list. A daily job opens a PR to move the pins. One file in NixKit, `sources.json`, drives both paths and every harness's config.
 
@@ -61,12 +61,12 @@ Every harness installs Superpowers from upstream through its own plugin system. 
 
 | Harness | Install | Updates |
 | --- | --- | --- |
-| Claude Code | NixKit marketplace entry with `source: github`, no `version` | Marketplace `autoUpdate: true` |
-| Codex | NixKit marketplace entry | Only when the NixKit marketplace repo gets a new commit; the daily job makes one when upstream changes |
+| Claude Code | NixKit marketplace entry with `source: github`, no `version` | When the installer runs `--plugins` again (`claude plugin update`); `autoUpdate` is not set |
+| Codex | NixKit marketplace entry | When the installer runs `--plugins` again (`codex plugin marketplace upgrade`) |
 | OpenCode | `plugins: ["superpowers@git+https://github.com/obra/superpowers.git"]` | Checked every 24 h |
-| Hermes | `hermes plugins install obra/superpowers --enable` | `hermes plugins update`, run by the daily job |
+| Hermes | `hermes plugins install obra/superpowers --enable` | `hermes plugins update`, when the installer runs `--plugins` again |
 | Grok | NixKit marketplace (Grok reads Claude-format marketplaces) | At session start |
-| AGY | A local checkout inside `~/.gemini/config/`, listed as a `skills.json` entry (not a plugin), pulled by the daily job. Git plugin installs are copies with no update command, and plugin skills ignore `exclude` | Daily pull |
+| AGY | A local checkout inside `~/.gemini/config/`, listed as a `skills.json` entry (not a plugin). Git plugin installs are copies with no update command, and plugin skills ignore `exclude` | `git pull --ff-only`, when the installer runs `--plugins` again. The daily job runs in GitHub Actions and changes no machine |
 
 ### 2. Other stacks: a pinned, curated list
 
