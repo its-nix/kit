@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, mkdirSync, openSync, closeSync, writeFileSync } from 'node:fs';
-import { tmpdir, homedir } from 'node:os';
+import { mkdtempSync, realpathSync, rmSync, mkdirSync, openSync, closeSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 
 import { git, identity } from './provenance.mjs';
@@ -56,10 +56,6 @@ export function openCodeAssessment({ info, messages }, builders, session, prompt
   const report = final.content.filter(part => part.type === 'text').map(part => part.text).join('\n');
   passing(report);
   return { model: reviewer, report };
-}
-
-export function upstreamTemplate() {
-  return readFileSync(join(homedir(), '.agents/skills/requesting-code-review/code-reviewer.md'), 'utf8');
 }
 
 function snapshot(head, cwd) {

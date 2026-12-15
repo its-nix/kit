@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { reviewBrief } from '../skills/pre-push-review/brief.mjs';
 import { assessment, openCodeAssessment, review } from '../skills/pre-push-review/reviewer.mjs';
 
 const response = (model, text, result = text) => [
@@ -60,8 +61,16 @@ test('requires OpenCode to attest the prompt, model, allowed tools and final ver
   assert.throws(() => openCodeAssessment(rejection, builders, 'ses_123', prompt), { rejected: true });
 });
 
+test('the review brief carries the template, every blocking rule and the severity rule', () => {
+  const brief = reviewBrief();
+  for (const part of ['[DESCRIPTION]', '[PLAN_OR_REQUIREMENTS]', '[BASE_SHA]', '[HEAD_SHA]', '### R-1 ', '### R-2 ', '### R-3 ', '### R-4 '])
+    assert.ok(brief.includes(part), part);
+  assert.match(brief, /Answer Yes when there are no Critical or Important issues/);
+  assert.match(brief, /file, the line and the input that fails/);
+});
+
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -71,8 +80,10 @@ test('Git push reviews the diff, excludes contributing models, rejects, invalida
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const src = join(home, 'src');
   const remote = join(home, 'remote.git');
-  const gate = fileURLToPath(new URL('../skills/pre-push-review/gate.mjs', import.meta.url));
-  for (const path of ['src', 'bin', '.agents/skills/requesting-code-review', '.codex/sessions'])
+  const gate = join(home, 'gate/gate.mjs');
+  // The installed skill is complete on its own: this home has no Superpowers copy.
+  cpSync(fileURLToPath(new URL('../skills/pre-push-review', import.meta.url)), join(home, 'gate'), { recursive: true });
+  for (const path of ['src', 'bin', '.codex/sessions'])
     mkdirSync(join(home, path), { recursive: true });
   const env = { ...process.env, HOME: home, PATH: join(home, 'bin') + ':' + process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', TEST_PARENT_SECRET: 'must-not-reach-reviewer' };
   delete env.CODEX_HOME;
@@ -81,7 +92,6 @@ test('Git push reviews the diff, excludes contributing models, rejects, invalida
   const git = (...args) => run('git', args);
   const cmd = (...args) => run(process.execPath, [gate, ...args]);
   const file = (path, content, mode) => writeFileSync(join(home, path), content, { mode });
-  file('.agents/skills/requesting-code-review/code-reviewer.md', 'Review [DESCRIPTION] [BASE_SHA]..[HEAD_SHA] against [PLAN_OR_REQUIREMENTS]');
   file('bin/claude', `#!/bin/sh
 cat > "$HOME/prompt"
 printf '%s\n' "$@" > "$HOME/flags"
@@ -133,10 +143,11 @@ cat "$HOME/response"
   add('fix-one');
   assert.throws(() => cmd('attest', 'origin', 'feature'), /No passing independent review/);
   cmd('review', 'origin', 'feature');
+  assert.ok(readFileSync(join(home, 'prompt'), 'utf8').includes('### R-1 '));
   const attested = 'Independent-review: APPROVE by claude-sonnet-5-5 at ' + git('rev-parse', 'HEAD') + ' builders=gpt-6.2-sol';
   assert.equal(cmd('attest', 'origin', 'feature'), attested);
   // Only receipts for the current reviewer template and requirements count, and they must agree.
-  const templatePath = '.agents/skills/requesting-code-review/code-reviewer.md';
+  const templatePath = 'gate/code-reviewer.md';
   const template = readFileSync(join(home, templatePath), 'utf8');
   file(templatePath, template + ' changed');
   assert.throws(() => cmd('attest', 'origin', 'feature'), /No passing independent review/);
@@ -407,8 +418,10 @@ test('register --since ignores model messages before that time', t => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'nixkit-since-test-')));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const src = join(home, 'src');
-  const gate = fileURLToPath(new URL('../skills/pre-push-review/gate.mjs', import.meta.url));
-  for (const path of ['src', 'bin', '.agents/skills/requesting-code-review', '.codex/sessions'])
+  const gate = join(home, 'gate/gate.mjs');
+  // The installed skill is complete on its own: this home has no Superpowers copy.
+  cpSync(fileURLToPath(new URL('../skills/pre-push-review', import.meta.url)), join(home, 'gate'), { recursive: true });
+  for (const path of ['src', 'bin', '.codex/sessions'])
     mkdirSync(join(home, path), { recursive: true });
   const env = { ...process.env, HOME: home, PATH: join(home, 'bin') + ':' + process.env.PATH, GIT_CONFIG_NOSYSTEM: '1' };
   delete env.CODEX_HOME;
@@ -417,7 +430,6 @@ test('register --since ignores model messages before that time', t => {
   const git = (...args) => run('git', args);
   const cmd = (...args) => run(process.execPath, [gate, ...args]);
   const file = (path, content, mode) => writeFileSync(join(home, path), content, { mode });
-  file('.agents/skills/requesting-code-review/code-reviewer.md', 'Review [DESCRIPTION] [BASE_SHA]..[HEAD_SHA] against [PLAN_OR_REQUIREMENTS]');
   file('bin/claude', '#!/bin/sh\ncat >/dev/null\ncat "$HOME/response"\n', 0o755);
   file('response', response('claude-opus-5-5', '**Ready to merge?** Yes').map(row => JSON.stringify(row)).join('\n'));
   file('requirements', 'Add the requested fixture.');
