@@ -11,8 +11,8 @@ Goals:
 
 - The same skills and the same behaviour on Claude Code, Codex, OpenCode, Hermes, AGY and Grok.
 - Upstream updates arrive without manual work.
-- Only hand-picked skills are active. Pinned copies meet this goal. The live Superpowers link does not yet: OpenCode and Grok update it themselves, so a new upstream skill can load before the daily PR turns it off. See [open item 6](#open-items).
-- Each step of the work has exactly one owning skill.
+- Only hand-picked skills are active. Pinned copies meet this goal. The live Superpowers link does not yet: OpenCode and Grok update it themselves, so a new upstream skill can load before NixKit turns it off. The gap closes on a machine only when the daily PR is merged, the checkout is updated and `./install.sh --apply --plugins` has run there. See [open item 6](#open-items).
+- Each step of the work has one owning skill, or several that run one after the other.
 - The leanest setup that works everywhere.
 
 Non-goals:
@@ -64,9 +64,17 @@ Every harness installs Superpowers from upstream through its own plugin system. 
 | Claude Code | NixKit marketplace entry with `source: github`, no `version` | When the installer runs `--plugins` again (`claude plugin update`); `autoUpdate` is not set |
 | Codex | NixKit marketplace entry | When the installer runs `--plugins` again (`codex plugin marketplace upgrade`) |
 | OpenCode | `plugins: ["superpowers@git+https://github.com/obra/superpowers.git"]` | Checked every 24 h |
-| Hermes | `hermes plugins install obra/superpowers --enable`. Tested 2026-12-16: the Hermes security scan blocks it, and NixKit does not override the scan. The old pinned copies stay in use | `hermes plugins update`, when the installer runs `--plugins` again |
+| Hermes | `hermes plugins install obra/superpowers --enable`. Tested 2026-12-16: the Hermes security scan blocks it, and NixKit does not override the scan. See [Hermes while the scan blocks](#hermes-while-the-scan-blocks) | `hermes plugins update`, when the installer runs `--plugins` again |
 | Grok | `grok plugin install obra/superpowers --trust`. Tested 2026-12-16 in a home without Claude Code | At session start |
 | AGY | A local checkout inside `~/.gemini/config/`, listed as a `skills.json` entry (not a plugin). Git plugin installs are copies with no update command, and plugin skills ignore `exclude` | `git pull --ff-only`, when the installer runs `--plugins` again. The daily job runs in GitHub Actions and changes no machine |
+
+#### Hermes while the scan blocks
+
+Hermes support is limited until the scan passes or Hermes is retired:
+
+- A profile that already has the old Superpowers, debugging and TDD copies keeps them. `--plugins` stops at the scan and removes nothing. Do not move these copies aside: the catalog no longer holds them, so `--skills` cannot bring them back.
+- A new profile gets the pinned copies from `--skills` and no Superpowers skills, so it has no debugging or TDD skill from NixKit.
+- A person who has read the scan's findings can install the plugin themselves with Hermes' own override. NixKit never does.
 
 ### 2. Other stacks: a pinned, curated list
 
@@ -74,7 +82,7 @@ The cherry-picked skills are installed as skill folders from their pinned entrie
 
 A scheduled GitHub Action runs once a day:
 
-1. Finds the latest upstream commit for each listed skill.
+1. Finds the latest upstream commit for each listed skill. It skips skills in this repository and the `its-nix/kit` snapshots: those are pinned to a reviewed commit that the installer, the manifest and the tests also name, so a person moves them by the steps in the README.
 2. If a skill's content changed, moves its commit in `sources.json` and runs the [checks](#checks).
 3. Opens a PR with the findings and a compare link, and starts CI on its branch. GitHub runs nothing by itself for a PR that a workflow opens.
 4. Leaves the PR for a person to merge. Merging without a person is a later decision (Task 8 of the plan).
@@ -83,7 +91,7 @@ The repository setting "Allow GitHub Actions to create and approve pull requests
 
 The job uses no model and changes no machine. After the merge, `./install.sh --apply --skills` fetches the new commit and records it in that machine's own lock file. It replaces the cached copy only if nobody edited it, and the linked harnesses follow.
 
-Hermes holds separate copies, which the installer never overwrites. To update one, move the old folder in `~/.hermes/skills/` aside and run `./install.sh --apply --skills --agent hermes --skill <name>`. To roll back on any harness, revert the PR and follow the same steps.
+Hermes holds separate copies, which the installer never overwrites. To update a skill that is still in `sources.json`, move the old folder in `~/.hermes/skills/` aside and run `./install.sh --apply --skills --agent hermes --skill <name>`. To roll back on any harness, revert the PR and follow the same steps.
 
 ## Curation file
 
@@ -113,7 +121,7 @@ Turning off a Superpowers skill hides it, but the Superpowers bootstrap tells th
 
 ## Step ownership
 
-Superpowers owns the workflow: brainstorming, plans, building, verifying and finishing. Every other skill supplies a single step. A skill that does not own its step is left out or marked manual-only. `ownership.json` holds this table for CI. A step may have several owning skills when they run one after the other, as in Ship, and then each must be active. Open rows and the Principles row, whose owner is a rules file and not a skill, are not in that file.
+Superpowers owns the workflow: brainstorming, plans, building, verifying and finishing. Every other skill supplies a single step. A skill that does not own its step is left out or marked manual-only. `ownership.json` holds this table for CI. A step may have several owning skills when they run one after the other, as in Ship, and then each must be active. A row without an owning skill has an empty owner list there, and only its left-out skills are checked. Retro is not in the file until its owner is chosen.
 
 | Step | Owner | Left out or manual-only |
 | --- | --- | --- |

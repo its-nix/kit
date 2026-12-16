@@ -353,7 +353,7 @@ These replace the matching text in the tasks.
 
 - Step 5 found no reason to drop Grok's own commands. `grok plugin install obra/superpowers --trust` works in a home without Claude Code, so Grok keeps them.
 - Commands run in the home that `--prefix` names. A plugin that is turned off counts as missing and is turned back on.
-- Hermes commands run in the profile that `--prefix` names. The Hermes security scan blocks Superpowers today. NixKit does not override it, and the old copies stay.
+- Hermes commands run in the profile that `--prefix` names. The Hermes security scan blocks Superpowers today. NixKit does not override it. Old copies stay, and a new profile has no Superpowers skills; the spec describes both cases.
 - AGY updates its vendor folder only when that is a clone of Superpowers.
 
 **Task 4, config**
@@ -371,13 +371,15 @@ These replace the matching text in the tasks.
 
 **Task 6, checks**
 
-- `owner` is one name, or a list when several skills share a step in turn. `Ship` has two. `Principles` has no row, because its owner is a rules file.
+- `owner` is one name, or a list when several skills share a step in turn. `Ship` has two. A step without an owning skill, such as `Principles`, has an empty list, and only its exclusions are checked. An exclusion may hold `*`, as in `plan-*-review`.
 
 **Tasks 7 and 8, daily update**
 
+- The job never moves the `its-nix/kit` snapshots or skills in this repository. The installer accepts the snapshots only at one approved commit, so a person moves that pin together with the manifest, the installer and the tests.
+- Task 7 also delivers the `actions: write` permission in `update-skills.yml` and a `workflow_dispatch` trigger in `ci.yml`.
 - The job compares Git object IDs and modes, and fails when something is flagged but no pin moved. It also reports when upstream changes the review template that the push gate copies.
-- The job starts CI on its branch with `workflow_dispatch`, because a PR opened with `GITHUB_TOKEN` starts none. Its first real run has to confirm that this satisfies the required checks. The owner must turn on "Allow GitHub Actions to create and approve pull requests".
+- The job starts CI on its branch with `workflow_dispatch`, because a PR opened with `GITHUB_TOKEN` starts none. Its first real run has to confirm that the results attach to the PR's head commit and satisfy the required checks. The owner must turn on "Allow GitHub Actions to create and approve pull requests".
 - CI checks every changed pin at its exact commit. A missing skill, an unlisted Superpowers skill or invalid frontmatter fails; everything else is printed for the reviewer.
 - Task 8 is not decided. A person merges the update PRs.
 
-Open question: Superpowers is linked live, as the owner chose, so OpenCode and Grok can load a new upstream skill before the daily PR turns it off. Pinning the plugin to the approved commit would close that gap, and waits for the owner's decision.
+Open question: Superpowers is linked live, as the owner chose, so OpenCode and Grok can load a new upstream skill before it is turned off. It stays available on a machine until the daily PR is merged, the checkout is updated and `./install.sh --apply --plugins` has run there. Pinning the plugin to the approved commit would close that gap, and waits for the owner's decision.
