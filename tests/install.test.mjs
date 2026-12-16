@@ -1644,7 +1644,6 @@ test('--plugins runs commands through the default runner, or echoes them with NI
 test('--plugins detects an installed plugin from each harness config file', (t) => {
   const cases = [
     ['claude-code', '.claude/settings.json', JSON.stringify({ enabledPlugins: { 'superpowers@nixkit': true } }), 'claude plugin update superpowers@nixkit'],
-    ['opencode', '.config/opencode/opencode.json', JSON.stringify({ plugins: ['superpowers@git+https://github.com/obra/superpowers.git'] }), 'opencode plugin update superpowers'],
     ['grok', '.grok/installed-plugins/registry.json', grokRegistry('https://github.com/obra/superpowers'), 'grok plugin update superpowers'],
     ['agy', '.gemini/config/vendor/superpowers/.git/config', '[remote "origin"]\n\turl = https://github.com/obra/superpowers\n', 'git -C VENDOR pull --ff-only https://github.com/obra/superpowers HEAD'],
     ['hermes', 'plugins/superpowers/plugin.yaml', 'name: superpowers\n', 'hermes -p default plugins update superpowers'],
@@ -1726,6 +1725,48 @@ test('a Claude Code folder outside the home stops only a run that writes there',
   assert.match(claude.stderr, /is outside your home; pass --prefix/);
 });
 
+test('--plugins prints the command that removes old copies only when this home no longer links to them', (t) => {
+  const f = pluginFixture(t);
+  f.linkRetired();
+  const run = (...agents) => f.echo(['--plugins', '--apply', ...agents, '--prefix', f.prefix]);
+  const some = run('--agent', 'codex');
+  assert.equal(some.status, 0, some.stderr);
+  assert.match(some.stderr, /Links in this home still use them/);
+  assert.doesNotMatch(some.stderr, /rm -r/);
+  const all = run(...sharedReaders);
+  assert.equal(all.status, 0, all.stderr);
+  assert.ok(all.stderr.includes(`rm -r ${JSON.stringify(f.cached)}`), all.stderr);
+});
+
+test('--plugins needs OpenCode itself before it removes a link OpenCode reads', (t) => {
+  for (const listed of [false, true]) {
+    const f = pluginFixture(t);
+    for (const name of ['codex', 'grok', 'npx']) f.mock(name);
+    const link = f.linkRetired();
+    const config = path.join(f.prefix, '.config/opencode/opencode.json');
+    fs.mkdirSync(path.dirname(config), { recursive: true });
+    fs.writeFileSync(config, JSON.stringify({ plugins: listed ? ['superpowers@git+https://github.com/obra/superpowers.git'] : [] }));
+    const node = path.join(f.base, 'node only'); fs.mkdirSync(node); fs.symlinkSync(process.execPath, path.join(node, 'node'));
+    const result = f.run(['--plugins', '--apply', ...sharedReaders, '--prefix', f.prefix], { PATH: `${f.bin}:${node}:/usr/bin:/bin` });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /opencode: opencode is not installed or not on PATH/);
+    assert.equal(fs.readlinkSync(link), f.cached);
+  }
+});
+
+test('--plugins gives its commands one absolute Claude folder and no inherited Git folder', (t) => {
+  const f = pluginFixture(t);
+  fs.mkdirSync(f.prefix, { recursive: true });
+  f.mock('claude', { body: `fs.appendFileSync(process.env.HARNESS_TEST_LOG, JSON.stringify({env:['CLAUDE_CONFIG_DIR','GIT_DIR','GIT_WORK_TREE'].map((key)=>process.env[key]??null)})+'\\n');\n` });
+  const result = f.run(['--plugins', '--apply', '--agent', 'claude-code'], {
+    HOME: f.prefix, CLAUDE_CONFIG_DIR: path.relative(f.root, path.join(f.prefix, '.claude-work')), GIT_DIR: '/elsewhere/.git', GIT_WORK_TREE: '/elsewhere',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const environments = f.commands().filter((entry) => entry.env).map((entry) => entry.env);
+  assert.equal(environments.length, 2);
+  for (const environment of environments) assert.deepEqual(environment, [fs.realpathSync(path.join(f.prefix, '.claude-work')), null, null]);
+});
+
 test('--plugins stops when the agent reads its config somewhere else', (t) => {
   const f = pluginFixture(t);
   fs.mkdirSync(f.prefix, { recursive: true });
@@ -1781,7 +1822,7 @@ test('--plugins detects an OpenCode plugin listed as an object', (t) => {
   fs.writeFileSync(config, JSON.stringify({ plugins: [{ package: 'superpowers@git+https://github.com/obra/superpowers.git' }] }));
   const result = f.run(['--plugins', '--agent', 'opencode', '--prefix', f.prefix]);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /^run: opencode plugin update superpowers$/m);
+  assert.doesNotMatch(result.stdout, /^run:/m);
 });
 
 test('--plugins uses an existing opencode.jsonc and refuses two OpenCode configs', (t) => {
@@ -1797,7 +1838,7 @@ test('--plugins uses an existing opencode.jsonc and refuses two OpenCode configs
   const config = JSON.parse(fs.readFileSync(jsonc, 'utf8'));
   assert.equal(config.theme, 'dark');
   assert.equal(config.permissions[0].resource, 'writing-plans');
-  assert.match(run().stdout, /^run: opencode plugin update superpowers$/m);
+  assert.doesNotMatch(run().stdout, /^run:/m);
   fs.writeFileSync(json, '{}\n');
   const both = run();
   assert.notEqual(both.status, 0);

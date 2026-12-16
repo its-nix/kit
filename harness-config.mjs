@@ -35,29 +35,31 @@ function arrayAt(file, value, key) {
   return value;
 }
 
-// Replaces the managed block, which is always the last thing in the file.
-function withBlock(file, current, lines) {
+// Puts the managed block at the end of the file.
+function withBlock(outside, lines) {
   const block = [START, ...lines, END].join('\n');
-  const outside = stripBlock(file, current);
   return outside ? `${outside}\n\n${block}\n` : `${block}\n`;
 }
 
 const count = (text, marker) => text.split(marker).length - 1;
-// Whether the text may end inside a multiline string. Comment lines don't count.
-const mayBeInString = (text) => ['"""', "'''"].some((quote) => count(text.replace(/^\s*#.*$/gm, ''), quote) % 2 === 1);
+// TOML comments and strings. Blanking the strings leaves only markers that are real comments.
+const tomlToken = /#[^\n]*|"""(?:\\[\s\S]|[^\\])*?"{3,5}|'''[\s\S]*?'{3,5}|"(?:\\.|[^"\\\n])*"|'[^'\n]*'/g;
+const blankStrings = (text) => text.replace(tomlToken, (token) => (token.startsWith('#') ? token : token.replace(/[^\n]/g, 'x')));
 // Every line the writer has ever put inside a block, for TOML and YAML.
 const ownedLine = /^(?:|\[\[skills\.config\]\]|name = "[\w:-]+"|enabled = false|\[skills\]|skills:|disabled = \[[^\]]*\]| {2}disabled: \[[^\]]*\])$/;
 
 // Returns the file without its managed block. Only zero markers, or one whole block that
 // NixKit wrote, is safe to rewrite; anything else may hide user content.
-function stripBlock(file, current) {
-  const text = current ?? '';
-  if (count(text, START) + count(text, END) === 0) return text.replace(/\n+$/, '');
+function stripBlock(file, text, toml) {
+  const shown = toml ? blankStrings(text) : text;
+  if (count(shown, START) + count(shown, END) === 0) return text.replace(/\n+$/, '');
   const lines = text.split('\n');
-  const start = lines.indexOf(START);
-  const end = lines.indexOf(END);
-  const before = lines.slice(0, start).join('\n');
-  if (count(text, START) !== 1 || count(text, END) !== 1 || start === -1 || end < start || mayBeInString(before)
+  const start = shown.split('\n').indexOf(START);
+  const end = shown.split('\n').indexOf(END);
+  // A setting right under the block is part of its table, so moving the block would change what it means.
+  const next = lines.slice(end + 1).find((line) => line.trim() && !/^\s*#/.test(line)) ?? '';
+  const continues = next && (toml ? !/^\s*\[/.test(next) : /^[\s-]/.test(next));
+  if (continues || count(shown, START) !== 1 || count(shown, END) !== 1 || start === -1 || end < start
       || !lines.slice(start + 1, end).every((line) => ownedLine.test(line))) fail(file, 'the nixkit superpowers block is damaged; merge it by hand.');
   return [...lines.slice(0, start), ...lines.slice(end + 1)].join('\n').replace(/\n+$/, '');
 }
@@ -80,18 +82,18 @@ function yamlSkillsConflict(text) {
 
 // Writes the managed block only when there is a skill to turn off. If the user's own skills settings
 // may clash with it, the file keeps only their text, and `manual` names what they have to turn off.
-function managedBlock(file, current, { conflicts, names, lines }) {
-  const outside = stripBlock(file, current);
-  const unmanaged = !current?.includes(START) ? current : outside && `${outside}\n`;
+function managedBlock(file, current, { conflicts, names, lines, toml = true }) {
+  const outside = stripBlock(file, current ?? '', toml);
+  const unmanaged = outside === (current ?? '').replace(/\n+$/, '') ? current : outside && `${outside}\n`;
   if (!names.length) return { file, text: unmanaged };
-  if (conflicts(outside) || mayBeInString(outside)) return { file, text: unmanaged, manual: names };
-  return { file, text: withBlock(file, current, lines) };
+  if (conflicts(outside)) return { file, text: unmanaged, manual: names };
+  return { file, text: withBlock(outside, lines) };
 }
 
 // OpenCode plugin entries are a package string or an object naming the package.
 const opencodePluginName = (entry) => (typeof entry === 'string' ? entry : entry?.package ?? entry?.name);
 
-const opencodeSpec = (repo) => `${repo.split('/').pop()}@git+https://github.com/${repo}.git`;
+export const opencodeSpec = (repo) => `${repo.split('/').pop()}@git+https://github.com/${repo}.git`;
 // The plugin from its own repository, at any ref. The same name from elsewhere is another package.
 export const isOpencodePlugin = (entry, repo) => String(opencodePluginName(entry) ?? '').split('#')[0] === opencodeSpec(repo);
 
@@ -146,6 +148,7 @@ export function renderHarnessConfig(agent, current, plugin, prefix, {
     },
     hermes: () => managedBlock(`${prefix}/config.yaml`, current, {
       conflicts: yamlSkillsConflict,
+      toml: false,
       names: qualified,
       lines: ['skills:', `  disabled: [${qualified.join(', ')}]`],
     }),

@@ -1103,13 +1103,14 @@ function isRetiredCopy(agent, destination, name, lock) {
   try { return directoryHash(destination) === lock.skills[name].sha256; } catch { return false; }
 }
 
+// Claude Code also reads the links that --skills puts in this checkout.
+const skillDirectories = (agent) => [skillDirectory(agent), ...(agent === 'claude-code' ? [path.join(root, '.claude/skills')] : [])];
+
 // Splits the agent's existing skill paths for plugin skills into NixKit-installed copies and the user's own.
 export function retiredLinks(agent, names) {
-  // Claude Code also reads the links that --skills puts in this checkout.
-  const directories = [skillDirectory(agent), ...(agent === 'claude-code' ? [path.join(root, '.claude/skills')] : [])];
   const lock = agent === 'hermes' ? readLock() : null;
   const remove = []; const keep = [];
-  for (const destination of directories.flatMap((directory) => names.map((name) => path.join(directory, name)))) {
+  for (const destination of skillDirectories(agent).flatMap((directory) => names.map((name) => path.join(directory, name)))) {
     const name = path.basename(destination);
     if (lstat(destination)) (isRetiredCopy(agent, destination, name, lock) ? remove : keep).push(destination);
   }
@@ -1179,11 +1180,16 @@ function checkAgentHome(agent) {
 // The command must install in the home whose links and config this run changes, whatever the caller's
 // environment points at. Without --prefix, Claude Code keeps the CLAUDE_CONFIG_DIR that was resolved.
 function pluginEnvironment(agent) {
-  if (agent === 'hermes') return { ...process.env, HERMES_HOME: options.prefix };
-  const env = { ...process.env, HOME: options.prefix };
+  const env = { ...process.env };
+  // Git must act on the folder it is given, also inside a Git hook.
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_PREFIX']) delete env[key];
+  if (agent === 'hermes') return { ...env, HERMES_HOME: options.prefix };
+  env.HOME = options.prefix;
   const elsewhere = ['CODEX_HOME', 'GROK_HOME', 'XDG_CONFIG_HOME', 'OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'OPENCODE_CONFIG_CONTENT'];
   if (options.prefixExplicit) elsewhere.push('CLAUDE_CONFIG_DIR', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME');
   for (const key of elsewhere) delete env[key];
+  // The caller's value may be relative to another folder.
+  if (env.CLAUDE_CONFIG_DIR) env.CLAUDE_CONFIG_DIR = claudeDirectory();
   return env;
 }
 
@@ -1237,7 +1243,8 @@ function planPlugins(plugin) {
       prefix: options.prefix,
     });
     if (executes) {
-      for (const command of new Set(commands.map(([name]) => name))) {
+      // OpenCode has no command once the plugin is listed, but a missing OpenCode never loads it.
+      for (const command of new Set([...commands.map(([name]) => name), ...(agent === 'opencode' ? [agent] : [])])) {
         if (!available(command)) problems.push(`${agent}: ${command} is not installed or not on PATH`);
       }
     }
@@ -1280,7 +1287,12 @@ function installPlugins(plugin) {
   // Links in homes that this run did not select may still point into the checkout's cache.
   const cache = path.join(root, '.agents/skills');
   const cached = plugin.skills.filter((name) => lstat(path.join(cache, name)));
-  if (cached.length) console.error(`kept the old copies in ${cache}: ${cached.join(', ')}. Agents started in this checkout still find them. When no home links to them, remove them:\n  rm -r ${cached.map((name) => JSON.stringify(path.join(cache, name))).join(' ')}`);
+  if (!cached.length) return;
+  const linked = defaultAgents.some((agent) => skillDirectories(agent)
+    .some((directory) => cached.some((name) => isRetiredCopy(agent, path.join(directory, name), name))));
+  console.error(`kept the old copies in ${cache}: ${cached.join(', ')}. Agents started in this checkout still find them. ${linked
+    ? 'Links in this home still use them, so leave them for now.'
+    : `When no other home links to them, remove them:\n  rm -r ${cached.map((name) => JSON.stringify(path.join(cache, name))).join(' ')}`}`);
 }
 
 export const skillNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;

@@ -1,10 +1,13 @@
+import { opencodeSpec } from './harness-config.mjs';
+
 const MARKETPLACE = 'nixkit';
 const NIXKIT = 'its-nix/kit';
 
 // Returns the argv lists that install (or update) the plugin for one agent.
 // Reinstalling turns a disabled plugin back on in Claude Code and Codex; Grok needs `enable` instead.
 // Codex's commands can always run again, so they don't depend on what is installed.
-// Opencode installs through a config entry (see the installer), and pi has no plugin support.
+// OpenCode updates its plugins by itself every 24 hours. Its update command needs a background service, which
+// may belong to another home. Pi has no plugin support.
 export function pluginCommands(agent, { plugin }, { installed, prefix }) {
   const name = plugin.split('/').pop();
   const vendor = `${prefix}/.gemini/config/vendor/${name}`;
@@ -19,7 +22,7 @@ export function pluginCommands(agent, { plugin }, { installed, prefix }) {
       ['codex', 'plugin', 'marketplace', 'upgrade', MARKETPLACE],
       ['codex', 'plugin', 'add', `${name}@${MARKETPLACE}`],
     ],
-    opencode: installed ? [['opencode', 'plugin', 'update', name]] : [],
+    opencode: installed ? [] : [['opencode', 'plugin', 'add', opencodeSpec(plugin)]],
     hermes: installed
       ? [[...hermes, 'plugins', 'update', name], [...hermes, 'plugins', 'enable', name]]
       : [[...hermes, 'plugins', 'install', plugin, '--enable']],

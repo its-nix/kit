@@ -52,13 +52,14 @@ test('scanSkillChange flags invisible characters and bidi controls', () => {
 test('scanSkillChange flags only new links', () => {
   const before = new Map([['SKILL.md', doc('See https://old.example/a.')]]);
   assert.deepEqual(scanSkillChange('demo', before, before), []);
-  const found = scanSkillChange('demo', before, new Map([['SKILL.md', doc('See https://old.example/a and https://evil.example/x.')]]));
+  const found = scanSkillChange('demo', before, new Map([['SKILL.md', doc('Also see https://old.example/a. And https://evil.example/x.')]]));
   assert.equal(found.length, 1);
   assert.match(found[0], /SKILL\.md.*evil\.example/);
 });
 
 test('scanSkillChange compares whole link addresses', () => {
   const at = (link) => new Map([['SKILL.md', doc(`Read [guide](${link}).`)]]);
+  assert.equal(scanSkillChange('demo', at('https://example.org/guide'), at('https://example.org/guide!')).length, 1);
   for (const base of ['https://example.org/topic_(v1)', "https://example.org/it's", 'HTTPS://example.org/a]b']) {
     assert.equal(scanSkillChange('demo', at(`${base}/old`), at(`${base}/new`)).length, 1, base);
     assert.deepEqual(scanSkillChange('demo', at(`${base}/old`), at(`${base}/old`)), []);
@@ -151,9 +152,9 @@ test('checkCuration applies exclusion patterns, also for steps without an owning
   assert.deepEqual(checkCuration(sources, rows), [
     'excluded skill plan-eng-review is active for step Plans', 'excluded skill principle-fix-root-causes is active for step Principles',
   ]);
-  const active = [...read('sources.json').filter((source) => source.plugin), { repo: 'a/b', ref: sha, skills: ['plan-eng-review', 'careful', 'principle-x'] }];
+  const active = [...read('sources.json').filter((source) => source.plugin), { repo: 'a/b', ref: sha, skills: ['plan-eng-review', 'careful', 'principle-x', 'create-verification-skill'] }];
   const found = checkCuration(active, read('ownership.json')).filter((line) => line.startsWith('excluded'));
-  assert.equal(found.length, 3, found.join('\n'));
+  assert.equal(found.length, 4, found.join('\n'));
 });
 
 test('checkCuration reports a copy of a plugin skill that is turned off', () => {

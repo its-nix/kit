@@ -38,8 +38,8 @@ export function checkCuration(sources, ownership) {
 
 // Every character that shows nothing or changes the reading direction, except the emoji style selectors.
 const invisible = /[[\p{Bidi_Control}\p{Default_Ignorable_Code_Point}]--[\uFE00-\uFE0F]]/v;
-// Reads up to the next space, so text right after a link may count as part of it but no part of a link is lost.
-const links = (text) => new Set((text.match(/https?:\/\/[^\s<>"`]+/gi) ?? []).map((link) => link.replace(/[.,;:!?'*)\]]+$/, '')));
+// Reads up to the next space. Punctuation after a link counts as part of it: only a needless finding, never a missed one.
+const links = (text) => new Set(text.match(/https?:\/\/[^\s<>"`]+/gi) ?? []);
 const words = (text) => text.split(/\s+/).filter(Boolean).length;
 
 // Reads the frontmatter with Ruby's bundled YAML parser, which macOS and GitHub's runners ship. A key that
