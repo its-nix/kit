@@ -12,7 +12,8 @@ const vendor = `${prefix}/.gemini/config/vendor/superpowers`;
 
 // Flags were confirmed against each CLI's --help: claude plugin {marketplace add,install,update} --scope,
 // codex plugin {add,marketplace add,marketplace upgrade}, opencode plugin update, hermes plugins
-// {install --enable,update}, grok plugin {install --trust,update}.
+// {install --enable,update}, grok plugin {install --trust,enable,update}. Codex's commands and Grok's enable
+// can run again without an error; Grok's install cannot.
 const expected = {
   'claude-code': [
     [
@@ -27,9 +28,14 @@ const expected = {
   codex: [
     [
       ['codex', 'plugin', 'marketplace', 'add', 'its-nix/kit'],
+      ['codex', 'plugin', 'marketplace', 'upgrade', 'nixkit'],
       ['codex', 'plugin', 'add', 'superpowers@nixkit'],
     ],
-    [['codex', 'plugin', 'marketplace', 'upgrade', 'nixkit']],
+    [
+      ['codex', 'plugin', 'marketplace', 'add', 'its-nix/kit'],
+      ['codex', 'plugin', 'marketplace', 'upgrade', 'nixkit'],
+      ['codex', 'plugin', 'add', 'superpowers@nixkit'],
+    ],
   ],
   opencode: [[], [['opencode', 'plugin', 'update', 'superpowers']]],
   hermes: [
@@ -38,7 +44,7 @@ const expected = {
   ],
   grok: [
     [['grok', 'plugin', 'install', 'obra/superpowers', '--trust']],
-    [['grok', 'plugin', 'update', 'superpowers']],
+    [['grok', 'plugin', 'enable', 'superpowers'], ['grok', 'plugin', 'update', 'superpowers']],
   ],
   agy: [
     [['git', 'clone', 'https://github.com/obra/superpowers', vendor]],

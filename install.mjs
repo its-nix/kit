@@ -1063,7 +1063,6 @@ function instructionPath(agent) {
 const fileText = (file) => {
   try { return fs.readFileSync(file, 'utf8'); } catch { return null; }
 };
-const prefixText = (relative) => fileText(path.join(options.prefix, relative));
 const fileJson = (file) => {
   try { return JSON.parse(fileText(file)); } catch { return null; }
 };
@@ -1076,28 +1075,18 @@ function opencodeConfig() {
   return lstat(jsonc) ? jsonc : json;
 }
 
-// The names in one array of Grok's [plugins] table.
-function grokPlugins(key) {
-  const section = (prefixText('.grok/config.toml') ?? '').split(/^\s*\[plugins\]\s*$/m)[1]?.split(/^\s*\[/m)[0] ?? '';
-  return new RegExp(`^\\s*${key}\\s*=\\s*\\[([^\\]]*)\\]`, 'm').exec(section)?.[1] ?? '';
-}
-const namesSuperpowers = (list) => /(["'])(?:[^"']*\/)?superpowers\1/.test(list.replace(/#.*$/gm, ''));
-
-// Whether each agent has the Superpowers plugin turned on, read from files only. This only chooses between the
-// install and update commands; it never decides that a link can go.
+// Whether each agent has the Superpowers plugin, read from files only. This only chooses between the install
+// and update commands; it never decides that a link can go. Codex is not here: its commands are always the same.
 const pluginInstalled = {
   'claude-code': () => fileJson(path.join(claudeDirectory(), 'settings.json'))?.enabledPlugins?.['superpowers@nixkit'] === true,
-  codex: () => {
-    const section = (prefixText('.codex/config.toml') ?? '').split(/^\[plugins\."superpowers@nixkit"\]\s*$/m)[1]?.split(/^\s*\[/m)[0];
-    return section !== undefined && !/^\s*enabled\s*=\s*false\b/m.test(section);
-  },
   opencode: () => {
     const plugins = ['opencode.json', 'opencode.jsonc']
       .flatMap((name) => fileJson(path.join(options.prefix, '.config/opencode', name))?.plugins ?? []);
     return plugins.some((entry) => isOpencodePlugin(entry, 'obra/superpowers'));
   },
-  // `grok plugin install` adds the plugin's name or ID to [plugins] enabled.
-  grok: () => namesSuperpowers(grokPlugins('enabled')) && !namesSuperpowers(grokPlugins('disabled')),
+  // Grok's own list of installed plugins. A plugin that is turned off stays in it.
+  grok: () => Object.values(fileJson(path.join(options.prefix, '.grok/installed-plugins/registry.json'))?.repos ?? {})
+    .some((repo) => /^https:\/\/github\.com\/obra\/superpowers(?:\.git)?$/.test(repo?.kind?.url)),
   agy: () => Boolean(lstat(path.join(options.prefix, '.gemini/config/vendor/superpowers/.git'))),
   // Hermes installs plugins into $HERMES_HOME/plugins/<manifest name>; the prefix is HERMES_HOME.
   hermes: () => lstat(path.join(options.prefix, 'plugins/superpowers'))?.isDirectory() ?? false,
@@ -1174,6 +1163,19 @@ function pendingHarnessConfig(agent, plugin) {
   return { current, ...renderHarnessConfig(agent, current, plugin, options.prefix, settings) };
 }
 
+// Without --prefix, a run must stop if the agent itself would read another folder than the one NixKit writes.
+function checkAgentHome(agent) {
+  if (options.prefixExplicit) return;
+  const homes = {
+    codex: { CODEX_HOME: '.codex' }, grok: { GROK_HOME: '.grok' },
+    opencode: { XDG_CONFIG_HOME: '.config', OPENCODE_CONFIG_DIR: '.config/opencode', OPENCODE_CONFIG: '.config/opencode/opencode.json' },
+  };
+  for (const [key, usual] of Object.entries(homes[agent] ?? {})) {
+    const value = process.env[key];
+    if (value && path.resolve(value) !== path.join(path.resolve(os.homedir()), usual)) fail(`${key} points at another folder (${value}); unset it for this run, or pass --prefix to choose the home.`);
+  }
+}
+
 // The command must install in the home whose links and config this run changes, whatever the caller's
 // environment points at. Without --prefix, Claude Code keeps the CLAUDE_CONFIG_DIR that was resolved.
 function pluginEnvironment(agent) {
@@ -1222,13 +1224,16 @@ function planPlugins(plugin) {
     let retired = remove.filter((destination) => !seen.has(destination));
     for (const destination of [...keep, ...remove]) seen.add(destination);
     const waiting = waitingReaders(agent);
-    if (waiting.length) {
+    if (agent === 'agy') {
+      // Not yet confirmed in AGY itself: that it loads the skills named in its personal skills.json.
+      kept.push(...retired.map((destination) => `kept ${destination}: remove it once AGY lists this skill from vendor/superpowers`));
+      retired = [];
+    } else if (waiting.length) {
       kept.push(...retired.map((destination) => `kept ${destination}: still used by ${waiting.join(', ')}`));
       retired = [];
     }
     const commands = pluginCommands(agent, plugin, {
       installed: pluginInstalled[agent]?.() ?? false,
-      off: agent === 'grok' && namesSuperpowers(grokPlugins('disabled')),
       prefix: options.prefix,
     });
     if (executes) {
@@ -1237,7 +1242,7 @@ function planPlugins(plugin) {
       }
     }
     let config = null;
-    try { retired.forEach(checkRetirable); if (agent === 'agy') checkVendorClone(plugin); }
+    try { checkAgentHome(agent); retired.forEach(checkRetirable); if (agent === 'agy') checkVendorClone(plugin); }
     catch (error) { problems.push(`${agent}: ${error.message}`); }
     try { config = pendingHarnessConfig(agent, plugin); }
     catch (error) { problems.push(`${agent}: ${error.message}`); }
@@ -1275,7 +1280,7 @@ function installPlugins(plugin) {
   // Links in homes that this run did not select may still point into the checkout's cache.
   const cache = path.join(root, '.agents/skills');
   const cached = plugin.skills.filter((name) => lstat(path.join(cache, name)));
-  if (cached.length) console.error(`kept the old copies in ${cache}: ${cached.join(', ')}. Remove them by hand when no home links to them.`);
+  if (cached.length) console.error(`kept the old copies in ${cache}: ${cached.join(', ')}. Agents started in this checkout still find them. When no home links to them, remove them:\n  rm -r ${cached.map((name) => JSON.stringify(path.join(cache, name))).join(' ')}`);
 }
 
 export const skillNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
