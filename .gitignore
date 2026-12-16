@@ -19,5 +19,3 @@ tmp/
 credentials*.json
 auth.json
 __pycache__/
-# Daily update report written by scripts/update-skills.mjs outside CI.
-update-report.md
