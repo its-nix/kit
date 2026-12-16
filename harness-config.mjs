@@ -63,18 +63,17 @@ function stripBlock(file, current) {
 
 // Finds a line that may define `skills` in TOML. There is no TOML parser here, so this looks at every
 // line, also inside strings and other tables: a false match only leaves the setting to the user.
-function tomlSkillsConflict(text, allowedHeader = null) {
-  return text.split('\n').some((line) => !allowedHeader?.test(line)
-    // An escaped key can spell any name.
-    && (/^\s*\[{0,2}\s*(?:skills|"skills"|'skills')\s*[.\]=]/.test(line) || /^\s*\[{0,2}\s*"[^"]*\\/.test(line)));
+function tomlSkillsConflict(text) {
+  // An escaped key can spell any name.
+  return /^\s*\[{0,2}\s*(?:(?:skills|"skills"|'skills')\s*[.\]=]|"[^"\n]*\\)/m.test(text);
 }
 
-// Finds a top-level YAML `skills` key, or a layout that a block mapping cannot be appended to.
+// Finds a top-level YAML `skills` key, a merge that may hold one, or a layout that a block mapping cannot be appended to.
 function yamlSkillsConflict(text) {
   const lines = text.split('\n').filter((line) => line.trim() && !/^\s*#/.test(line));
   if (/^---\s*(?:#.*)?$/.test(lines[0] ?? '')) lines.shift();
   if (!lines.length) return false;
-  return /^(?:skills|"skills"|'skills')\s*:/m.test(text) || /^(?:\.\.\.|"[^"]*\\|[?!&])/m.test(text) || /^---/m.test(lines.join('\n'))
+  return /^(?:skills|"skills"|'skills'|<<)\s*:/m.test(text) || /^(?:\.\.\.|"[^"]*\\|[?!&])/m.test(text) || /^---/m.test(lines.join('\n'))
     || !/^(?:"[^"]*"|'[^']*'|[\w$./-][^:#]*)\s*:(?:\s|$)/.test(lines[0]) || /^-\s/.test(lines[0]);
 }
 
@@ -120,8 +119,7 @@ export function renderHarnessConfig(agent, current, plugin, prefix, {
       return jsonResult(file, current, settings);
     },
     codex: () => managedBlock(`${prefix}/.codex/config.toml`, current, {
-      // [[skills.config]] entries add up, and other [skills.*] tables are independent of them.
-      conflicts: (text) => tomlSkillsConflict(text, /^\s*(?:\[\[skills\.config\]\]|\[skills\.(?!config\b)[\w-]+\])/),
+      conflicts: tomlSkillsConflict,
       names: qualified,
       lines: qualified.flatMap((name, index) => [
         ...(index ? [''] : []),
@@ -154,7 +152,7 @@ export function renderHarnessConfig(agent, current, plugin, prefix, {
       // Grok's docs don't say which form plugin skills match, so list both.
       const names = plugin.disabled.flatMap((name) => [name, `${short}:${name}`]);
       return managedBlock(`${prefix}/.grok/config.toml`, current, {
-        conflicts: (text) => tomlSkillsConflict(text),
+        conflicts: tomlSkillsConflict,
         names,
         lines: ['[skills]', `disabled = [${quoted(names)}]`],
       });

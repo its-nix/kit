@@ -519,7 +519,7 @@ function plannedRenameIdentity(target) {
 
 const assertRepositoryParent = (target, label) => assertRepositoryMutationPath(target, label, { includeTarget: false });
 
-function atomicWrite(file, contents, label, assertPath = assertRepositoryParent, mode = 0o600) {
+function atomicWrite(file, contents, label, assertPath = assertRepositoryParent, mode = 0o600, assertUnchanged = () => {}) {
   assertPath(file, label);
   const temporary = `${file}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
   try {
@@ -527,6 +527,7 @@ function atomicWrite(file, contents, label, assertPath = assertRepositoryParent,
     const fd = fs.openSync(temporary, 'wx', 0o600);
     try { fs.fchmodSync(fd, mode); fs.writeFileSync(fd, contents); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     assertPath(file, label);
+    assertUnchanged();
     fs.renameSync(temporary, file);
     syncDirectory(path.dirname(file));
   } finally {
@@ -1031,27 +1032,23 @@ function claudeDirectory() {
   const configured = process.env.CLAUDE_CONFIG_DIR;
   if (options.prefixExplicit || !configured) return path.join(options.prefix, '.claude');
   const home = path.resolve(os.homedir());
-  const resolved = path.resolve(configured);
-  if (!isContained(home, resolved)) fail(`CLAUDE_CONFIG_DIR (${resolved}) is outside your home; pass --prefix to choose the destination.`);
   // The prefix is the canonical home, so map the directory onto it.
-  return path.join(options.prefix, path.relative(home, resolved));
+  return path.join(options.prefix, path.relative(home, path.resolve(configured)));
+}
+
+function checkClaudeDirectory() {
+  if (!isContained(options.prefix, claudeDirectory())) fail(`CLAUDE_CONFIG_DIR (${path.resolve(process.env.CLAUDE_CONFIG_DIR)}) is outside your home; pass --prefix to choose the destination.`);
 }
 
 // The directory an agent reads user skills from.
 function skillDirectory(agent) {
   if (agent === 'claude-code') return path.join(claudeDirectory(), 'skills');
   if (agent === 'hermes') return path.join(options.prefix, 'skills');
-  return path.join(options.prefix, skillRelativeRoot(agent));
-}
-
-function skillRelativeRoot(agent) {
   // Grok already reads ~/.agents/skills. A second link under ~/.grok/skills would shadow it.
   // AGY's app and CLI both read ~/.gemini/config/skills. The CLI-only
   // ~/.gemini/skills and ~/.gemini/antigravity-cli/skills directories take priority
   // and are not read by the app, so this installer does not write them.
-  if (agent === 'claude-code') return '.claude/skills';
-  if (agent === 'agy') return '.gemini/config/skills';
-  return '.agents/skills';
+  return path.join(options.prefix, agent === 'agy' ? '.gemini/config/skills' : '.agents/skills');
 }
 
 function instructionPath(agent) {
@@ -1086,7 +1083,8 @@ function grokPlugins(key) {
 }
 const namesSuperpowers = (list) => /(["'])(?:[^"']*\/)?superpowers\1/.test(list.replace(/#.*$/gm, ''));
 
-// Whether each agent has the Superpowers plugin turned on, read from files only.
+// Whether each agent has the Superpowers plugin turned on, read from files only. This only chooses between the
+// install and update commands; it never decides that a link can go.
 const pluginInstalled = {
   'claude-code': () => fileJson(path.join(claudeDirectory(), 'settings.json'))?.enabledPlugins?.['superpowers@nixkit'] === true,
   codex: () => {
@@ -1135,7 +1133,7 @@ function checkRetirable(destination) {
 }
 
 function removeRetired(agent, destinations) {
-  const lock = readLock();
+  const lock = agent === 'hermes' ? readLock() : null;
   for (const destination of destinations) {
     checkRetirable(destination);
     if (!isRetiredCopy(agent, destination, path.basename(destination), lock)) fail(`${destination} changed during installation; rerun.`);
@@ -1181,8 +1179,9 @@ function pendingHarnessConfig(agent, plugin) {
 function pluginEnvironment(agent) {
   if (agent === 'hermes') return { ...process.env, HERMES_HOME: options.prefix };
   const env = { ...process.env, HOME: options.prefix };
-  for (const key of ['CODEX_HOME', 'GROK_HOME', 'XDG_CONFIG_HOME']) delete env[key];
-  if (options.prefixExplicit) delete env.CLAUDE_CONFIG_DIR;
+  const elsewhere = ['CODEX_HOME', 'GROK_HOME', 'XDG_CONFIG_HOME', 'OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'OPENCODE_CONFIG_CONTENT'];
+  if (options.prefixExplicit) elsewhere.push('CLAUDE_CONFIG_DIR', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME');
+  for (const key of elsewhere) delete env[key];
   return env;
 }
 
@@ -1203,12 +1202,12 @@ function checkVendorClone(plugin) {
   if (origin !== url && origin !== `${url}.git`) fail(`${vendor} is not a clone of ${url}; move it aside.`);
 }
 
-// Agents that read the same skill directory as agent, are not selected, and lack the plugin.
-// Pi never gets the plugin, so a link it reads goes only when pi is selected.
+// Agents that read the same skill directory as agent and are not selected. Whether they have the plugin
+// cannot be read safely from their config, so their shared links stay.
 function waitingReaders(agent) {
   // Hermes has its own home; only the native agents can share a directory.
-  const readers = agent === 'hermes' ? [agent] : defaultAgents.filter((reader) => skillDirectory(reader) === skillDirectory(agent));
-  return readers.filter((reader) => !options.agents.includes(reader) && !(pluginInstalled[reader]?.() ?? false));
+  if (agent === 'hermes') return [];
+  return defaultAgents.filter((reader) => !options.agents.includes(reader) && skillDirectory(reader) === skillDirectory(agent));
 }
 
 // Plans every selected agent and fails, listing each problem, before anything changes.
@@ -1222,7 +1221,6 @@ function planPlugins(plugin) {
     const kept = keep.filter((destination) => !seen.has(destination)).map(keptWarning);
     let retired = remove.filter((destination) => !seen.has(destination));
     for (const destination of [...keep, ...remove]) seen.add(destination);
-    // A shared link stays while an agent that reads it is not selected and lacks the plugin.
     const waiting = waitingReaders(agent);
     if (waiting.length) {
       kept.push(...retired.map((destination) => `kept ${destination}: still used by ${waiting.join(', ')}`));
@@ -1263,10 +1261,11 @@ function installPlugins(plugin) {
     console.log(`write: ${config.file}`);
     if (options.apply) {
       ensureSafeDirectory(path.dirname(config.file));
-      if (process.env.NIXKIT_TEST_EDIT === config.file) fs.writeFileSync(config.file, 'edited\n');
-      if (readHarnessConfig(config.file) !== config.current) fail(`${config.file} changed while it was being updated; rerun.`);
       const existing = lstat(config.file);
-      atomicWrite(config.file, config.text, 'harness config', checkSafeDestination, existing ? portableMode(existing) : 0o600);
+      atomicWrite(config.file, config.text, 'harness config', checkSafeDestination, existing ? portableMode(existing) : 0o600, () => {
+        if (process.env.NIXKIT_TEST_EDIT === config.file) fs.writeFileSync(config.file, 'edited\n');
+        if (readHarnessConfig(config.file) !== config.current) fail(`${config.file} changed while it was being updated; rerun.`);
+      });
     }
   }
   for (const { agent, retired } of plans) {
@@ -1368,6 +1367,7 @@ function main() {
     return Object.hasOwn(source, 'local') ? path.join(root, source.local, name) : path.join(skillsRoot, name);
   };
   const skillExists = (name) => lstat(path.join(skillsRoot, name, 'SKILL.md'))?.isFile() ?? false;
+  if ((options.skills || options.plugins) && options.agents.includes('claude-code')) checkClaudeDirectory();
   const nativeAgents = options.agents.filter((agent) => agent !== 'hermes');
   const nativeDestinations = [...new Set(nativeAgents.map(skillDirectory))];
   const hermesDestination = options.agents.includes('hermes') ? path.join(options.prefix, 'skills') : null;

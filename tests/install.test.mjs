@@ -1696,24 +1696,40 @@ test('--plugins fails without a plugin entry and with mixed Hermes and native ag
   assert.equal(fs.existsSync(g.prefix), false);
 });
 
-test('--plugins keeps a shared link while another agent that reads it lacks the plugin', (t) => {
+test('--plugins keeps a shared link until every agent that reads it is selected', (t) => {
   const f = pluginFixture(t);
   const link = f.linkRetired();
-  const result = f.echo(['--plugins', '--apply', '--agent', 'codex', '--prefix', f.prefix]);
-  assert.equal(result.status, 0, result.stderr);
-  assert.ok(result.stderr.includes(`kept ${link}: still used by opencode, pi, grok\n`), result.stderr);
-  assert.equal(fs.readlinkSync(link), f.cached);
-  // Agents that already have the plugin no longer need the link; pi still does.
-  fs.mkdirSync(path.join(f.prefix, '.config/opencode'), { recursive: true });
-  fs.writeFileSync(path.join(f.prefix, '.config/opencode/opencode.json'), JSON.stringify({ plugins: ['superpowers@git+https://github.com/obra/superpowers.git'] }));
+  // Another agent's config may only look as if it loads the plugin, so it never counts.
   fs.mkdirSync(path.join(f.prefix, '.grok'), { recursive: true });
-  fs.writeFileSync(path.join(f.prefix, '.grok/config.toml'), '[plugins]\nenabled = ["superpowers"]\n');
-  const installed = f.echo(['--plugins', '--apply', '--agent', 'codex', '--prefix', f.prefix]);
-  assert.equal(installed.status, 0, installed.stderr);
-  assert.ok(installed.stderr.includes(`kept ${link}: still used by pi\n`), installed.stderr);
-  const all = f.echo(['--plugins', '--apply', '--agent', 'codex', '--agent', 'pi', '--prefix', f.prefix]);
+  fs.writeFileSync(path.join(f.prefix, '.grok/config.toml'), 'note = """\n[plugins]\nenabled = ["superpowers"]\n"""\n');
+  const run = (...agents) => f.echo(['--plugins', '--apply', ...agents.flatMap((name) => ['--agent', name]), '--prefix', f.prefix]);
+  const some = run('codex', 'opencode', 'pi');
+  assert.equal(some.status, 0, some.stderr);
+  assert.ok(some.stderr.includes(`kept ${link}: still used by grok\n`), some.stderr);
+  assert.equal(fs.readlinkSync(link), f.cached);
+  const all = run('codex', 'opencode', 'pi', 'grok');
   assert.equal(all.status, 0, all.stderr);
   assert.equal(fs.existsSync(link), false);
+});
+
+test('a Claude Code folder outside the home stops only a run that writes there', (t) => {
+  const f = pluginFixture(t);
+  const environment = { HOME: f.prefix, CLAUDE_CONFIG_DIR: path.join(f.base, 'elsewhere') };
+  fs.mkdirSync(f.prefix, { recursive: true });
+  const other = f.run(['--plugins', '--agent', 'codex'], environment);
+  assert.equal(other.status, 0, other.stderr);
+  const tools = f.run(['--tools'], environment);
+  assert.equal(tools.status, 0, tools.stderr);
+  const claude = f.run(['--plugins', '--agent', 'claude-code'], environment);
+  assert.notEqual(claude.status, 0);
+  assert.match(claude.stderr, /is outside your home; pass --prefix/);
+});
+
+test('--plugins ignores a damaged copy lock that it does not need', (t) => {
+  const f = pluginFixture(t);
+  fs.writeFileSync(path.join(f.root, 'skills-lock.json'), '{"version":');
+  const result = f.echo(['--plugins', '--apply', '--agent', 'codex', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
 });
 
 test('--plugins uses CLAUDE_CONFIG_DIR without --prefix and <prefix>/.claude with it', (t) => {
@@ -1941,15 +1957,16 @@ for (const name of fs.readdirSync(process.cwd()).filter((entry) => entry.startsW
 
 test('--plugins runs each native command in the home that the prefix names', (t) => {
   const f = pluginFixture(t);
-  const body = `fs.appendFileSync(process.env.HARNESS_TEST_LOG, JSON.stringify({env:['HOME','CLAUDE_CONFIG_DIR','CODEX_HOME','GROK_HOME','XDG_CONFIG_HOME'].map((key)=>process.env[key]??null)})+'\\n');\n`;
+  const body = `fs.appendFileSync(process.env.HARNESS_TEST_LOG, JSON.stringify({env:['HOME','CLAUDE_CONFIG_DIR','CODEX_HOME','GROK_HOME','XDG_CONFIG_HOME','XDG_DATA_HOME','OPENCODE_CONFIG'].map((key)=>process.env[key]??null)})+'\\n');\n`;
   for (const name of ['claude', 'codex', 'grok']) f.mock(name, { body });
   const result = f.run(['--plugins', '--apply', '--agent', 'claude-code', '--agent', 'codex', '--agent', 'grok', '--prefix', f.prefix], {
     HOME: f.base, CLAUDE_CONFIG_DIR: path.join(f.base, 'live'), CODEX_HOME: '/live', GROK_HOME: '/live', XDG_CONFIG_HOME: '/live',
+    XDG_DATA_HOME: '/live', OPENCODE_CONFIG: '/live/opencode.json',
   });
   assert.equal(result.status, 0, result.stderr);
   const environments = f.commands().filter((entry) => entry.env).map((entry) => entry.env);
   assert.equal(environments.length, 5);
-  for (const environment of environments) assert.deepEqual(environment, [f.prefix, null, null, null, null]);
+  for (const environment of environments) assert.deepEqual(environment, [f.prefix, null, null, null, null, null, null]);
 });
 
 test('--plugins does not count a plugin that is turned off as installed', (t) => {
@@ -1963,15 +1980,9 @@ test('--plugins does not count a plugin that is turned off as installed', (t) =>
     const file = path.join(f.prefix, relative);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, contents);
-    const link = f.linkRetired();
     const result = f.run(['--plugins', '--agent', agent, '--prefix', f.prefix]);
     assert.equal(result.status, 0, result.stderr);
     assert.ok(result.stdout.includes(`run: ${command}\n`), `${agent}: ${result.stdout}`);
-    if (agent === 'claude-code') continue;
-    // An agent that is not selected and has the plugin turned off still needs the old link.
-    const other = agent === 'codex' ? 'grok' : 'codex';
-    const shared = f.run(['--plugins', '--agent', other, '--prefix', f.prefix]);
-    assert.match(shared.stderr, new RegExp(`kept ${link}: still used by .*${agent}`));
   }
 });
 
@@ -2013,24 +2024,6 @@ test('--plugins checks the links it will remove before it changes anything', (t)
   assert.match(result.stderr, /Nothing was changed/);
   assert.doesNotMatch(result.stdout, /^run:/m);
   assert.equal(fs.existsSync(path.join(f.prefix, '.claude/settings.json')), false);
-});
-
-test('--plugins keeps shared links when a plugin only looks installed', (t) => {
-  const cases = [
-    ['opencode', '.config/opencode/opencode.json', '{"plugins":["superpowers@1.2.3"]}'],
-    ['grok', '.grok/config.toml', '[plugins]\nenabled = ["superpowers"]\ndisabled = [\'superpowers\']\n'],
-  ];
-  for (const [agent, relative, contents] of cases) {
-    const f = pluginFixture(t);
-    const link = f.linkRetired();
-    const file = path.join(f.prefix, relative);
-    fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, contents);
-    const others = ['codex', 'opencode', 'pi', 'grok'].filter((name) => name !== agent).flatMap((name) => ['--agent', name]);
-    const result = f.echo(['--plugins', '--apply', ...others, '--prefix', f.prefix]);
-    assert.equal(result.status, 0, result.stderr);
-    assert.ok(result.stderr.includes(`kept ${link}: still used by ${agent}\n`), result.stderr);
-    assert.equal(fs.readlinkSync(link), f.cached);
-  }
 });
 
 test('--plugins names the skills to turn off by hand when a config has its own skills settings', (t) => {
