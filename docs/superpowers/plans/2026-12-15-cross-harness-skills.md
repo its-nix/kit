@@ -237,10 +237,11 @@ Expected: PASS.
   - `export function checkCuration(sources, ownership): string[]`, which returns findings (empty means pass).
   - `export function scanSkillChange(name: string, before: Map<string,string> | null, after: Map<string,string>): string[]`, where each map is relative path to file text.
 
-- [ ] **Step 1: Write `ownership.json`** from the spec's step table, as `[{ "step": "...", "owner": "...", "excluded": ["..."] }]`. Leave out the rows marked Open.
+- [ ] **Step 1: Write `ownership.json`** from the spec's step table, as `[{ "step": "...", "owner": "...", "excluded": ["..."] }]`. A row marked Open gets an empty owner list, so its left-out skills are still checked: `Verifying the real app`, `Guardrails` and `Browser QA`. Leave out only `Retro`, until its owner is chosen.
 
 - [ ] **Step 2: Write the failing tests**
   - `checkCuration` finds `excluded skill diagnosing-bugs is active for step Debugging` when a copy entry adds it.
+  - `checkCuration` finds `excluded skill create-verification-skill is active for step Verifying the real app` when a copy entry adds it.
   - `checkCuration` finds `owner systematic-debugging is not active` when it is put in `disabled`.
   - `scanSkillChange` flags each of these, with a message naming the file:
     - a zero-width character (U+200B, U+2060, U+FEFF) or a direction control (U+202A to U+202E);
@@ -372,12 +373,12 @@ These replace the matching text in the tasks.
 
 - `--plugins` checks everything first, also in a combined run, then runs the plugin commands and writes the config for each agent. Old links go only after every selected agent has its plugin.
 - A link in a shared skills folder goes only when every agent that reads the folder is selected in the same run. The installer doesn't judge from an unselected agent's config whether it has the plugin. Claude's old links inside the checkout go too. AGY's old links stay until Step 5b passes.
-- The checkout's cached copies in `.agents/skills` stay. This is a decision: deleting them would silently break another home that links to them, and the installer can't know of such homes. The cost is that an agent started inside the NixKit checkout still finds the old copy, even of a skill that is turned off. The installer prints the `rm` command, and the upgrade below ends with it.
+- The checkout's cached copies in `.agents/skills` stay. This is a decision: deleting them would silently break another home that links to them, and the installer can't know of such homes. The cost is that an agent started inside the NixKit checkout still finds the old copy, even of a skill that is turned off. The installer prints the `rm` command once the current home no longer links to the copies, and the upgrade below ends with it.
 - Upgrading a home that has old links:
   1. Run `./install.sh --apply --plugins`. It selects Codex, OpenCode, Pi, Claude Code, Grok and AGY. If one of those CLIs isn't installed, nothing changes and the installer names it.
   2. To leave some out, name the others with `--agent`. The shared links in `~/.agents/skills` go only when Codex, OpenCode, Pi and Grok are all selected. Pi counts, because it reads that folder, and it has no Superpowers skills afterwards.
   3. Check in each agent that the Superpowers skills load.
-  4. When no other home links to this checkout, run the printed `rm` command.
+  4. If the installer printed an `rm` command, no link in this home uses the old copies any more. Run it when no other home links to this checkout either. While old AGY links remain, it prints none.
 - Retired links are removed without dropping their lock entries.
 - Rerunning `--skills` applies a moved pin when the cached copy is unmodified, and restores the old copy if the run fails. An edit made during the run is kept. Hermes copies are never overwritten; the spec says how to update one.
 

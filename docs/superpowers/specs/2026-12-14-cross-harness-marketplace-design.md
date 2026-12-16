@@ -153,7 +153,7 @@ CI also checks each pin that a PR changes, at its exact new commit. The daily jo
 
 3. The skill exists there under the same name.
 4. Its frontmatter is valid YAML with a matching name and a description. Ruby's YAML parser reads it.
-5. Superpowers has no skill that `sources.json` doesn't list. CI fails on one. The daily job adds it to `skills` and `disabled`, so it stays off until someone decides otherwise.
+5. Superpowers has no skill that `sources.json` doesn't list. CI fails on one. The daily job's PR proposes it as turned off, by adding it to `skills` and `disabled`. It is off on a machine only after the steps in the [goals](#goals-and-non-goals).
 6. Prompt-injection scan: invisible Unicode, new links and new scripts in changed skill files are flagged for a person.
 7. A `SKILL.md` that grows by more than half is flagged.
 
@@ -200,7 +200,7 @@ Read at `cursor/plugins@ff7fef59`.
 Each stage runs only if the one before it passed.
 
 1. **Classify.** The risk rules give the diff a tier: low, medium or high. A file that no rule names is medium, so code in an unlisted language still gets a review. If classification fails, the tier is high.
-2. **Run the checks.** The gate runs the repository's declared commands on the exact commit being pushed. A failing check stops the push before any model is called.
+2. **Run the checks.** The gate runs the repository's declared commands on the exact commit being pushed. A failing check stops the push before any model is called. These commands run the code under review, so they run in the same isolation as a proving review (see [Who reviews](#who-reviews)). The base commit's contract sets the permissions, never the change itself.
 3. **Review**, according to the tier.
 
 The contract version, the risk rules and the check commands come from the base commit, so a change can't weaken its own gate. A change to `quality.json` or the CI workflows is high, and runs both the old and the new check commands. The base commit's command can still run weakened tests, so the contract also names the files its checks consist of: test files, lint rules and check scripts. A change that only adds such a file keeps its tier. A change that edits or deletes one is at least medium, so a model reviews it, and the gate also runs the base version of those files against the new code. If they fail, the reviewer must be shown the failure and the author's reason. A repository's first adoption PR has no base contract, so it is high too.
@@ -288,6 +288,7 @@ Three PRs in NixKit, then one in Nix OS:
 - A receipt stops counting when the contract or the checks change, even if the commit doesn't.
 - A PR that edits the risk rules is still judged by the rules on its base.
 - A PR that only deletes a regression test gets a model review, and the gate reports the deleted test.
+- A check command that tries to read the home folder or a credential fails.
 - A proving review whose transcript shows access to the home folder or the network is rejected.
 - The existing Nix OS parser accepts a new `Independent-review:` line.
 - A planted bug in a high-tier change comes back with a command that reproduces it, and a clean one comes back with a safety fact and its run.
@@ -346,7 +347,7 @@ An existing home keeps old Superpowers links until they can go safely, and an ol
 
 - Links in `~/.agents/skills` go only when Codex, OpenCode, Pi and Grok are selected in the same run, because all four read that folder. An upgrade of Codex alone leaves them.
 - Old AGY links stay until [open item 1](#open-items) is confirmed.
-- The cached copies in the NixKit checkout stay, and agents started in that checkout find them. The installer prints the command that removes them, for when no other home links to them.
+- The cached copies in the NixKit checkout stay, and agents started in that checkout find them. Once the current home no longer links to them, the installer prints the command that removes them. Run it only when no other home links to them either.
 
 So a skill is off in a home only when its old link is gone too. The plan lists the upgrade steps.
 
