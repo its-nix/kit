@@ -11,7 +11,7 @@ Goals:
 
 - The same skills and the same behaviour on Claude Code, Codex, OpenCode, Hermes, AGY and Grok.
 - Upstream updates arrive without manual work.
-- Only hand-picked skills are active. Pinned copies meet this goal. The live Superpowers link does not yet. OpenCode and Grok update it themselves, and on every harness `--plugins` installs the newest upstream version. `observed` in `sources.json` records what the daily job last saw and does not limit what gets installed. So a new upstream skill can load before NixKit turns it off. The gap closes on a machine only when the daily PR is merged, the checkout is updated and `./install.sh --apply --plugins` has run there. See [open item 6](#open-items).
+- Only hand-picked skills are active. Pinned copies meet this goal. The live Superpowers link does not yet. OpenCode and Grok update it themselves, and on every harness `--plugins` installs the newest upstream version. `observed` in `sources.json` records what the daily job last saw and does not limit what gets installed. So a new upstream skill can load before NixKit turns it off. The gap closes on a machine only when the daily PR is merged, the checkout is updated and `./install.sh --apply --plugins` has run there. If a Codex, Grok or Hermes config there has its own skills settings, the user must also add the printed names by hand. See [open item 6](#open-items).
 - Each step of the work has one owning skill, or several that run one after the other.
 - The leanest setup that works everywhere.
 
@@ -144,15 +144,20 @@ Superpowers owns the workflow: brainstorming, plans, building, verifying and fin
 
 ## Checks
 
-These are enforced in code, in CI on every PR and in the daily job:
+These are enforced in code. CI runs the first two on every PR:
 
 1. No two active skills share a name.
 2. Every owning skill in `ownership.json` is active, and none of the skills it excludes is.
-3. Every skill in `sources.json` still exists upstream under the same name.
-4. A new upstream skill in a linked plugin is reported and added to the turned-off list until someone decides otherwise.
-5. A `SKILL.md` that grows by more than half is flagged.
-6. Prompt-injection scan: invisible Unicode, new links and new scripts in changed skill files are flagged for a human.
-7. Frontmatter is valid.
+
+CI also checks each pin that a PR changes, at its exact new commit. The daily job checks every listed skill at the newest upstream commit:
+
+3. The skill exists there under the same name.
+4. Its frontmatter is valid YAML with a matching name and a description. Ruby's YAML parser reads it.
+5. Superpowers has no skill that `sources.json` doesn't list. CI fails on one. The daily job adds it to `skills` and `disabled`, so it stays off until someone decides otherwise.
+6. Prompt-injection scan: invisible Unicode, new links and new scripts in changed skill files are flagged for a person.
+7. A `SKILL.md` that grows by more than half is flagged.
+
+So a PR that leaves a pin alone doesn't learn that the skill was deleted upstream. The daily job reports that.
 
 ## Review gate and quality contract
 
@@ -215,7 +220,7 @@ In NixKit, skills, `rules/` and `AGENTS.md` are never low: they are Markdown, bu
 Superpowers supplies the review method and template. NixKit supplies reviewer choice, proof of who reviewed, and the receipt. Superpowers' final whole-branch review and the gate are the same review, run once.
 
 - **Choice.** Prefer another vendor than the builders, otherwise another model. A model that built any part never reviews it.
-- **Read-only review.** The gate starts the reviewer itself, so it works in a Git hook and outside T3 Code. Codex is added as a reviewer through `codex exec --sandbox read-only`. Tested 2026-12-15: the sandbox refused a write, and the session file records the model.
+- **Read-only review.** The gate starts the reviewer itself, so it works in a Git hook and outside T3 Code. Codex reviews through `codex exec` with the gate's own permission profile, `nixkit-review`. The reviewer's commands can read only the review folder and basic system files. They can't write, use the network, or read the Codex login or the home folder. Don't pass `--sandbox`: it switches the profile off, and the gate rejects a review whose session file doesn't show the profile.
 - **Proving review.** Inside a T3 Code thread, the agent starts it with the native `delegate_task` (role `review`, isolation `worktree`). A Git hook can't call that tool, so the agent hands the child's session ID to the gate, and the gate checks the transcript: the exact brief, the model, the commit and the verdict. Tested 2026-12-15 with a Codex child: its session file holds the brief word for word, the model and the final answer. The first release accepts only children that ran on the same machine, because the gate reads local session files.
 - **Limits of the proving review.** The tested child ran with full access to the machine. The worktree keeps its edits apart, but it isn't a sandbox. The gate therefore checks that the branch did not move, and the brief treats the diff as untrusted data.
 - **When a proving review is missing.** A pass prints a second line, `Proving-review:`, in the same form as `Independent-review:`. Without it, a high-tier PR fails CI unless the owner approves it through the existing `high-stakes` environment. A private repository on GitHub's Free plan has no such approval, so there the PR stays blocked. *(call)*
@@ -326,7 +331,7 @@ They live in `rules/` and stay under the 12 KB limit.
 
 ## Open items
 
-1. Confirm that a relative `skills.json` entry in the personal `~/.gemini/config/` works the way the workspace test did. An absolute path outside the workspace did not load in testing.
+1. Confirm that a relative `skills.json` entry in the personal `~/.gemini/config/` works the way the workspace test did. An absolute path outside the workspace did not load in testing. Until it is confirmed, don't run `--plugins` for AGY in a home that has old Superpowers links in `~/.gemini/config/skills`, because the run removes them.
 2. The owners for retro and browser QA.
 3. Grok's native X tools and AGY's YouTube and Nano Banana tools. Verify in each CLI.
 4. Which media-buying skills pass a security review.
