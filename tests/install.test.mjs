@@ -1674,7 +1674,7 @@ test('--plugins --apply removes a Hermes copy only when it matches the locked ha
   assert.equal(fs.existsSync(copy), false);
   assert.match(result.stderr, /kept .*skills\/writing-plans: not a NixKit link/);
   assert.equal(fs.readFileSync(path.join(changed, 'SKILL.md'), 'utf8'), 'edited');
-  assert.match(fs.readFileSync(path.join(f.prefix, 'config.yaml'), 'utf8'), /disabled: \[superpowers:writing-plans\]/);
+  assert.match(fs.readFileSync(path.join(f.prefix, 'config.yaml'), 'utf8'), /disabled: \["superpowers:writing-plans"\]/);
 });
 
 test('a --skill selector naming a plugin skill points at --plugins', (t) => {
@@ -1736,6 +1736,63 @@ test('--plugins prints the command that removes old copies only when this home n
   const all = run(...sharedReaders);
   assert.equal(all.status, 0, all.stderr);
   assert.ok(all.stderr.includes(`rm -r ${JSON.stringify(f.cached)}`), all.stderr);
+});
+
+test('--plugins keeps old AGY links in a folder that Claude Code shares, in either order', (t) => {
+  for (const agents of [['claude-code', 'agy'], ['agy', 'claude-code']]) {
+    const f = pluginFixture(t);
+    const link = f.linkRetired('.gemini/config/skills');
+    const result = f.echo(['--plugins', '--apply', ...agents.flatMap((name) => ['--agent', name])], {
+      HOME: f.prefix, CLAUDE_CONFIG_DIR: path.join(f.prefix, '.gemini/config'),
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fs.readlinkSync(link), f.cached);
+    assert.match(result.stderr, /remove it once AGY lists this skill/);
+  }
+});
+
+test('--plugins offers no cleanup while the usual Claude folder still links to the old copies', (t) => {
+  const f = pluginFixture(t);
+  f.linkRetired('.claude/skills');
+  const result = f.echo(['--plugins', '--apply', '--agent', 'claude-code'], { HOME: f.prefix, CLAUDE_CONFIG_DIR: path.join(f.prefix, '.claude-work') });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /Links in this home still use them/);
+});
+
+test('--plugins needs AGY itself, not only Git', (t) => {
+  const f = pluginFixture(t);
+  const node = path.join(f.base, 'node only'); fs.mkdirSync(node); fs.symlinkSync(process.execPath, path.join(node, 'node'));
+  const result = f.run(['--plugins', '--apply', '--agent', 'agy', '--prefix', f.prefix], { PATH: `${node}:/usr/bin:/bin` });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /agy: agy is not installed or not on PATH/);
+  assert.doesNotMatch(result.stdout, /^run:/m);
+});
+
+test('--skills links into the folder that CLAUDE_CONFIG_DIR names', (t) => {
+  const f = fixture(t);
+  fs.mkdirSync(f.prefix, { recursive: true });
+  const result = f.run(['--apply', '--offline', '--skills', '--agent', 'claude-code'], { HOME: f.prefix, CLAUDE_CONFIG_DIR: path.join(f.prefix, '.claude-work') });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readlinkSync(path.join(f.prefix, '.claude-work/skills/sample-skill')), f.skill);
+  assert.equal(fs.existsSync(path.join(f.prefix, '.claude')), false);
+});
+
+test('a failed plugin command in a combined run restores the skills that moved', (t) => {
+  const f = movedPinFixture(t);
+  const sources = path.join(f.root, 'sources.json');
+  fs.writeFileSync(sources, JSON.stringify([...JSON.parse(fs.readFileSync(sources, 'utf8')), pluginEntry]));
+  f.mock('codex', { fail: true });
+  const failed = f.run([...f.args, '--skills', '--plugins']);
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stderr, /codex failed/);
+  assert.equal(fs.readFileSync(f.document, 'utf8'), f.oldText);
+  assert.equal(f.lockText(), f.oldLock);
+  assert.deepEqual(f.leftovers(), []);
+  f.mock('codex');
+  const ran = f.run([...f.args, '--skills', '--plugins']);
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal(fs.readFileSync(f.document, 'utf8'), 'upstream fixture');
+  assert.deepEqual(f.leftovers(), []);
 });
 
 test('--plugins needs OpenCode itself before it removes a link OpenCode reads', (t) => {

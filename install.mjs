@@ -1229,12 +1229,13 @@ function planPlugins(plugin) {
     const kept = keep.filter((destination) => !seen.has(destination)).map(keptWarning);
     let retired = remove.filter((destination) => !seen.has(destination));
     for (const destination of [...keep, ...remove]) seen.add(destination);
+    // Not yet confirmed in AGY itself: that it loads the skills named in its personal skills.json. So links in
+    // the folder AGY reads stay, also when another agent shares that folder.
+    const forAgy = retired.filter((destination) => path.dirname(destination) === skillDirectory('agy'));
+    kept.push(...forAgy.map((destination) => `kept ${destination}: remove it once AGY lists this skill from vendor/superpowers`));
+    retired = retired.filter((destination) => !forAgy.includes(destination));
     const waiting = waitingReaders(agent);
-    if (agent === 'agy') {
-      // Not yet confirmed in AGY itself: that it loads the skills named in its personal skills.json.
-      kept.push(...retired.map((destination) => `kept ${destination}: remove it once AGY lists this skill from vendor/superpowers`));
-      retired = [];
-    } else if (waiting.length) {
+    if (waiting.length) {
       kept.push(...retired.map((destination) => `kept ${destination}: still used by ${waiting.join(', ')}`));
       retired = [];
     }
@@ -1243,8 +1244,8 @@ function planPlugins(plugin) {
       prefix: options.prefix,
     });
     if (executes) {
-      // OpenCode has no command once the plugin is listed, but a missing OpenCode never loads it.
-      for (const command of new Set([...commands.map(([name]) => name), ...(agent === 'opencode' ? [agent] : [])])) {
+      // These two may have no command of their own here, but a missing agent never loads the plugin.
+      for (const command of new Set([...commands.map(([name]) => name), ...(['opencode', 'agy'].includes(agent) ? [agent] : [])])) {
         if (!available(command)) problems.push(`${agent}: ${command} is not installed or not on PATH`);
       }
     }
@@ -1262,6 +1263,7 @@ function planPlugins(plugin) {
 // For each agent: run the plugin commands, then write the config. Old copies go only after every
 // agent has its replacement, so a failed command leaves them all working.
 function installPlugins(plugin) {
+  console.log(`Superpowers plugin for: ${options.agents.join(', ')}`);
   const plans = planPlugins(plugin);
   for (const { agent, kept, commands, config: planned } of plans) {
     for (const warning of kept) console.error(warning);
@@ -1288,8 +1290,8 @@ function installPlugins(plugin) {
   const cache = path.join(root, '.agents/skills');
   const cached = plugin.skills.filter((name) => lstat(path.join(cache, name)));
   if (!cached.length) return;
-  const linked = defaultAgents.some((agent) => skillDirectories(agent)
-    .some((directory) => cached.some((name) => isRetiredCopy(agent, path.join(directory, name), name))));
+  const directories = [...defaultAgents.flatMap(skillDirectories), path.join(options.prefix, '.claude/skills')];
+  const linked = directories.some((directory) => cached.some((name) => isRetiredCopy('', path.join(directory, name), name)));
   console.error(`kept the old copies in ${cache}: ${cached.join(', ')}. Agents started in this checkout still find them. ${linked
     ? 'Links in this home still use them, so leave them for now.'
     : `When no other home links to them, remove them:\n  rm -r ${cached.map((name) => JSON.stringify(path.join(cache, name))).join(' ')}`}`);
@@ -1477,6 +1479,8 @@ function main() {
         preflightDestinations(links, copies, new Map(), transaction.destinationLock, reviewed);
         commitDestinations(links, copies, transaction.destinationLock, transaction.journal, reviewed);
         commitProjectLinks(projectLinks, transaction.journal);
+        // Still inside the transaction, so a failed plugin command also restores the skills.
+        if (options.plugins) installPlugins(validated.plugin);
         finishTransaction(transaction.journal);
       } catch (error) {
         if (lstat(journalPath)) recoverTransaction();
@@ -1491,8 +1495,7 @@ function main() {
       catch (error) { if (lstat(journalPath)) recoverTransaction(); throw error; }
     });
   }
-  if (options.plugins) {
-    console.log(`Superpowers plugin for: ${options.agents.join(', ')}`);
+  if (options.plugins && !(options.apply && options.skills)) {
     if (options.apply) withLockGuard(() => installPlugins(validated.plugin));
     else installPlugins(validated.plugin);
   }

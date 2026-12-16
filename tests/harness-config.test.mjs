@@ -33,7 +33,7 @@ const cases = {
   },
   hermes: {
     file: `${prefix}/config.yaml`,
-    absent: block('skills:\n  disabled: [superpowers:writing-skills]'),
+    absent: block('skills:\n  disabled: ["superpowers:writing-skills"]'),
     unrelated: 'model: gpt-5\n',
   },
   grok: {
@@ -213,6 +213,7 @@ const own = {
     'a second document': 'a: 1\n---\nb: 2\n',
     'a directive': '%YAML 1.2\n---\na: 1\n',
     'a list': '- a\n',
+    'an alias key': 'skill_key: &key skills\n*key : {disabled: [mine]}\n',
     'a merged mapping': 'model: gpt-5\n<<: {skills: {disabled: [mine]}}\n',
     'plain text': 'text\n',
   },
