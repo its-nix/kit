@@ -88,10 +88,15 @@ function copySkillFolders(directory, files) {
     .sort((a, b) => a.path.split('/').length - b.path.split('/').length);
   const texts = readBlobs(directory, documents.map((file) => file.oid));
   const folders = new Map();
+  const unnamed = [];
+  const add = (name, folder) => { if (!folders.has(name)) folders.set(name, folder); };
   for (const file of documents) {
+    const folder = path.posix.dirname(file.path).replace(/^\.$/, '');
     const name = frontmatter(texts.get(file.oid) ?? '').name?.toLowerCase();
-    if (name && !folders.has(name)) folders.set(name, path.posix.dirname(file.path).replace(/^\.$/, ''));
+    if (name) add(name, folder); else unnamed.push(folder);
   }
+  // A skill whose name cannot be read goes by its folder, so the report says it is broken, not missing.
+  for (const folder of unnamed) add(path.posix.basename(folder), folder);
   return folders;
 }
 

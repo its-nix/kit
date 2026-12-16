@@ -264,11 +264,10 @@ test('checkPins rejects a pin whose skill is missing or malformed', async (t) =>
   const { errors } = await checkPins([{ ...before[0], ref: broken }], before, { resolveUrl });
   assert.deepEqual(errors, [
     'alpha/SKILL.md: frontmatter is not valid YAML',
-    'alpha/SKILL.md: frontmatter has no valid description',
     `beta does not exist in acme/skills at ${broken}`,
   ]);
   // A new entry and a name added at an unchanged ref are checked too.
-  assert.equal((await checkPins([{ ...before[0], ref: broken }], [], { resolveUrl })).errors.length, 3);
+  assert.equal((await checkPins([{ ...before[0], ref: broken }], [], { resolveUrl })).errors.length, 2);
   const added = await checkPins([{ ...before[0], skills: ['alpha', 'beta', 'gamma'] }], before, { resolveUrl });
   assert.deepEqual(added.errors, [`gamma does not exist in acme/skills at ${ref}`]);
 });
