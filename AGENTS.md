@@ -5,6 +5,7 @@
 - Respect explicit-invocation flags even when the host does not enforce them. A reference such as `superpowers:systematic-debugging` means the installed skill with that basename; use the current harness's skill loader or read its file.
 - Keep the current project owner's instructions and the user's request authoritative.
 - Do not invent extra skills, workflow frameworks, or abstractions in anticipation of future needs. Let repeated work reveal gaps.
+- When you write to the user, put the answer first, in plain words. When you need something from them, say exactly what to do, where, and why, so they can act without asking back. Explain any term they have not used. Keep it short.
 - Caveman controls conversational brevity when invoked; keep code, documents, comments, and messages written for others clear and complete.
 - Verify the result using the project's existing checks and inspect visual outputs when layout matters.
 - Prefer skills backed by CLIs and reuse installed tools when they cover the task. NixKit does not provision MCP servers.
