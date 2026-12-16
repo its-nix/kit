@@ -57,7 +57,7 @@ The gstack `office-hours` questioning text is rewritten into `grilling` guidance
 
 ### 1. Superpowers: a linked whole plugin
 
-Every harness installs Superpowers from upstream through its own plugin system. Updates flow natively. Few of its skills are turned off, so harnesses that can't turn off single plugin skills lose little.
+Claude Code, Codex, OpenCode and Grok install Superpowers from upstream through their own plugin systems. AGY uses a local checkout, and the Hermes scan blocks the plugin today. Updates come straight from upstream. Few of its skills are turned off, so harnesses that can't turn off single plugin skills lose little.
 
 | Harness | Install | Updates |
 | --- | --- | --- |
@@ -205,7 +205,7 @@ Each stage runs only if the one before it passed.
 2. **Run the checks.** The gate runs the repository's declared commands on the exact commit being pushed. A failing check stops the push before any model is called. These commands run the code under review, so they run in the same isolation as a proving review (see [Who reviews](#who-reviews)). The base commit's contract sets the permissions, never the change itself.
 3. **Review**, according to the tier.
 
-The contract version, the risk rules and the check commands come from the base commit, so a change can't weaken its own gate. A change to `quality.json` or the CI workflows is high, and runs both the old and the new check commands. The base commit's command can still run weakened tests, so the contract also names the files its checks consist of: test files, lint rules and check scripts. A change that only adds such a file keeps its tier. A change that edits or deletes one is at least medium, so a model reviews it, and the gate also runs the base version of those files against the new code. If they fail, the reviewer must be shown the failure and the author's reason. A repository's first adoption PR has no base contract, so it is high too.
+The contract version, the risk rules and the check commands come from the base commit, so a change can't weaken its own gate. A change to `quality.json` or the CI workflows is high, and runs both the old and the new check commands. The base commit's command can still run weakened tests, so the contract also names the files its checks consist of: test files, lint rules and check scripts. A change that only adds such a file keeps its tier. A change that edits or deletes one is at least medium, so a model reviews it, and the gate also runs the base version of those files against the new code. This base run is the one exception to "a failing check stops the push": a change of behaviour can make an old test fail. Then the author must give a reason in the PR description, and the reviewer gets the failure and that reason and decides. Without a reason the push stops. A failure of the change's own checks, or of a base file that the change didn't edit or delete, always stops it. A repository's first adoption PR has no base contract, so it is high too.
 
 | Tier | Example | Review |
 | --- | --- | --- |
