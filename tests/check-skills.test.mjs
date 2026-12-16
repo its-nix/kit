@@ -118,11 +118,27 @@ test('skillErrors rejects frontmatter that YAML rejects anywhere in the block', 
   for (const valid of [
     'license: MIT', 'metadata: [a, "b]", {c: d}]', 'metadata:\n  author: x\n  tags: [a]\n  deep:\n    - one\n    - key: v\n      other: w',
     'allowed-tools:\n- Bash(git:*)\n- Read', 'hint: |\n  any: [thing\n  goes', 'note: "a: b" # c', "'quoted key': x", '# comment', 'empty:', 'list: [\n  a,\n  b\n  ]',
-    'argument-hint: <file> [--flag]', 'disable-model-invocation: true', 'long: one\n  two',
+    'argument-hint: <file> [--flag]', 'disable-model-invocation: true', 'long: one\n  two', 'metadata: [a, b,]', 'note: "a\\tb \\u00e9"',
   ]) assert.deepEqual(errors(valid), [], valid);
   for (const invalid of [
     'metadata: [', 'metadata: {a: b', 'metadata: [a]]', 'metadata: [a] b', 'just text', 'key: a: b', 'key: "open', 'name: demo',
-    'metadata:\n  a: 1\n b: 2', 'metadata:\n\ta: 1', 'key: @x', '- item', 'metadata:\n  - a\n  b: c', 'hint: >\n  one\n two', 'tags: [a, @b]',
+    'metadata:\n  a: 1\n b: 2', 'metadata:\n\ta: 1', 'key: @x', '- item', 'metadata:\n  - a\n  b: c', 'hint: >\n  one\n two', 'tags: [a, @b]', 'metadata: [a,, b]', 'metadata: [, a]', 'note: "\\q"', 'metadata: ["\\q"]',
   ]) assert.deepEqual(errors(invalid), ['demo/SKILL.md: frontmatter is not valid YAML'], invalid);
   for (const value of ['null', '~', 'true', '42']) assert.equal(frontmatter(`---\ndescription: ${value}\n---\n`).description, undefined, value);
+});
+
+test('checkCuration applies exclusion patterns, also for steps without an owning skill', () => {
+  const rows = [...ownership, { step: 'Plans', owner: 'systematic-debugging', excluded: ['plan-*-review'] }, { step: 'Principles', owner: [], excluded: ['principle-*'] }];
+  const sources = [plugin(), { repo: 'a/b', ref: sha, skills: ['plan-eng-review', 'principle-fix-root-causes', 'my-plan-x-review'] }];
+  assert.deepEqual(checkCuration(sources, rows), [
+    'excluded skill plan-eng-review is active for step Plans', 'excluded skill principle-fix-root-causes is active for step Principles',
+  ]);
+  const active = [...read('sources.json').filter((source) => source.plugin), { repo: 'a/b', ref: sha, skills: ['plan-eng-review', 'careful', 'principle-x'] }];
+  const found = checkCuration(active, read('ownership.json')).filter((line) => line.startsWith('excluded'));
+  assert.equal(found.length, 3, found.join('\n'));
+});
+
+test('checkCuration reports a copy of a plugin skill that is turned off', () => {
+  const sources = [plugin({ skills: ['systematic-debugging', 'tdd'], disabled: ['tdd'] }), { repo: 'a/b', ref: sha, skills: ['tdd'] }];
+  assert.deepEqual(checkCuration(sources, ownership), ['invalid sources: Skill tdd is provided by both a copy entry and the plugin.']);
 });

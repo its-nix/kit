@@ -177,7 +177,7 @@ Grok installs the plugin with `grok plugin install --trust`, so Grok does not as
 
 `--prefix` names the home for everything `--plugins` does, including where commands such as `claude plugin install` write. A plugin that you turned off counts as missing, and `--plugins` turns it back on.
 
-Hermes scans a plugin before it installs it, and on 2026-12-16 its scan blocked Superpowers with a "caution" verdict. NixKit does not override that scan. The run then stops and the old Hermes copies keep working. If you pass `--skill` with a Superpowers skill name, the installer prints `<name> comes from the Superpowers plugin; use --plugins` on stderr and skips it.
+Hermes scans a plugin before it installs it, and on 2026-12-16 its scan blocked Superpowers with a "caution" verdict. NixKit does not override that scan. The run then stops and any old Hermes copies keep working. A new Hermes profile gets the pinned copies from `--skills` and no Superpowers skills, until the scan passes or you install the plugin yourself after reading the scan's findings. If you pass `--skill` with a Superpowers skill name, the installer prints `<name> comes from the Superpowers plugin; use --plugins` on stderr and skips it.
 
 A daily GitHub workflow (`.github/workflows/update-skills.yml`) opens a pull request that moves the pins forward and starts CI on its branch. A human reviews and merges it. The repository setting "Allow GitHub Actions to create and approve pull requests" must be on; without it the job pushes the branch and then fails. The workflow scans changed skill files and flags any Superpowers file that changed outside `skills/`, such as hooks, because the plugin installs those too. Pinned copies change on a machine only when you rerun the installer.
 

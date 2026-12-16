@@ -6,7 +6,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { pluginCommands } from './plugins.mjs';
-import { opencodePluginName, renderHarnessConfig } from './harness-config.mjs';
+import { isOpencodePlugin, renderHarnessConfig } from './harness-config.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const defaultAgents = ['codex', 'opencode', 'pi', 'claude-code', 'grok', 'agy'];
@@ -597,7 +597,9 @@ function restoreRetired(object) {
   // No backup means that the move never happened.
   if (!lstat(object.backup)) return;
   assertRepositoryMutationPath(object.path, 'cache recovery');
-  if (!sameIdentity(object.backup, object.identity) || lstat(object.path)) fail(`Cannot restore ${object.path}; its previous copy is kept at ${object.backup}.`);
+  // An edit inside the old copy is the user's, so only the folder itself must match.
+  const { treeSha256: _treeSha256, ...folder } = object.identity;
+  if (!sameIdentity(object.backup, folder) || lstat(object.path)) fail(`Cannot restore ${object.path}; its previous copy is kept at ${object.backup}. Move ${object.path} aside and rerun.`);
   fs.renameSync(object.backup, object.path); syncDirectory(root); syncDirectory(path.dirname(object.path));
 }
 
@@ -1082,7 +1084,7 @@ function grokPlugins(key) {
   const section = (prefixText('.grok/config.toml') ?? '').split(/^\s*\[plugins\]\s*$/m)[1]?.split(/^\s*\[/m)[0] ?? '';
   return new RegExp(`^\\s*${key}\\s*=\\s*\\[([^\\]]*)\\]`, 'm').exec(section)?.[1] ?? '';
 }
-const namesSuperpowers = (list) => /"(?:[^"]*\/)?superpowers"/.test(list);
+const namesSuperpowers = (list) => /(["'])(?:[^"']*\/)?superpowers\1/.test(list.replace(/#.*$/gm, ''));
 
 // Whether each agent has the Superpowers plugin turned on, read from files only.
 const pluginInstalled = {
@@ -1094,7 +1096,7 @@ const pluginInstalled = {
   opencode: () => {
     const plugins = ['opencode.json', 'opencode.jsonc']
       .flatMap((name) => fileJson(path.join(options.prefix, '.config/opencode', name))?.plugins ?? []);
-    return plugins.some((entry) => String(opencodePluginName(entry) ?? '').startsWith('superpowers@'));
+    return plugins.some((entry) => isOpencodePlugin(entry, 'obra/superpowers'));
   },
   // `grok plugin install` adds the plugin's name or ID to [plugins] enabled.
   grok: () => namesSuperpowers(grokPlugins('enabled')) && !namesSuperpowers(grokPlugins('disabled')),
@@ -1127,11 +1129,15 @@ export function retiredLinks(agent, names) {
   return { remove, keep };
 }
 
+function checkRetirable(destination) {
+  if (isContained(root, destination)) assertRepositoryParent(destination, 'project skill link');
+  else checkSafeDestination(destination);
+}
+
 function removeRetired(agent, destinations) {
   const lock = readLock();
   for (const destination of destinations) {
-    if (isContained(root, destination)) assertRepositoryParent(destination, 'project skill link');
-    else checkSafeDestination(destination);
+    checkRetirable(destination);
     if (!isRetiredCopy(agent, destination, path.basename(destination), lock)) fail(`${destination} changed during installation; rerun.`);
     fs.rmSync(destination, { recursive: agent === 'hermes', force: true });
     syncDirectory(path.dirname(destination));
@@ -1234,7 +1240,7 @@ function planPlugins(plugin) {
       }
     }
     let config = null;
-    try { if (agent === 'agy') checkVendorClone(plugin); }
+    try { retired.forEach(checkRetirable); if (agent === 'agy') checkVendorClone(plugin); }
     catch (error) { problems.push(`${agent}: ${error.message}`); }
     try { config = pendingHarnessConfig(agent, plugin); }
     catch (error) { problems.push(`${agent}: ${error.message}`); }

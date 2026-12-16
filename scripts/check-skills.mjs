@@ -21,10 +21,16 @@ export function checkCuration(sources, ownership) {
   const active = activeNames(sources);
   for (const [name, count] of active) if (count > 1) findings.push(`skill ${name} is provided more than once`);
   try { validateSources(sources); }
-  catch (error) { if (!/provided by both/.test(error.message)) findings.push(`invalid sources: ${error.message}`); }
+  catch (error) {
+    const name = /^Skill (\S+) is provided by both/.exec(error.message)?.[1];
+    if (!findings.includes(`skill ${name} is provided more than once`)) findings.push(`invalid sources: ${error.message}`);
+  }
   for (const { step, owner, excluded = [] } of ownership) {
     for (const name of [owner].flat()) if (!active.has(name)) findings.push(`owner ${name} is not active for step ${step}`);
-    for (const name of excluded) if (active.has(name)) findings.push(`excluded skill ${name} is active for step ${step}`);
+    for (const pattern of excluded) {
+      const excludes = new RegExp(`^${pattern.replaceAll('*', '.*')}$`);
+      for (const name of active.keys()) if (excludes.test(name)) findings.push(`excluded skill ${name} is active for step ${step}`);
+    }
   }
   return findings;
 }
@@ -43,11 +49,14 @@ const indentOf = (line) => line.length - line.trimStart().length;
 const withoutComment = (text) => text.replace(/(?:^|\s)#.*$/, '').trim();
 const plainText = (text) => !/^[[\]{},&*!%@`|>"'#]|^[-?:](?:\s|$)|:(?:\s|$)/.test(text);
 
+// Quoted text with only the escapes that YAML knows.
+const quotedText = /"(?:[^"\\]|\\(?:[0abtnvfre "/\\N_LP]|x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8}))*"|'(?:[^']|'')*'/g;
+
 // Whether one flow collection closes exactly once, with nothing but a comment after it.
 function closedFlow(text) {
-  const bare = text.replace(/"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'/g, 's');
+  const bare = text.replace(quotedText, 's');
   if (/["']/.test(bare.replace(/\w'\w/g, ''))) return false;
-  if (/[[{,]\s*[@`&*!%|>]/.test(bare)) return false;
+  if (/[[{,]\s*[,@`&*!%|>]/.test(bare)) return false;
   const open = [];
   for (const [index, character] of [...bare].entries()) {
     if (character === '[' || character === '{') open.push(character);
@@ -64,7 +73,7 @@ function validValue(first, rest) {
   if (/^[|>][+-]?\d?[+-]?(?:\s+#.*)?$/.test(first)) return rest.every((line) => indentOf(line) >= indentOf(rest[0]));
   const text = [first, ...rest.map((line) => line.trim())].join(' ');
   if (/^[[{]/.test(first)) return closedFlow([first, ...rest].map(withoutComment).join(' '));
-  if (/^["']/.test(first)) return /^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')(?:\s+#.*)?$/.test(text);
+  if (/^["']/.test(first)) return /^s(?:\s+#.*)?$/.test(text.replace(quotedText, 's'));
   return plainText(withoutComment(text));
 }
 

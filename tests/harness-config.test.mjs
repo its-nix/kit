@@ -238,3 +238,19 @@ test('escaped or tagged keys are refused because they may spell skills', () => {
     assert.throws(() => render('hermes', current), /by hand/, current);
   }
 });
+
+test('opencode: refuses another package under the same plugin name', () => {
+  for (const entry of ['superpowers@1.2.3', 'superpowers', { package: 'superpowers@git+https://github.com/else/superpowers.git' }]) {
+    assert.throws(() => render('opencode', JSON.stringify({ plugins: [entry] })), /another superpowers plugin/);
+  }
+  const pinned = 'superpowers@git+https://github.com/obra/superpowers.git#v7.1.0';
+  assert.deepEqual(JSON.parse(render('opencode', JSON.stringify({ plugins: ['mine', pinned] })).text).plugins, ['mine', pinned]);
+});
+
+test('hermes: refuses documents that do not start with a plain mapping', () => {
+  for (const current of ['--- {model: gpt-5}\n', '---\n{model: gpt-5}\n', 'a: 1\n---\nb: 2\n', '- a\n', '%YAML 1.2\n---\na: 1\n', 'text\n']) {
+    assert.throws(() => render('hermes', current), /by hand/, current);
+  }
+  const current = '# mine\n--- # start\nmodel: gpt-5\n';
+  assert.equal(render('hermes', current).text, `${current}\n${cases.hermes.absent}`);
+});

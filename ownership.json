@@ -1,9 +1,13 @@
 [
-  { "step": "Testing an idea or plan", "owner": "grilling", "excluded": ["office-hours"] },
+  { "step": "Testing an idea or plan", "owner": "grilling", "excluded": ["office-hours", "plan-*-review"] },
   { "step": "Splitting work into tickets", "owner": "to-tickets", "excluded": [] },
   { "step": "TDD", "owner": "test-driven-development", "excluded": ["tdd"] },
   { "step": "Debugging", "owner": "systematic-debugging", "excluded": ["diagnosing-bugs"] },
   { "step": "Review", "owner": "pre-push-review", "excluded": ["code-review", "interrogate", "review"] },
   { "step": "Ship", "owner": ["finishing-a-development-branch", "pre-push-review"], "excluded": ["ship", "land-and-deploy", "pr"] },
-  { "step": "Writing skills", "owner": "writing-skills", "excluded": ["write-skill", "skillify"] }
+  { "step": "Writing skills", "owner": "writing-skills", "excluded": ["write-skill", "skillify"] },
+  { "step": "Principles", "owner": [], "excluded": ["principle-*"] },
+  { "step": "Verifying the real app", "owner": [], "excluded": ["create-verification-skill"] },
+  { "step": "Guardrails", "owner": [], "excluded": ["careful", "freeze", "git-guardrails-claude-code"] },
+  { "step": "Browser QA", "owner": [], "excluded": ["qa", "browse"] }
 ]

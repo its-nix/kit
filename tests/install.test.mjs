@@ -1986,3 +1986,49 @@ test('a plugin problem stops a combined run before any skill is installed', (t) 
   assert.match(result.stderr, /Nothing was changed/);
   assert.deepEqual(treeSnapshot(f.prefix), before);
 });
+
+test('a failed run puts back a replaced copy that was edited meanwhile', (t) => {
+  const f = movedPinFixture(t);
+  f.mock('brew', { fail: true, body: `
+for (const name of fs.readdirSync(process.cwd()).filter((entry) => entry.startsWith('.nixkit-fetch-'))) {
+  const file = path.join(process.cwd(), name, 'SKILL.md');
+  if (fs.existsSync(file)) fs.writeFileSync(file, 'late edit');
+}
+` });
+  assert.notEqual(f.run([...f.args, '--skills', '--tools']).status, 0);
+  assert.equal(fs.readFileSync(f.document, 'utf8'), 'late edit');
+  assert.equal(f.lockText(), f.oldLock);
+  assert.deepEqual(f.leftovers(), []);
+});
+
+test('--plugins checks the links it will remove before it changes anything', (t) => {
+  const f = pluginFixture(t);
+  const real = path.join(f.base, 'real skills');
+  fs.mkdirSync(real);
+  fs.symlinkSync(f.cached, path.join(real, 'brainstorming'));
+  fs.mkdirSync(path.join(f.prefix, '.claude'), { recursive: true });
+  fs.symlinkSync(real, path.join(f.prefix, '.claude/skills'));
+  const result = f.echo(['--plugins', '--apply', '--agent', 'claude-code', '--prefix', f.prefix]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Nothing was changed/);
+  assert.doesNotMatch(result.stdout, /^run:/m);
+  assert.equal(fs.existsSync(path.join(f.prefix, '.claude/settings.json')), false);
+});
+
+test('--plugins keeps shared links when a plugin only looks installed', (t) => {
+  const cases = [
+    ['opencode', '.config/opencode/opencode.json', '{"plugins":["superpowers@1.2.3"]}'],
+    ['grok', '.grok/config.toml', '[plugins]\nenabled = ["superpowers"]\ndisabled = [\'superpowers\']\n'],
+  ];
+  for (const [agent, relative, contents] of cases) {
+    const f = pluginFixture(t);
+    const link = f.linkRetired();
+    const file = path.join(f.prefix, relative);
+    fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, contents);
+    const others = ['codex', 'opencode', 'pi', 'grok'].filter((name) => name !== agent).flatMap((name) => ['--agent', name]);
+    const result = f.echo(['--plugins', '--apply', ...others, '--prefix', f.prefix]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.stderr.includes(`kept ${link}: still used by ${agent}\n`), result.stderr);
+    assert.equal(fs.readlinkSync(link), f.cached);
+  }
+});
