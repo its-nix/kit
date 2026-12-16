@@ -76,7 +76,7 @@ function yamlSkillsConflict(text) {
   const lines = text.split('\n').filter((line) => line.trim() && !/^\s*#/.test(line));
   if (/^---\s*(?:#.*)?$/.test(lines[0] ?? '')) lines.shift();
   if (!lines.length) return false;
-  return /^(?:skills|"skills"|'skills'|<<)\s*:/m.test(text) || /^(?:\.\.\.|"[^"]*\\|[?!&])/m.test(text) || /^---/m.test(lines.join('\n'))
+  return /^(?:skills|"skills"|'skills'|<<)\s*:/m.test(text) || /^(?:\.\.\.|"[^"]*\\|[?!&*])/m.test(text) || /^---/m.test(lines.join('\n'))
     || !/^(?:"[^"]*"|'[^']*'|[\w$./-][^:#]*)\s*:(?:\s|$)/.test(lines[0]) || /^-\s/.test(lines[0]);
 }
 
@@ -150,7 +150,7 @@ export function renderHarnessConfig(agent, current, plugin, prefix, {
       conflicts: yamlSkillsConflict,
       toml: false,
       names: qualified,
-      lines: ['skills:', `  disabled: [${qualified.join(', ')}]`],
+      lines: ['skills:', `  disabled: [${quoted(qualified)}]`],
     }),
     grok: () => {
       // Grok's docs don't say which form plugin skills match, so list both.
