@@ -1,5 +1,6 @@
 // Renders each harness's own config so the plugin entry's `disabled` skills stay hidden.
-// Pure: the caller reads the current file and writes the returned text.
+// Pure: the caller reads the current file and writes the returned text. A null text means no file is needed,
+// and `manual` lists skills that the user has to turn off in their own settings.
 
 const START = '# >>> nixkit superpowers';
 const END = '# <<< nixkit superpowers';
@@ -17,7 +18,12 @@ function parseJson(file, current, empty) {
   return value;
 }
 
-const jsonText = (value) => `${JSON.stringify(value, null, 2)}\n`;
+// Keeps the user's own formatting when the settings already say the same.
+function jsonResult(file, current, value) {
+  const text = JSON.stringify(value);
+  if (current !== null && JSON.stringify(JSON.parse(current)) === text) return { file, text: current };
+  return { file, text: `${JSON.stringify(value, null, 2)}\n` };
+}
 
 function objectAt(file, value, key) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) fail(file, `${key} must be an object.`);
@@ -55,18 +61,12 @@ function stripBlock(file, current) {
   return [...lines.slice(0, start), ...lines.slice(end + 1)].join('\n').replace(/\n+$/, '');
 }
 
-const tableLine = /^\s*\[\[?[^[\],]+\]\]?\s*(?:#.*)?$/;
-
-// Finds a TOML `skills` key that a second definition would conflict with. There is no TOML parser
-// here, so an unusual but valid spelling is refused instead of guessed at.
+// Finds a line that may define `skills` in TOML. There is no TOML parser here, so this looks at every
+// line, also inside strings and other tables: a false match only leaves the setting to the user.
 function tomlSkillsConflict(text, allowedHeader = null) {
-  const lines = text.split('\n');
-  const firstTable = lines.findIndex((line) => tableLine.test(line));
-  const root = firstTable === -1 ? lines : lines.slice(0, firstTable);
-  // An escaped key can spell any name.
-  return lines.some((line) => /^\s*\[{0,2}\s*"[^"]*\\/.test(line))
-    || root.some((line) => /^\s*(?:skills|"skills"|'skills')\s*[.=]/.test(line))
-    || lines.some((line) => /^\s*\[\[?\s*(?:skills|"skills"|'skills')\s*[.\]]/.test(line) && !allowedHeader?.test(line));
+  return text.split('\n').some((line) => !allowedHeader?.test(line)
+    // An escaped key can spell any name.
+    && (/^\s*\[{0,2}\s*(?:skills|"skills"|'skills')\s*[.\]=]/.test(line) || /^\s*\[{0,2}\s*"[^"]*\\/.test(line)));
 }
 
 // Finds a top-level YAML `skills` key, or a layout that a block mapping cannot be appended to.
@@ -78,45 +78,14 @@ function yamlSkillsConflict(text) {
     || !/^(?:"[^"]*"|'[^']*'|[\w$./-][^:#]*)\s*:(?:\s|$)/.test(lines[0]) || /^-\s/.test(lines[0]);
 }
 
-// The user's own disabled list: the text inside its brackets, or its YAML list items.
-function disabledList(text, yaml) {
-  const lines = text.split('\n').map((line) => line.replace(/(^|\s)#.*$/, ''));
-  if (!yaml) {
-    const dotted = lines.findIndex((line) => /^\s*skills\.disabled\s*=/.test(line));
-    const firstTable = lines.findIndex((line) => tableLine.test(line));
-    if (dotted !== -1 && (firstTable === -1 || dotted < firstTable)) return /^[^[]*\[([^\]]*)\]/.exec(lines.slice(dotted).join('\n'))?.[1];
-    const header = lines.findIndex((line) => /^\s*\[\s*(?:skills|"skills"|'skills')\s*\]\s*$/.test(line));
-    if (header === -1) return undefined;
-    const rest = lines.slice(header + 1);
-    const next = rest.findIndex((line) => tableLine.test(line));
-    const section = (next === -1 ? rest : rest.slice(0, next)).join('\n');
-    return /"""|'''/.test(section) ? undefined : /^\s*disabled\s*=\s*\[([^\]]*)\]/m.exec(section)?.[1];
-  }
-  const header = lines.findIndex((line) => /^(?:skills|"skills"|'skills')\s*:\s*$/.test(line));
-  if (header === -1) return undefined;
-  const rest = lines.slice(header + 1);
-  const next = rest.findIndex((line) => /^\S/.test(line));
-  const section = next === -1 ? rest : rest.slice(0, next);
-  // Only a direct child of skills counts, not a disabled list nested deeper.
-  const indent = /^ */.exec(section.find((line) => line.trim()) ?? '')[0];
-  const body = section.join('\n');
-  return new RegExp(`^${indent}disabled:\\s*\\[([^\\]]*)\\]`, 'm').exec(body)?.[1]
-    ?? new RegExp(`^${indent}disabled:\\s*\\n((?:\\s+-\\s.*(?:\\n|$))+)`, 'm').exec(body)?.[1];
-}
-
-// True when the user's own list already names every skill, so no block is needed.
-function alreadyDisabled(text, names, yaml) {
-  const listed = (disabledList(text, yaml) ?? '').split(/[,\n]/).map((item) => item.replace(/^\s*-\s+|["'\s]/g, ''));
-  return names.every((name) => listed.includes(name));
-}
-
-// Writes the managed block, unless the user's own skills settings would conflict with it.
-function managedBlock(file, current, { conflicts, names, lines, key, yaml = false }) {
+// Writes the managed block only when there is a skill to turn off. If the user's own skills settings
+// may clash with it, the file keeps only their text, and `manual` names what they have to turn off.
+function managedBlock(file, current, { conflicts, names, lines }) {
   const outside = stripBlock(file, current);
-  if (!conflicts(outside)) return { file, text: withBlock(file, current, lines) };
-  const unmanaged = outside === (current ?? '').replace(/\n+$/, '');
-  if (unmanaged && alreadyDisabled(outside, names, yaml)) return { file, text: current };
-  return fail(file, `${key} already exists in ${file}, or its layout is unusual; add the disabled list there by hand.`);
+  const unmanaged = !current?.includes(START) ? current : outside && `${outside}\n`;
+  if (!names.length) return { file, text: unmanaged };
+  if (conflicts(outside)) return { file, text: unmanaged, manual: names };
+  return { file, text: withBlock(file, current, lines) };
 }
 
 // OpenCode plugin entries are a package string or an object naming the package.
@@ -142,18 +111,18 @@ export function renderHarnessConfig(agent, current, plugin, prefix, {
       const settings = objectAt(file, parseJson(file, current, {}), 'settings');
       const permissions = objectAt(file, settings.permissions ?? {}, 'permissions');
       const deny = arrayAt(file, permissions.deny ?? [], 'permissions.deny');
-      permissions.deny = [
+      const wanted = [
         ...deny.filter((entry) => !(typeof entry === 'string' && entry.startsWith(`Skill(${short}:`))),
         ...qualified.map((name) => `Skill(${name})`),
       ];
-      settings.permissions = permissions;
-      return { file, text: jsonText(settings) };
+      if (!wanted.length && !deny.length) return { file, text: current };
+      settings.permissions = { ...permissions, deny: wanted };
+      return jsonResult(file, current, settings);
     },
     codex: () => managedBlock(`${prefix}/.codex/config.toml`, current, {
       // [[skills.config]] entries add up, and other [skills.*] tables are independent of them.
       conflicts: (text) => tomlSkillsConflict(text, /^\s*(?:\[\[skills\.config\]\]|\[skills\.(?!config\b)[\w-]+\])/),
       names: qualified,
-      key: 'a skills key',
       lines: qualified.flatMap((name, index) => [
         ...(index ? [''] : []),
         '[[skills.config]]',
@@ -169,17 +138,16 @@ export function renderHarnessConfig(agent, current, plugin, prefix, {
       const listed = plugins.filter((entry) => String(opencodePluginName(entry) ?? '').split('@')[0] === short);
       if (!listed.every((entry) => isOpencodePlugin(entry, plugin.plugin))) fail(file, `plugins lists another ${short} plugin; remove it by hand.`);
       config.plugins = listed.length ? plugins : [...plugins, opencodeSpec(plugin.plugin)];
-      config.permissions = [
+      const wanted = [
         ...permissions.filter((entry) => !(entry?.action === 'skill' && isPluginSkill(entry.resource))),
         ...plugin.disabled.map((name) => ({ action: 'skill', resource: name, effect: 'deny' })),
       ];
-      return { file, text: jsonText(config) };
+      if (wanted.length || permissions.length) config.permissions = wanted;
+      return jsonResult(file, current, config);
     },
     hermes: () => managedBlock(`${prefix}/config.yaml`, current, {
       conflicts: yamlSkillsConflict,
-      yaml: true,
       names: qualified,
-      key: 'skills:',
       lines: ['skills:', `  disabled: [${qualified.join(', ')}]`],
     }),
     grok: () => {
@@ -188,7 +156,6 @@ export function renderHarnessConfig(agent, current, plugin, prefix, {
       return managedBlock(`${prefix}/.grok/config.toml`, current, {
         conflicts: (text) => tomlSkillsConflict(text),
         names,
-        key: '[skills]',
         lines: ['[skills]', `disabled = [${quoted(names)}]`],
       });
     },
@@ -199,7 +166,7 @@ export function renderHarnessConfig(agent, current, plugin, prefix, {
       const index = entries.findIndex((item) => item?.path === entry.path);
       if (index === -1) entries.push(entry);
       else entries[index] = entry;
-      return { file, text: jsonText(entries) };
+      return jsonResult(file, current, entries);
     },
   };
   return renderers[agent]?.() ?? null;

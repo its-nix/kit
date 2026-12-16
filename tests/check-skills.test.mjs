@@ -114,7 +114,7 @@ test('frontmatter reads YAML scalars and rejects values YAML would not read as t
 });
 
 test('skillErrors rejects frontmatter that YAML rejects anywhere in the block', () => {
-  const errors = (extra) => skillErrors('demo', new Map([['SKILL.md', `---\nname: demo\ndescription: Demo.\n${extra}\n---\nbody\n`]]));
+  const errors = (extra) => skillErrors('demo', new Map([['SKILL.md', `---\nname: demo\ndescription: A demo.\n${extra}\n---\nbody\n`]]));
   for (const valid of [
     'license: MIT', 'metadata: [a, "b]", {c: d}]', 'metadata:\n  author: x\n  tags: [a]\n  deep:\n    - one\n    - key: v\n      other: w',
     'allowed-tools:\n- Bash(git:*)\n- Read', 'hint: |\n  any: [thing\n  goes', 'note: "a: b" # c', "'quoted key': x", '# comment', 'empty:', 'list: [\n  a,\n  b\n  ]',
@@ -122,9 +122,9 @@ test('skillErrors rejects frontmatter that YAML rejects anywhere in the block', 
   ]) assert.deepEqual(errors(valid), [], valid);
   for (const invalid of [
     'metadata: [', 'metadata: {a: b', 'metadata: [a]]', 'metadata: [a] b', 'just text', 'key: a: b', 'key: "open', 'name: demo',
-    'metadata:\n  a: 1\n b: 2', 'metadata:\n\ta: 1', 'key: @x', '- item', 'metadata:\n  - a\n  b: c', 'hint: >\n  one\n two', 'tags: [a, @b]', 'metadata: [a,, b]', 'metadata: [, a]', 'note: "\\q"', 'metadata: ["\\q"]',
+    'metadata:\n  a: 1\n b: 2', 'metadata:\n\ta: 1', 'key: @x', '"name": other', '- item', 'metadata:\n  - a\n  b: c', 'hint: >\n  one\n two', 'tags: [a, @b]', 'metadata: [a,, b]', 'metadata: [, a]', 'note: "\\q"', 'metadata: ["\\q"]',
   ]) assert.deepEqual(errors(invalid), ['demo/SKILL.md: frontmatter is not valid YAML'], invalid);
-  for (const value of ['null', '~', 'true', '42']) assert.equal(frontmatter(`---\ndescription: ${value}\n---\n`).description, undefined, value);
+  for (const value of ['null', '~', 'true', '42', '0x10', '1e3', '.inf', 'yes', '2026-12-16']) assert.equal(frontmatter(`---\ndescription: ${value}\n---\n`).description, undefined, value);
 });
 
 test('checkCuration applies exclusion patterns, also for steps without an owning skill', () => {
@@ -141,4 +141,11 @@ test('checkCuration applies exclusion patterns, also for steps without an owning
 test('checkCuration reports a copy of a plugin skill that is turned off', () => {
   const sources = [plugin({ skills: ['systematic-debugging', 'tdd'], disabled: ['tdd'] }), { repo: 'a/b', ref: sha, skills: ['tdd'] }];
   assert.deepEqual(checkCuration(sources, ownership), ['invalid sources: Skill tdd is provided by both a copy entry and the plugin.']);
+});
+
+test('frontmatter must end with a delimiter line of its own', () => {
+  const errors = (close) => skillErrors('demo', new Map([['SKILL.md', `---\nname: demo\ndescription: A demo.\n${close}\nbody\n`]]));
+  assert.deepEqual(errors('---  '), []);
+  assert.notDeepEqual(errors('---not-a-delimiter'), []);
+  assert.notDeepEqual(errors('----'), []);
 });

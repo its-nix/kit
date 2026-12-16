@@ -1645,7 +1645,7 @@ test('--plugins detects an installed plugin from each harness config file', (t) 
     ['codex', '.codex/config.toml', '[plugins."superpowers@nixkit"]\nenabled = true\n', 'codex plugin marketplace upgrade nixkit'],
     ['opencode', '.config/opencode/opencode.json', JSON.stringify({ plugins: ['superpowers@git+https://github.com/obra/superpowers.git'] }), 'opencode plugin update superpowers'],
     ['grok', '.grok/config.toml', '[plugins]\nenabled = ["user/a1b2c3d4/superpowers"]\n', 'grok plugin update superpowers'],
-    ['agy', '.gemini/config/vendor/superpowers/.git/config', '[remote "origin"]\n\turl = https://github.com/obra/superpowers\n', 'git -C VENDOR pull --ff-only'],
+    ['agy', '.gemini/config/vendor/superpowers/.git/config', '[remote "origin"]\n\turl = https://github.com/obra/superpowers\n', 'git -C VENDOR pull --ff-only https://github.com/obra/superpowers HEAD'],
     ['hermes', 'plugins/superpowers/plugin.yaml', 'name: superpowers\n', 'hermes -p default plugins update superpowers'],
   ];
   for (const [agent, relative, contents, command] of cases) {
@@ -2031,4 +2031,35 @@ test('--plugins keeps shared links when a plugin only looks installed', (t) => {
     assert.ok(result.stderr.includes(`kept ${link}: still used by ${agent}\n`), result.stderr);
     assert.equal(fs.readlinkSync(link), f.cached);
   }
+});
+
+test('--plugins names the skills to turn off by hand when a config has its own skills settings', (t) => {
+  const f = pluginFixture(t);
+  const config = path.join(f.prefix, '.grok/config.toml');
+  fs.mkdirSync(path.dirname(config), { recursive: true });
+  fs.writeFileSync(config, '[skills]\nmine = true\n');
+  const result = f.echo(['--plugins', '--apply', '--agent', 'grok', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(config, 'utf8'), '[skills]\nmine = true\n');
+  assert.ok(result.stderr.includes(`${config} has its own skills settings. Turn these off there by hand: writing-plans, superpowers:writing-plans\n`), result.stderr);
+});
+
+test('--plugins keeps shared links when CLAUDE_CONFIG_DIR is the shared folder', (t) => {
+  const f = pluginFixture(t);
+  const link = f.linkRetired();
+  const result = f.echo(['--plugins', '--apply', '--agent', 'claude-code'], { HOME: f.prefix, CLAUDE_CONFIG_DIR: path.join(f.prefix, '.agents') });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.stderr.includes(`kept ${link}: still used by codex, opencode, pi, grok\n`), result.stderr);
+  assert.equal(fs.readlinkSync(link), f.cached);
+});
+
+test('--plugins does not overwrite a config edited while it runs', (t) => {
+  const f = pluginFixture(t);
+  const config = path.join(f.prefix, '.codex/config.toml');
+  fs.mkdirSync(path.dirname(config), { recursive: true });
+  fs.writeFileSync(config, 'model = "old"\n');
+  const result = f.echo(['--plugins', '--apply', '--agent', 'codex', '--prefix', f.prefix], { NIXKIT_TEST_EDIT: config });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /config\.toml changed while it was being updated/);
+  assert.equal(fs.readFileSync(config, 'utf8'), 'edited\n');
 });
