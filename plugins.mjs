@@ -25,7 +25,7 @@ export function pluginCommands(agent, { plugin }, { installed, off = false, pref
       : off ? [['grok', 'plugin', 'enable', name], ['grok', 'plugin', 'update', name]]
         : [['grok', 'plugin', 'install', plugin, '--trust']],
     agy: installed
-      ? [['git', '-C', vendor, 'pull', '--ff-only']]
+      ? [['git', '-C', vendor, 'pull', '--ff-only', `https://github.com/${plugin}`, 'HEAD']]
       : [['git', 'clone', `https://github.com/${plugin}`, vendor]],
   };
   return commands[agent] ?? [];

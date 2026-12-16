@@ -1163,7 +1163,7 @@ function readHarnessConfig(file) {
   return fs.readFileSync(file, 'utf8');
 }
 
-// Returns the agent's config file and its new text, or null when it needs no change.
+// Returns the agent's config file, its current and new text, and any skills left to turn off by hand.
 function pendingHarnessConfig(agent, plugin) {
   // Rendering from an empty config only names the agent's config file.
   const settings = {
@@ -1173,8 +1173,7 @@ function pendingHarnessConfig(agent, plugin) {
   const file = renderHarnessConfig(agent, null, plugin, options.prefix, settings)?.file;
   if (!file) return null;
   const current = readHarnessConfig(file);
-  const { text } = renderHarnessConfig(agent, current, plugin, options.prefix, settings);
-  return text === current ? null : { file, text };
+  return { current, ...renderHarnessConfig(agent, current, plugin, options.prefix, settings) };
 }
 
 // The command must install in the home whose links and config this run changes, whatever the caller's
@@ -1208,7 +1207,7 @@ function checkVendorClone(plugin) {
 // Pi never gets the plugin, so a link it reads goes only when pi is selected.
 function waitingReaders(agent) {
   // Hermes has its own home; only the native agents can share a directory.
-  const readers = agent === 'hermes' ? [agent] : defaultAgents.filter((reader) => skillRelativeRoot(reader) === skillRelativeRoot(agent));
+  const readers = agent === 'hermes' ? [agent] : defaultAgents.filter((reader) => skillDirectory(reader) === skillDirectory(agent));
   return readers.filter((reader) => !options.agents.includes(reader) && !(pluginInstalled[reader]?.() ?? false));
 }
 
@@ -1259,11 +1258,13 @@ function installPlugins(plugin) {
     for (const argv of commands) runPluginCommand(agent, argv);
     // The plugin commands may have edited the same file, so render it again.
     const config = options.apply ? pendingHarnessConfig(agent, plugin) : planned;
-    if (!config) continue;
+    if (config?.manual) console.error(`${config.file} has its own skills settings. Turn these off there by hand: ${config.manual.join(', ')}`);
+    if (!config || config.text === config.current) continue;
     console.log(`write: ${config.file}`);
     if (options.apply) {
       ensureSafeDirectory(path.dirname(config.file));
-      readHarnessConfig(config.file);
+      if (process.env.NIXKIT_TEST_EDIT === config.file) fs.writeFileSync(config.file, 'edited\n');
+      if (readHarnessConfig(config.file) !== config.current) fail(`${config.file} changed while it was being updated; rerun.`);
       const existing = lstat(config.file);
       atomicWrite(config.file, config.text, 'harness config', checkSafeDestination, existing ? portableMode(existing) : 0o600);
     }

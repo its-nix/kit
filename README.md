@@ -167,7 +167,7 @@ NixKit delivers skills by two paths.
 
 Pi has no plugin support. Codex, OpenCode, Pi and Grok all read `~/.agents/skills`, so `--plugins` removes an old Superpowers link there only when every one of those agents is selected or already has the plugin. Otherwise it keeps the link and prints `kept <path>: still used by <agents>`. Select `--agent pi` to remove the links Pi still reads; Pi then has no Superpowers skills. The other agents get them through the plugin. Old copies are removed only after every selected agent has its plugin, so a failed command leaves them working. `--agent claude-code` also removes the old links in this checkout's `.claude/skills`. The old copies in `.agents/skills` stay, because other homes may link to them; the installer names them so you can remove them by hand.
 
-The installer stops before changing anything when an existing config already has its own skills settings that the NixKit block would conflict with. Add the disabled names to your own list and rerun.
+When no skill is turned off, NixKit adds nothing to the Codex, Grok, Hermes and Claude Code configs. When one is, and a Codex, Grok or Hermes config already has its own skills settings, NixKit leaves them alone and prints the names for you to turn off there. Names you add yourself stay until you remove them.
 
 NixKit owns two kinds of rule for Superpowers skill names: `Skill(superpowers:*)` deny rules in Claude Code's `settings.json`, and OpenCode `skill` permission rules. Each `--plugins` run replaces them, so a rule you add by hand for a Superpowers skill name is replaced on the next run.
 

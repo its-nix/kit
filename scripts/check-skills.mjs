@@ -40,7 +40,7 @@ const links = (text) => new Set((text.match(/https?:\/\/[^\s)>"'\]]+/g) ?? []).m
 const words = (text) => text.split(/\s+/).filter(Boolean).length;
 
 export function frontmatter(text) {
-  const block = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text.replace(/^﻿/, ''))?.[1];
+  const block = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text.replace(/^﻿/, ''))?.[1];
   if (block === undefined) return {};
   return { name: scalar(block, 'name'), description: scalar(block, 'description'), valid: validYaml(block.split(/\r?\n/)) };
 }
@@ -106,13 +106,17 @@ function validYaml(lines) {
       return validValue(value, rest);
     }
     const [, key, value = ''] = pair.exec(text) ?? [];
-    if (!key || keys.has(key)) return false;
-    keys.add(key);
+    const name = key?.replace(/^(["'])(.*)\1$/, '$2');
+    if (!name || keys.has(name)) return false;
+    keys.add(name);
     if (withoutComment(value)) return validValue(value, rest);
     const nested = rest.find((line) => line.trim() && !/^\s*#/.test(line));
     return !nested || item(nested) || pair.test(nested.trim()) ? validYaml(rest) : validValue(nested.trim(), rest.slice(rest.indexOf(nested) + 1));
   });
 }
+
+// Plain values that some YAML version reads as null, a boolean, a number or a date.
+const notText = /^(?:null|~|true|false|yes|no|on|off|[-+]?(?:\d[\w.:+-]*|\.\d[\w.+-]*|\.inf)|\.nan)$/i;
 
 // Reads one top-level text value, or undefined when YAML would reject it or read something else.
 // Covers the scalar styles that skills use, so that the checks need no YAML dependency.
@@ -126,7 +130,7 @@ function scalar(block, key) {
   if (value.startsWith('"')) return /^"((?:[^"\\]|\\.)*)"(?:\s+#.*)?$/.exec(value)?.[1] || undefined;
   if (value.startsWith("'")) return /^'((?:[^']|'')*)'(?:\s+#.*)?$/.exec(value)?.[1].replaceAll("''", "'") || undefined;
   const plain = withoutComment(value);
-  return plainText(plain) && !/^(?:null|~|true|false|[-+]?[\d.]+)$/i.test(plain) ? plain || undefined : undefined;
+  return plainText(plain) && !notText.test(plain) ? plain || undefined : undefined;
 }
 
 // Frontmatter problems that stop a harness from loading the skill.

@@ -42,7 +42,7 @@ const expected = {
   ],
   agy: [
     [['git', 'clone', 'https://github.com/obra/superpowers', vendor]],
-    [['git', '-C', vendor, 'pull', '--ff-only']],
+    [['git', '-C', vendor, 'pull', '--ff-only', 'https://github.com/obra/superpowers', 'HEAD']],
   ],
   pi: [[], []],
 };

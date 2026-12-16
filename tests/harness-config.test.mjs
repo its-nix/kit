@@ -84,15 +84,6 @@ test('opencode: replaces plugin skill denials and keeps other permissions', () =
   ]);
 });
 
-test('empty disabled list still writes an empty entry', () => {
-  const empty = { ...plugin, disabled: [] };
-  assert.equal(render('hermes', null, empty).text, block('skills:\n  disabled: []'));
-  assert.equal(render('grok', null, empty).text, block('[skills]\ndisabled = []'));
-  assert.equal(render('codex', null, empty).text, '# >>> nixkit superpowers\n# <<< nixkit superpowers\n');
-  assert.deepEqual(JSON.parse(render('agy', null, empty).text), [{ path: 'vendor/superpowers/skills', exclude: [] }]);
-  assert.deepEqual(JSON.parse(render('claude-code', null, empty).text), { permissions: { deny: [] } });
-});
-
 test('a managed block is rewritten, not duplicated', () => {
   const old = `model = "x"\n\n${block('[skills]\ndisabled = ["old"]')}`;
   assert.equal(render('grok', old).text, `model = "x"\n\n${cases.grok.absent}`);
@@ -104,14 +95,6 @@ test('agents without config return null', () => {
 
 test('opencode: rejects JSONC', () => {
   assert.throws(() => render('opencode', '{ // c\n}'), /opencode.json has comments; merge these settings by hand/);
-});
-
-test('grok: rejects an existing [skills] table', () => {
-  assert.throws(() => render('grok', '[skills]\nx = 1\n'), /\[skills\] already exists in .*config.toml/);
-});
-
-test('hermes: rejects an existing skills key', () => {
-  assert.throws(() => render('hermes', 'skills:\n  a: 1\n'), /skills: already exists in .*config.yaml/);
 });
 
 test('claude-code: rejects a non-array deny list naming the key', () => {
@@ -143,44 +126,6 @@ test('opencode: an object plugin entry counts as listed', () => {
   assert.deepEqual(JSON.parse(render('opencode', JSON.stringify({ plugins: [entry] })).text).plugins, [entry]);
 });
 
-const refused = {
-  grok: {
-    'a spaced, quoted table': '[ "skills" ]\nx = 1\n',
-    'a table with a comment': '[skills] # mine\nx = 1\n',
-    'a dotted root key': 'skills.disabled = ["mine"]\n',
-    'an inline root table': 'skills = { disabled = ["mine"] }\n',
-  },
-  codex: {
-    'an inline root table': 'skills = { config = [] }\n',
-    'a dotted root key': '"skills".config = []\n',
-    'a table that may hold config': '[skills]\nconfig = []\n',
-    'a config table': '[skills.config]\nx = 1\n',
-  },
-  hermes: {
-    'a quoted key': '"skills":\n  a: 1\n',
-    'a spaced key': "'skills' : {}\n",
-    'a flow mapping at the root': '{model: gpt-5}\n',
-    'an indented root mapping': '  model: gpt-5\n',
-    'a document end marker': 'model: gpt-5\n...\n',
-  },
-};
-for (const [agent, inputs] of Object.entries(refused)) {
-  for (const [label, current] of Object.entries(inputs)) {
-    test(`${agent}: refuses ${label}`, () => {
-      assert.throws(() => render(agent, current), (error) => error.message.includes(cases[agent].file) && /by hand/.test(error.message));
-    });
-  }
-}
-
-test('keys named skills inside other tables do not block the writer', () => {
-  for (const agent of ['codex', 'grok']) {
-    const current = '[features]\nskills = true\n';
-    assert.equal(render(agent, current).text, `${current}\n${cases[agent].absent}`);
-  }
-  const current = '[[skills.config]]\nname = "mine"\nenabled = false\n\n[skills.bundled]\nenabled = true\n';
-  assert.equal(render('codex', current).text, `${current}\n${cases.codex.absent}`);
-});
-
 test('marker text that NixKit did not write is never removed', () => {
   const start = '# >>> nixkit superpowers'; const end = '# <<< nixkit superpowers';
   const foreign = {
@@ -201,44 +146,6 @@ test('opencode: writes to the config file the caller found', () => {
   assert.throws(() => renderHarnessConfig('opencode', '{ // c\n}', plugin, prefix, { opencodeFile }), /opencode\.jsonc has comments/);
 });
 
-test('a hand-merged disabled list that already names every skill needs no block', () => {
-  const merged = {
-    hermes: ['skills:\n  disabled: [mine, "superpowers:writing-skills"]\n', 'skills:\n  disabled:\n    - superpowers:writing-skills\n    - mine\n'],
-    grok: ['[skills]\ndisabled = [\n  "writing-skills",\n  "superpowers:writing-skills",\n]\n'],
-  };
-  for (const [agent, inputs] of Object.entries(merged)) {
-    for (const current of inputs) assert.equal(render(agent, current).text, current);
-  }
-  // With nothing turned off there is nothing to write into the user's own table.
-  const own = 'skills:\n  external_dirs: []\n';
-  assert.equal(render('hermes', own, { ...plugin, disabled: [] }).text, own);
-  assert.throws(() => render('hermes', 'skills:\n  # disabled: [superpowers:writing-skills]\n  a: 1\n'), /by hand/);
-});
-
-test('a disabled list outside the skills table does not count', () => {
-  const grok = 'disabled = ["writing-skills", "superpowers:writing-skills"]\n';
-  for (const current of [
-    `[other]\n${grok}\n[skills]\ndisabled = []\n`,
-    `[skills]\nx = 1\n\n[skills.other]\n${grok}`,
-    `[skills]\n# ${grok}`,
-    '[skills]\ndisabled = [\n  # "writing-skills", "superpowers:writing-skills"\n]\n',
-  ]) assert.throws(() => render('grok', current), /by hand/, current);
-  for (const current of [
-    'plugins:\n  disabled: [superpowers:writing-skills]\nskills:\n  disabled: []\n',
-    'skills:\n  other:\n    disabled: [superpowers:writing-skills]\n',
-  ]) assert.throws(() => render('hermes', current), /by hand/, current);
-  assert.equal(render('grok', `skills.${grok}`).text, `skills.${grok}`);
-});
-
-test('escaped or tagged keys are refused because they may spell skills', () => {
-  for (const current of ['["sk\\u0069lls"]\nx = 1\n', '"sk\\u0069lls" = { x = 1 }\n']) {
-    for (const agent of ['grok', 'codex']) assert.throws(() => render(agent, current), /by hand/, current);
-  }
-  for (const current of ['"sk\\u0069lls":\n  a: 1\n', '? skills\n: {}\n', '!!str skills: {}\n', '&a skills: {}\n']) {
-    assert.throws(() => render('hermes', current), /by hand/, current);
-  }
-});
-
 test('opencode: refuses another package under the same plugin name', () => {
   for (const entry of ['superpowers@1.2.3', 'superpowers', { package: 'superpowers@git+https://github.com/else/superpowers.git' }]) {
     assert.throws(() => render('opencode', JSON.stringify({ plugins: [entry] })), /another superpowers plugin/);
@@ -247,10 +154,88 @@ test('opencode: refuses another package under the same plugin name', () => {
   assert.deepEqual(JSON.parse(render('opencode', JSON.stringify({ plugins: ['mine', pinned] })).text).plugins, ['mine', pinned]);
 });
 
-test('hermes: refuses documents that do not start with a plain mapping', () => {
-  for (const current of ['--- {model: gpt-5}\n', '---\n{model: gpt-5}\n', 'a: 1\n---\nb: 2\n', '- a\n', '%YAML 1.2\n---\na: 1\n', 'text\n']) {
-    assert.throws(() => render('hermes', current), /by hand/, current);
+// Settings of the user's own that a NixKit block would clash with, or that cannot be read safely here.
+const own = {
+  grok: {
+    'a table': '[skills]\nx = 1\n',
+    'a spaced, quoted table': '[ "skills" ]\nx = 1\n',
+    'a table with a comment': '[skills] # mine\nx = 1\n',
+    'a subtable': '[skills.other]\nx = 1\n',
+    'a dotted root key': 'skills.disabled = ["mine"]\n',
+    'an inline root table': 'skills = { disabled = ["mine"] }\n',
+    'an inline root table after a header inside a string': 'notes = """\n[example]\n"""\nskills = { disabled = [] }\n',
+    'an escaped key': '["sk\\u0069lls"]\nx = 1\n',
+    'a list that only looks complete': '[skills]\ndisabled = ["writing-skills,superpowers:writing-skills"]\n',
+  },
+  codex: {
+    'an inline root table': 'skills = { config = [] }\n',
+    'an inline root table after a header inside a string': "notes = '''\n[example]\n'''\nskills = { config = [] }\n",
+    'a dotted root key': '"skills".config = []\n',
+    'a table that may hold config': '[skills]\nconfig = []\n',
+    'a config table': '[skills.config]\nx = 1\n',
+    'an escaped key': '"sk\\u0069lls" = { x = 1 }\n',
+  },
+  hermes: {
+    'a key': 'skills:\n  a: 1\n',
+    'a quoted key': '"skills":\n  a: 1\n',
+    'a spaced key': "'skills' : {}\n",
+    'an escaped key': '"sk\\u0069lls":\n  a: 1\n',
+    'an explicit key': '? skills\n: {}\n',
+    'a tagged key': '!!str skills: {}\n',
+    'an anchored key': '&a skills: {}\n',
+    'a flow mapping': '{model: gpt-5}\n',
+    'a flow mapping on the marker line': '--- {model: gpt-5}\n',
+    'an indented root mapping': '  model: gpt-5\n',
+    'a document end marker': 'model: gpt-5\n...\n',
+    'a second document': 'a: 1\n---\nb: 2\n',
+    'a directive': '%YAML 1.2\n---\na: 1\n',
+    'a list': '- a\n',
+    'plain text': 'text\n',
+  },
+};
+for (const [agent, inputs] of Object.entries(own)) {
+  for (const [label, current] of Object.entries(inputs)) {
+    test(`${agent}: leaves ${label} alone and names what to add by hand`, () => {
+      const names = agent === 'grok' ? ['writing-skills', 'superpowers:writing-skills'] : ['superpowers:writing-skills'];
+      assert.deepEqual(render(agent, current), { file: cases[agent].file, text: current, manual: names });
+      // With nothing turned off there is nothing to add.
+      assert.deepEqual(render(agent, current, { ...plugin, disabled: [] }), { file: cases[agent].file, text: current });
+    });
   }
+}
+
+test('a block written earlier is removed when the user adds their own skills settings', () => {
+  const current = `[skills]\nx = 1\n\n${cases.grok.absent}`;
+  assert.deepEqual(render('grok', current), {
+    file: cases.grok.file, text: '[skills]\nx = 1\n', manual: ['writing-skills', 'superpowers:writing-skills'],
+  });
+});
+
+test('nothing turned off leaves every config as it is, apart from what loads the plugin', () => {
+  const empty = { ...plugin, disabled: [] };
+  for (const agent of ['claude-code', 'codex', 'hermes', 'grok']) {
+    const { file, unrelated } = cases[agent];
+    assert.deepEqual(render(agent, null, empty), { file, text: null });
+    assert.deepEqual(render(agent, unrelated, empty), { file, text: unrelated });
+    // A name that leaves the list is turned on again.
+    assert.deepEqual(JSON.stringify(render(agent, render(agent, unrelated).text, empty).text).includes('writing-skills'), false);
+  }
+  assert.equal(render('grok', render('grok', cases.grok.unrelated).text, empty).text, cases.grok.unrelated);
+  assert.deepEqual(JSON.parse(render('agy', null, empty).text), [{ path: 'vendor/superpowers/skills', exclude: [] }]);
+  assert.deepEqual(JSON.parse(render('opencode', null, empty).text), { plugins: ['superpowers@git+https://github.com/obra/superpowers.git'] });
+});
+
+test('a JSON config that already says the right thing keeps its own formatting', () => {
+  const current = '{"permissions":{"deny":["Skill(superpowers:writing-skills)"]},\n\n"theme":"dark"}';
+  assert.equal(render('claude-code', current).text, current);
+});
+
+test('codex: adds its block beside other skills tables', () => {
+  const current = '[[skills.config]]\nname = "mine"\nenabled = false\n\n[skills.bundled]\nenabled = true\n';
+  assert.equal(render('codex', current).text, `${current}\n${cases.codex.absent}`);
+});
+
+test('hermes: adds its block after comments and a plain document marker', () => {
   const current = '# mine\n--- # start\nmodel: gpt-5\n';
   assert.equal(render('hermes', current).text, `${current}\n${cases.hermes.absent}`);
 });
