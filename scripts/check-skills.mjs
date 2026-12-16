@@ -36,7 +36,8 @@ export function checkCuration(sources, ownership) {
   return findings;
 }
 
-const invisible = /[\u200B-\u200F\u2060-\u2064\uFEFF\u202A-\u202E\u2066-\u2069]/u;
+// Every character that shows nothing or changes the reading direction, except the emoji style selectors.
+const invisible = /[[\p{Bidi_Control}\p{Default_Ignorable_Code_Point}]--[\uFE00-\uFE0F]]/v;
 // Reads up to the next space, so text right after a link may count as part of it but no part of a link is lost.
 const links = (text) => new Set((text.match(/https?:\/\/[^\s<>"`]+/gi) ?? []).map((link) => link.replace(/[.,;:!?'*)\]]+$/, '')));
 const words = (text) => text.split(/\s+/).filter(Boolean).length;

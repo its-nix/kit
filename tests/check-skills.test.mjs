@@ -42,7 +42,7 @@ test('checkCuration reports a name provided by two copy entries', () => {
 const doc = (body = 'Do the work carefully.', name = 'demo') => `---\nname: ${name}\ndescription: Use for demos.\n---\n${body}\n`;
 
 test('scanSkillChange flags invisible characters and bidi controls', () => {
-  for (const ch of ['\u200B', '\u2060', '\uFEFF', '\u202A', '\u202E', '\u200E', '\u200F', '\u2061', '\u2064']) {
+  for (const ch of ['\u200B', '\u2060', '\uFEFF', '\u202A', '\u202E', '\u200E', '\u200F', '\u2061', '\u2064', '\u061C', '\u00AD', '\u{E0041}']) {
     const found = scanSkillChange('demo', new Map([['SKILL.md', doc()]]), new Map([['SKILL.md', doc(`Do${ch} it.`)]]));
     assert.equal(found.length, 1, JSON.stringify(ch));
     assert.match(found[0], /SKILL\.md/);

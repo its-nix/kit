@@ -213,6 +213,17 @@ test('a block written earlier is removed when the user adds their own skills set
   });
 });
 
+test('a triple quote in a comment never makes NixKit refuse its own block', () => {
+  for (const agent of ['codex', 'grok']) {
+    const whole = render(agent, '# Use """ for long text.\nmodel = "x"\n').text;
+    assert.equal(render(agent, whole).text, whole);
+    // After a value it cannot be told from a string here, so the block is never added.
+    const trailing = 'model = "x" # or """\n';
+    assert.equal(render(agent, trailing).text, trailing);
+    assert.ok(render(agent, trailing).manual.length);
+  }
+});
+
 test('nothing turned off leaves every config as it is, apart from what loads the plugin', () => {
   const empty = { ...plugin, disabled: [] };
   for (const agent of ['claude-code', 'codex', 'hermes', 'grok']) {

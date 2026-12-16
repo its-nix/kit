@@ -43,6 +43,8 @@ function withBlock(file, current, lines) {
 }
 
 const count = (text, marker) => text.split(marker).length - 1;
+// Whether the text may end inside a multiline string. Comment lines don't count.
+const mayBeInString = (text) => ['"""', "'''"].some((quote) => count(text.replace(/^\s*#.*$/gm, ''), quote) % 2 === 1);
 // Every line the writer has ever put inside a block, for TOML and YAML.
 const ownedLine = /^(?:|\[\[skills\.config\]\]|name = "[\w:-]+"|enabled = false|\[skills\]|skills:|disabled = \[[^\]]*\]| {2}disabled: \[[^\]]*\])$/;
 
@@ -55,8 +57,7 @@ function stripBlock(file, current) {
   const start = lines.indexOf(START);
   const end = lines.indexOf(END);
   const before = lines.slice(0, start).join('\n');
-  const insideString = ['"""', "'''"].some((quote) => count(before, quote) % 2 === 1);
-  if (count(text, START) !== 1 || count(text, END) !== 1 || start === -1 || end < start || insideString
+  if (count(text, START) !== 1 || count(text, END) !== 1 || start === -1 || end < start || mayBeInString(before)
       || !lines.slice(start + 1, end).every((line) => ownedLine.test(line))) fail(file, 'the nixkit superpowers block is damaged; merge it by hand.');
   return [...lines.slice(0, start), ...lines.slice(end + 1)].join('\n').replace(/\n+$/, '');
 }
@@ -83,7 +84,7 @@ function managedBlock(file, current, { conflicts, names, lines }) {
   const outside = stripBlock(file, current);
   const unmanaged = !current?.includes(START) ? current : outside && `${outside}\n`;
   if (!names.length) return { file, text: unmanaged };
-  if (conflicts(outside)) return { file, text: unmanaged, manual: names };
+  if (conflicts(outside) || mayBeInString(outside)) return { file, text: unmanaged, manual: names };
   return { file, text: withBlock(file, current, lines) };
 }
 
