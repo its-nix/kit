@@ -27,7 +27,9 @@ jobs:
           node-version: 24.22.1
       - name: Check upstream skills
         id: update
-        run: node scripts/update-skills.mjs
+        run: |
+          node scripts/update-skills.mjs
+          cat "$RUNNER_TEMP/update-report.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Open a pull request
         env:
           GH_TOKEN: ${{ github.token }}
