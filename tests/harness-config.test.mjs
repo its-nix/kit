@@ -138,7 +138,7 @@ test('marker text that NixKit did not write is never removed', () => {
   for (const agent of ['codex', 'grok', 'hermes']) {
     assert.throws(() => render(agent, `${start}\nkeep = "me"\n${end}\n`), /by hand/, agent);
   }
-  const sample = `${start}\n\n${end}`;
+  const sample = `${start}\n[skills]\n${end}`;
   for (const agent of ['codex', 'grok']) {
     for (const current of [
       `notes = """\n${sample}\n"""\n`,
@@ -152,6 +152,13 @@ test('marker text that NixKit did not write is never removed', () => {
       assert.equal(render(agent, text, { ...plugin, disabled: [] }).text, current);
     }
   }
+});
+
+test('a block with another line or order than NixKit writes stops the installer', () => {
+  for (const [agent, body] of [
+    ['grok', 'enabled = false\n[skills]\ndisabled = ["a"]'], ['codex', 'enabled = false\n[[skills.config]]\nname = "a:b"'],
+    ['hermes', 'skills:\ndisabled = []'], ['grok', '[[skills.config]]\nname = "a:b"\nenabled = false'],
+  ]) assert.throws(() => render(agent, block(body)), /by hand/, body);
 });
 
 test('a setting added right under the block stops the installer, because it belongs to the block', () => {
@@ -179,8 +186,8 @@ test('opencode: refuses another package under the same plugin name', () => {
   for (const entry of ['superpowers@1.2.3', 'superpowers', { package: 'superpowers@git+https://github.com/else/superpowers.git' }]) {
     assert.throws(() => render('opencode', JSON.stringify({ plugins: [entry] })), /another superpowers plugin/);
   }
-  const pinned = 'superpowers@git+https://github.com/obra/superpowers.git#v7.1.0';
-  assert.deepEqual(JSON.parse(render('opencode', JSON.stringify({ plugins: ['mine', pinned] })).text).plugins, ['mine', pinned]);
+  // A pinned version would never follow upstream.
+  assert.throws(() => render('opencode', JSON.stringify({ plugins: ['superpowers@git+https://github.com/obra/superpowers.git#v7.1.0'] })), /pinned version/);
 });
 
 // Settings of the user's own that a NixKit block would clash with, or that cannot be read safely here.
@@ -220,6 +227,7 @@ const own = {
     'a second document': 'a: 1\n---\nb: 2\n',
     'a directive': '%YAML 1.2\n---\na: 1\n',
     'a list': '- a\n',
+    'text without a last newline': 'note: |+\n  Draft',
     'an alias key': 'skill_key: &key skills\n*key : {disabled: [mine]}\n',
     'a merged mapping': 'model: gpt-5\n<<: {skills: {disabled: [mine]}}\n',
     'plain text': 'text\n',

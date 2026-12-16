@@ -1827,6 +1827,34 @@ test('a failed run restores the old skill and lock, and keeps an edit made to th
   assert.equal(fs.existsSync(path.join(f.root, '.nixkit-transaction.json')), false);
 });
 
+test('an edit saved while a moved pin is published survives the rollback', (t) => {
+  const f = movedPinFixture(t);
+  const result = f.run(f.args, { NIXKIT_TEST_EDIT: f.skill });
+  assert.notEqual(result.status, 0);
+  assert.equal(fs.readFileSync(f.document, 'utf8'), f.oldText);
+  assert.equal(f.lockText(), f.oldLock);
+  const kept = /kept your edited copy of sample-skill at (\S.*)$/m.exec(result.stderr)?.[1];
+  assert.equal(fs.readFileSync(path.join(kept, 'SKILL.md'), 'utf8'), 'edited\n');
+});
+
+test('--plugins never offers to delete an old copy that was edited', (t) => {
+  const f = pluginFixture(t);
+  fs.writeFileSync(path.join(f.cached, 'SKILL.md'), 'my edit');
+  const result = f.echo(['--plugins', '--apply', '--agent', 'codex', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stderr, /rm -r/);
+  assert.match(result.stderr, /brainstorming is not an unchanged NixKit copy, so check it by hand/);
+});
+
+test('--instructions follows CLAUDE_CONFIG_DIR like --skills does', (t) => {
+  const f = fixture(t);
+  fs.mkdirSync(f.prefix, { recursive: true });
+  const result = f.run(['--apply', '--instructions', '--agent', 'claude-code'], { HOME: f.prefix, CLAUDE_CONFIG_DIR: path.join(f.prefix, '.claude-work') });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(fs.lstatSync(path.join(f.prefix, '.claude-work/CLAUDE.md')).isSymbolicLink());
+  assert.equal(fs.existsSync(path.join(f.prefix, '.claude')), false);
+});
+
 test('--plugins needs OpenCode itself before it removes a link OpenCode reads', (t) => {
   for (const listed of [false, true]) {
     const f = pluginFixture(t);

@@ -45,12 +45,17 @@ const count = (text, marker) => text.split(marker).length - 1;
 // TOML comments and strings. Blanking the strings leaves only markers that are real comments.
 const tomlToken = /#[^\n]*|"""(?:\\[\s\S]|[^\\])*?"{3,5}|'''[\s\S]*?'{3,5}|"(?:\\.|[^"\\\n])*"|'[^'\n]*'/g;
 const blankStrings = (text) => text.replace(tomlToken, (token) => (token.startsWith('#') ? token : token.replace(/[^\n]/g, 'x')));
-// Every line the writer has ever put inside a block, for TOML and YAML.
-const ownedLine = /^(?:|\[\[skills\.config\]\]|name = "[\w:-]+"|enabled = false|\[skills\]|skills:|disabled = \[[^\]]*\]| {2}disabled: \[[^\]]*\])$/;
+// Everything the writer puts inside a block, per harness.
+const ownedBody = {
+  codex: /^(?:\[\[skills\.config\]\]\nname = "[\w:-]+"\nenabled = false(?:\n\n(?=\[)|$))+$/,
+  grok: /^\[skills\]\ndisabled = \[[^\]\n]*\]$/,
+  hermes: /^skills:\n {2}disabled: \[[^\]\n]*\]$/,
+};
 
 // Returns the file without its managed block. Only zero markers, or one whole block that
 // NixKit wrote, is safe to rewrite; anything else may hide user content.
-function stripBlock(file, text, toml) {
+function stripBlock(file, text, agent) {
+  const toml = agent !== 'hermes';
   const shown = toml ? blankStrings(text) : text;
   if (count(shown, START) + count(shown, END) === 0) return text;
   const lines = text.split('\n');
@@ -60,7 +65,7 @@ function stripBlock(file, text, toml) {
   const next = lines.slice(end + 1).find((line) => line.trim() && !/^\s*#/.test(line)) ?? '';
   const continues = next && (toml ? !/^\s*\[/.test(next) : /^[\s-]/.test(next));
   if (continues || count(shown, START) !== 1 || count(shown, END) !== 1 || start === -1 || end < start
-      || !lines.slice(start + 1, end).every((line) => ownedLine.test(line))) fail(file, 'the nixkit superpowers block is damaged; merge it by hand.');
+      || !ownedBody[agent].test(lines.slice(start + 1, end).join('\n'))) fail(file, 'the nixkit superpowers block is damaged; merge it by hand.');
   return [...lines.slice(0, start), ...lines.slice(end + 1)].join('\n');
 }
 
@@ -75,6 +80,7 @@ function tomlSkillsConflict(text) {
 function yamlSkillsConflict(text) {
   const lines = text.split('\n').filter((line) => line.trim() && !/^\s*#/.test(line));
   if (/^---\s*(?:#.*)?$/.test(lines[0] ?? '')) lines.shift();
+  if (text && !text.endsWith('\n')) return true;
   if (!lines.length) return false;
   return /^(?:skills|"skills"|'skills'|<<)\s*:/m.test(text) || /^(?:\.\.\.|"[^"]*\\|[?!&*])/m.test(text) || /^---/m.test(lines.join('\n'))
     || !/^(?:"[^"]*"|'[^']*'|[\w$./-][^:#]*)\s*:(?:\s|$)/.test(lines[0]) || /^-\s/.test(lines[0]);
@@ -82,8 +88,8 @@ function yamlSkillsConflict(text) {
 
 // Writes the managed block only when there is a skill to turn off. If the user's own skills settings
 // may clash with it, the file keeps only their text, and `manual` names what they have to turn off.
-function managedBlock(file, current, { conflicts, names, lines, toml = true }) {
-  const outside = stripBlock(file, current ?? '', toml);
+function managedBlock(file, current, { agent, conflicts, names, lines }) {
+  const outside = stripBlock(file, current ?? '', agent);
   const unmanaged = current === null ? null : outside;
   if (!names.length) return { file, text: unmanaged };
   if (conflicts(outside)) return { file, text: unmanaged, manual: names };
@@ -94,8 +100,8 @@ function managedBlock(file, current, { conflicts, names, lines, toml = true }) {
 const opencodePluginName = (entry) => (typeof entry === 'string' ? entry : entry?.package ?? entry?.name);
 
 export const opencodeSpec = (repo) => `${repo.split('/').pop()}@git+https://github.com/${repo}.git`;
-// The plugin from its own repository, at any ref. The same name from elsewhere is another package.
-export const isOpencodePlugin = (entry, repo) => String(opencodePluginName(entry) ?? '').split('#')[0] === opencodeSpec(repo);
+// The plugin from its own repository, following its newest commit. A pinned version would never update.
+export const isOpencodePlugin = (entry, repo) => opencodePluginName(entry) === opencodeSpec(repo);
 
 const quoted = (names) => names.map((name) => JSON.stringify(name)).join(', ');
 
@@ -122,6 +128,7 @@ export function renderHarnessConfig(agent, current, plugin, prefix, {
       return jsonResult(file, current, settings);
     },
     codex: () => managedBlock(`${prefix}/.codex/config.toml`, current, {
+      agent,
       conflicts: tomlSkillsConflict,
       names: qualified,
       lines: qualified.flatMap((name, index) => [
@@ -137,7 +144,7 @@ export function renderHarnessConfig(agent, current, plugin, prefix, {
       const plugins = arrayAt(file, config.plugins ?? [], 'plugins');
       const permissions = arrayAt(file, config.permissions ?? [], 'permissions');
       const listed = plugins.filter((entry) => String(opencodePluginName(entry) ?? '').split('@')[0] === short);
-      if (!listed.every((entry) => isOpencodePlugin(entry, plugin.plugin))) fail(file, `plugins lists another ${short} plugin; remove it by hand.`);
+      if (!listed.every((entry) => isOpencodePlugin(entry, plugin.plugin))) fail(file, `plugins lists another ${short} plugin or a pinned version; replace it with ${opencodeSpec(plugin.plugin)} by hand.`);
       config.plugins = listed.length ? plugins : [...plugins, opencodeSpec(plugin.plugin)];
       const wanted = [
         ...permissions.filter((entry) => !(entry?.action === 'skill' && isPluginSkill(entry.resource))),
@@ -147,8 +154,8 @@ export function renderHarnessConfig(agent, current, plugin, prefix, {
       return jsonResult(file, current, config);
     },
     hermes: () => managedBlock(`${prefix}/config.yaml`, current, {
+      agent,
       conflicts: yamlSkillsConflict,
-      toml: false,
       names: qualified,
       lines: ['skills:', `  disabled: [${quoted(qualified)}]`],
     }),
@@ -156,6 +163,7 @@ export function renderHarnessConfig(agent, current, plugin, prefix, {
       // Grok's docs don't say which form plugin skills match, so list both.
       const names = plugin.disabled.flatMap((name) => [name, `${short}:${name}`]);
       return managedBlock(`${prefix}/.grok/config.toml`, current, {
+        agent,
         conflicts: tomlSkillsConflict,
         names,
         lines: ['[skills]', `disabled = [${quoted(names)}]`],
