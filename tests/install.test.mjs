@@ -1725,6 +1725,19 @@ test('a Claude Code folder outside the home stops only a run that writes there',
   assert.match(claude.stderr, /is outside your home; pass --prefix/);
 });
 
+test('--plugins prints the command that removes old copies only when this home no longer links to them', (t) => {
+  const f = pluginFixture(t);
+  f.linkRetired();
+  const run = (...agents) => f.echo(['--plugins', '--apply', ...agents, '--prefix', f.prefix]);
+  const some = run('--agent', 'codex');
+  assert.equal(some.status, 0, some.stderr);
+  assert.match(some.stderr, /Links in this home still use them/);
+  assert.doesNotMatch(some.stderr, /rm -r/);
+  const all = run(...sharedReaders);
+  assert.equal(all.status, 0, all.stderr);
+  assert.ok(all.stderr.includes(`rm -r ${JSON.stringify(f.cached)}`), all.stderr);
+});
+
 test('--plugins needs OpenCode itself before it removes a link OpenCode reads', (t) => {
   for (const listed of [false, true]) {
     const f = pluginFixture(t);

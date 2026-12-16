@@ -152,9 +152,9 @@ test('checkCuration applies exclusion patterns, also for steps without an owning
   assert.deepEqual(checkCuration(sources, rows), [
     'excluded skill plan-eng-review is active for step Plans', 'excluded skill principle-fix-root-causes is active for step Principles',
   ]);
-  const active = [...read('sources.json').filter((source) => source.plugin), { repo: 'a/b', ref: sha, skills: ['plan-eng-review', 'careful', 'principle-x'] }];
+  const active = [...read('sources.json').filter((source) => source.plugin), { repo: 'a/b', ref: sha, skills: ['plan-eng-review', 'careful', 'principle-x', 'create-verification-skill'] }];
   const found = checkCuration(active, read('ownership.json')).filter((line) => line.startsWith('excluded'));
-  assert.equal(found.length, 3, found.join('\n'));
+  assert.equal(found.length, 4, found.join('\n'));
 });
 
 test('checkCuration reports a copy of a plugin skill that is turned off', () => {

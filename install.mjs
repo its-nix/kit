@@ -1103,13 +1103,14 @@ function isRetiredCopy(agent, destination, name, lock) {
   try { return directoryHash(destination) === lock.skills[name].sha256; } catch { return false; }
 }
 
+// Claude Code also reads the links that --skills puts in this checkout.
+const skillDirectories = (agent) => [skillDirectory(agent), ...(agent === 'claude-code' ? [path.join(root, '.claude/skills')] : [])];
+
 // Splits the agent's existing skill paths for plugin skills into NixKit-installed copies and the user's own.
 export function retiredLinks(agent, names) {
-  // Claude Code also reads the links that --skills puts in this checkout.
-  const directories = [skillDirectory(agent), ...(agent === 'claude-code' ? [path.join(root, '.claude/skills')] : [])];
   const lock = agent === 'hermes' ? readLock() : null;
   const remove = []; const keep = [];
-  for (const destination of directories.flatMap((directory) => names.map((name) => path.join(directory, name)))) {
+  for (const destination of skillDirectories(agent).flatMap((directory) => names.map((name) => path.join(directory, name)))) {
     const name = path.basename(destination);
     if (lstat(destination)) (isRetiredCopy(agent, destination, name, lock) ? remove : keep).push(destination);
   }
@@ -1286,7 +1287,12 @@ function installPlugins(plugin) {
   // Links in homes that this run did not select may still point into the checkout's cache.
   const cache = path.join(root, '.agents/skills');
   const cached = plugin.skills.filter((name) => lstat(path.join(cache, name)));
-  if (cached.length) console.error(`kept the old copies in ${cache}: ${cached.join(', ')}. Agents started in this checkout still find them. When no home links to them, remove them:\n  rm -r ${cached.map((name) => JSON.stringify(path.join(cache, name))).join(' ')}`);
+  if (!cached.length) return;
+  const linked = defaultAgents.some((agent) => skillDirectories(agent)
+    .some((directory) => cached.some((name) => isRetiredCopy(agent, path.join(directory, name), name))));
+  console.error(`kept the old copies in ${cache}: ${cached.join(', ')}. Agents started in this checkout still find them. ${linked
+    ? 'Links in this home still use them, so leave them for now.'
+    : `When no other home links to them, remove them:\n  rm -r ${cached.map((name) => JSON.stringify(path.join(cache, name))).join(' ')}`}`);
 }
 
 export const skillNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
