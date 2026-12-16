@@ -173,6 +173,7 @@ const own = {
     'a dotted root key': '"skills".config = []\n',
     'a table that may hold config': '[skills]\nconfig = []\n',
     'a config table': '[skills.config]\nx = 1\n',
+    'a list of skill settings': '[[skills.config]]\nname = "superpowers:writing-skills"\nenabled = true\n',
     'an escaped key': '"sk\\u0069lls" = { x = 1 }\n',
   },
   hermes: {
@@ -190,6 +191,7 @@ const own = {
     'a second document': 'a: 1\n---\nb: 2\n',
     'a directive': '%YAML 1.2\n---\na: 1\n',
     'a list': '- a\n',
+    'a merged mapping': 'model: gpt-5\n<<: {skills: {disabled: [mine]}}\n',
     'plain text': 'text\n',
   },
 };
@@ -228,11 +230,6 @@ test('nothing turned off leaves every config as it is, apart from what loads the
 test('a JSON config that already says the right thing keeps its own formatting', () => {
   const current = '{"permissions":{"deny":["Skill(superpowers:writing-skills)"]},\n\n"theme":"dark"}';
   assert.equal(render('claude-code', current).text, current);
-});
-
-test('codex: adds its block beside other skills tables', () => {
-  const current = '[[skills.config]]\nname = "mine"\nenabled = false\n\n[skills.bundled]\nenabled = true\n';
-  assert.equal(render('codex', current).text, `${current}\n${cases.codex.absent}`);
 });
 
 test('hermes: adds its block after comments and a plain document marker', () => {

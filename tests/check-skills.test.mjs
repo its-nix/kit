@@ -57,6 +57,14 @@ test('scanSkillChange flags only new links', () => {
   assert.match(found[0], /SKILL\.md.*evil\.example/);
 });
 
+test('scanSkillChange compares whole link addresses', () => {
+  const at = (link) => new Map([['SKILL.md', doc(`Read [guide](${link}).`)]]);
+  for (const base of ['https://example.org/topic_(v1)', "https://example.org/it's", 'HTTPS://example.org/a]b']) {
+    assert.equal(scanSkillChange('demo', at(`${base}/old`), at(`${base}/new`)).length, 1, base);
+    assert.deepEqual(scanSkillChange('demo', at(`${base}/old`), at(`${base}/old`)), []);
+  }
+});
+
 test('scanSkillChange flags a new non-Markdown file', () => {
   const before = new Map([['SKILL.md', doc()]]);
   const after = new Map([['SKILL.md', doc()], ['scripts/run.sh', 'echo hi'], ['notes.md', 'fine']]);
@@ -113,16 +121,26 @@ test('frontmatter reads YAML scalars and rejects values YAML would not read as t
   }
 });
 
+test('frontmatter reads keys and text in every YAML style', () => {
+  const read = (text) => frontmatter(`---\n${text}\n---\n`);
+  assert.equal(read('"name": demo').name, 'demo');
+  assert.equal(read('description: | # summary\n  A demo.').description, 'A demo.');
+  assert.equal(read('{name: demo, description: A demo}').name, 'demo');
+  assert.equal(read('- name: demo').name, undefined);
+});
+
 test('skillErrors rejects frontmatter that YAML rejects anywhere in the block', () => {
   const errors = (extra) => skillErrors('demo', new Map([['SKILL.md', `---\nname: demo\ndescription: A demo.\n${extra}\n---\nbody\n`]]));
   for (const valid of [
     'license: MIT', 'metadata: [a, "b]", {c: d}]', 'metadata:\n  author: x\n  tags: [a]\n  deep:\n    - one\n    - key: v\n      other: w',
     'allowed-tools:\n- Bash(git:*)\n- Read', 'hint: |\n  any: [thing\n  goes', 'note: "a: b" # c', "'quoted key': x", '# comment', 'empty:', 'list: [\n  a,\n  b\n  ]',
     'argument-hint: <file> [--flag]', 'disable-model-invocation: true', 'long: one\n  two', 'metadata: [a, b,]', 'note: "a\\tb \\u00e9"',
+    'base: &b {a: 1}\nuse: *b', 'note: !!str 1', 'metadata: [one: two]',
   ]) assert.deepEqual(errors(valid), [], valid);
   for (const invalid of [
     'metadata: [', 'metadata: {a: b', 'metadata: [a]]', 'metadata: [a] b', 'just text', 'key: a: b', 'key: "open', 'name: demo',
     'metadata:\n  a: 1\n b: 2', 'metadata:\n\ta: 1', 'key: @x', '"name": other', '- item', 'metadata:\n  - a\n  b: c', 'hint: >\n  one\n two', 'tags: [a, @b]', 'metadata: [a,, b]', 'metadata: [, a]', 'note: "\\q"', 'metadata: ["\\q"]',
+    'metadata: [one: two: three]', 'metadata:\n  a: 1\n  "a": 2', 'use: *missing',
   ]) assert.deepEqual(errors(invalid), ['demo/SKILL.md: frontmatter is not valid YAML'], invalid);
   for (const value of ['null', '~', 'true', '42', '0x10', '1e3', '.inf', 'yes', '2026-12-16']) assert.equal(frontmatter(`---\ndescription: ${value}\n---\n`).description, undefined, value);
 });

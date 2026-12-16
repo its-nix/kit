@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,109 +37,45 @@ export function checkCuration(sources, ownership) {
 }
 
 const invisible = /[\u200B-\u200F\u2060-\u2064\uFEFF\u202A-\u202E\u2066-\u2069]/u;
-const links = (text) => new Set((text.match(/https?:\/\/[^\s)>"'\]]+/g) ?? []).map((link) => link.replace(/[.,;:!?]+$/, '')));
+// Reads up to the next space, so text right after a link may count as part of it but no part of a link is lost.
+const links = (text) => new Set((text.match(/https?:\/\/[^\s<>"`]+/gi) ?? []).map((link) => link.replace(/[.,;:!?'*)\]]+$/, '')));
 const words = (text) => text.split(/\s+/).filter(Boolean).length;
 
+// Reads the frontmatter with Ruby's bundled YAML parser, which macOS and GitHub's runners ship. A key that
+// appears twice is an error, because some harnesses refuse it. Dates and numbers are not text.
+const readYaml = `
+def check(node)
+  if node.is_a?(Psych::Nodes::Mapping)
+    keys = node.children.each_slice(2).map { |key, _| key.respond_to?(:value) ? key.value : nil }.compact
+    raise ArgumentError, 'duplicate key' if keys.uniq.length != keys.length
+  end
+  (node.children || []).each { |child| check(child) }
+end
+begin
+  text = STDIN.read.force_encoding('UTF-8')
+  check(Psych.parse_stream(text))
+  value = Psych.safe_load(text, permitted_classes: [Date, Time, Symbol], aliases: true)
+  raise ArgumentError, 'not a mapping' unless value.is_a?(Hash)
+  puts JSON.generate(%w[name description].map { |key| [key, value[key]] }.select { |_, text| text.is_a?(String) && !text.strip.empty? }.to_h.merge(valid: true))
+rescue Psych::Exception, ArgumentError
+  puts JSON.generate(valid: false)
+end
+`;
+
 export function frontmatter(text) {
-  const block = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text.replace(/^﻿/, ''))?.[1];
+  const block = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text.replace(/^\uFEFF/, ''))?.[1];
   if (block === undefined) return {};
-  return { name: scalar(block, 'name'), description: scalar(block, 'description'), valid: validYaml(block.split(/\r?\n/)) };
-}
-
-const indentOf = (line) => line.length - line.trimStart().length;
-const withoutComment = (text) => text.replace(/(?:^|\s)#.*$/, '').trim();
-const plainText = (text) => !/^[[\]{},&*!%@`|>"'#]|^[-?:](?:\s|$)|:(?:\s|$)/.test(text);
-
-// Quoted text with only the escapes that YAML knows.
-const quotedText = /"(?:[^"\\]|\\(?:[0abtnvfre "/\\N_LP]|x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8}))*"|'(?:[^']|'')*'/g;
-
-// Whether one flow collection closes exactly once, with nothing but a comment after it.
-function closedFlow(text) {
-  const bare = text.replace(quotedText, 's');
-  if (/["']/.test(bare.replace(/\w'\w/g, ''))) return false;
-  if (/[[{,]\s*[,@`&*!%|>]/.test(bare)) return false;
-  const open = [];
-  for (const [index, character] of [...bare].entries()) {
-    if (character === '[' || character === '{') open.push(character);
-    else if (character === ']' || character === '}') {
-      if (open.pop() !== (character === ']' ? '[' : '{')) return false;
-      if (!open.length) return withoutComment(` ${bare.slice(index + 1)}`) === '';
-    }
-  }
-  return false;
-}
-
-function validValue(first, rest) {
-  // The first line of a text block sets its depth, and no later line may start before it.
-  if (/^[|>][+-]?\d?[+-]?(?:\s+#.*)?$/.test(first)) return rest.every((line) => indentOf(line) >= indentOf(rest[0]));
-  const text = [first, ...rest.map((line) => line.trim())].join(' ');
-  if (/^[[{]/.test(first)) return closedFlow([first, ...rest].map(withoutComment).join(' '));
-  if (/^["']/.test(first)) return /^s(?:\s+#.*)?$/.test(text.replace(quotedText, 's'));
-  return plainText(withoutComment(text));
-}
-
-// Checks the YAML that skill frontmatter uses: nested mappings and lists, flow collections, text in
-// every style. Anchors, tags and other rare syntax are rejected, so a pass means any parser reads it.
-function validYaml(lines) {
-  const used = lines.filter((line) => line.trim() && !/^\s*#/.test(line));
-  if (!used.length) return true;
-  if (used.some((line) => /^ *\t/.test(line))) return false;
-  const indent = indentOf(used[0]);
-  const item = (line) => /^\s*-(?:\s|$)/.test(line);
-  const list = item(used[0]);
-  const entries = [];
-  for (const line of used) {
-    const depth = indentOf(line);
-    if (depth < indent) return false;
-    // A list may sit at the same depth as the key that holds it.
-    if (depth > indent || (!list && item(line) && entries.length && entries.at(-1).head.trimEnd().endsWith(':'))) {
-      entries.at(-1).rest.push(line);
-    } else entries.push({ head: line, rest: [] });
-  }
-  const keys = new Set();
-  const pair = /^("[^"\\]*"|'[^']*'|[\w$./][\w$./ -]*?)\s*:(?:\s+(.*))?$/;
-  return entries.every(({ head, rest }) => {
-    if (item(head) !== list) return false;
-    const text = head.trim();
-    if (list) {
-      const value = text.slice(1).trim();
-      if (!value || pair.test(value)) return validYaml([value && head.replace('-', ' '), ...rest]);
-      return validValue(value, rest);
-    }
-    const [, key, value = ''] = pair.exec(text) ?? [];
-    const name = key?.replace(/^(["'])(.*)\1$/, '$2');
-    if (!name || keys.has(name)) return false;
-    keys.add(name);
-    if (withoutComment(value)) return validValue(value, rest);
-    const nested = rest.find((line) => line.trim() && !/^\s*#/.test(line));
-    return !nested || item(nested) || pair.test(nested.trim()) ? validYaml(rest) : validValue(nested.trim(), rest.slice(rest.indexOf(nested) + 1));
-  });
-}
-
-// Plain values that some YAML version reads as null, a boolean, a number or a date.
-const notText = /^(?:null|~|true|false|yes|no|on|off|[-+]?(?:\d[\w.:+-]*|\.\d[\w.+-]*|\.inf)|\.nan)$/i;
-
-// Reads one top-level text value, or undefined when YAML would reject it or read something else.
-// Covers the scalar styles that skills use, so that the checks need no YAML dependency.
-function scalar(block, key) {
-  const match = new RegExp(`^${key}:(?:[ \\t]+(.*))?((?:\\r?\\n(?:[ \\t].*)?)*)`, 'm').exec(block);
-  if (!match) return undefined;
-  const first = (match[1] ?? '').trim();
-  const rest = match[2].split('\n').map((line) => line.trim()).filter(Boolean);
-  if (/^[|>][+-]?\d?[+-]?$/.test(first)) return rest.join(' ') || undefined;
-  const value = [first, ...rest].join(' ').trim();
-  if (value.startsWith('"')) return /^"((?:[^"\\]|\\.)*)"(?:\s+#.*)?$/.exec(value)?.[1] || undefined;
-  if (value.startsWith("'")) return /^'((?:[^']|'')*)'(?:\s+#.*)?$/.exec(value)?.[1].replaceAll("''", "'") || undefined;
-  const plain = withoutComment(value);
-  return plainText(plain) && !notText.test(plain) ? plain || undefined : undefined;
+  const result = spawnSync('ruby', ['-rpsych', '-rjson', '-rdate', '-e', readYaml], { input: block, encoding: 'utf8' });
+  if (result.status !== 0) throw new Error(`Reading skill frontmatter needs Ruby: ${result.error?.message ?? result.stderr}`);
+  return JSON.parse(result.stdout);
 }
 
 // Frontmatter problems that stop a harness from loading the skill.
 export function skillErrors(name, files) {
   if (!files.has('SKILL.md')) return [];
   const meta = frontmatter(files.get('SKILL.md'));
+  if (meta.valid === false) return [`${name}/SKILL.md: frontmatter is not valid YAML`];
   return [
-    ...(meta.valid === false ? [`${name}/SKILL.md: frontmatter is not valid YAML`] : []),
     ...(meta.name === name ? [] : [`${name}/SKILL.md: frontmatter name ${meta.name ?? '(missing)'} does not match the folder name`]),
     ...(meta.description ? [] : [`${name}/SKILL.md: frontmatter has no valid description`]),
   ];
