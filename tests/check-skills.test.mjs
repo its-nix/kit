@@ -142,7 +142,7 @@ test('skillErrors rejects frontmatter that YAML rejects anywhere in the block', 
     'metadata:\n  a: 1\n b: 2', 'metadata:\n\ta: 1', 'key: @x', '"name": other', '- item', 'metadata:\n  - a\n  b: c', 'hint: >\n  one\n two', 'tags: [a, @b]', 'metadata: [a,, b]', 'metadata: [, a]', 'note: "\\q"', 'metadata: ["\\q"]',
     'metadata: [one: two: three]', 'metadata:\n  a: 1\n  "a": 2', 'use: *missing',
   ]) assert.deepEqual(errors(invalid), ['demo/SKILL.md: frontmatter is not valid YAML'], invalid);
-  for (const value of ['null', '~', 'true', '42', '0x10', '1e3', '.inf', 'yes', '2026-12-16']) assert.equal(frontmatter(`---\ndescription: ${value}\n---\n`).description, undefined, value);
+  for (const value of ['null', '~', 'true', '42', '0x10', '1.5', '.inf', 'yes', '2026-12-16']) assert.equal(frontmatter(`---\ndescription: ${value}\n---\n`).description, undefined, value);
 });
 
 test('checkCuration applies exclusion patterns, also for steps without an owning skill', () => {
