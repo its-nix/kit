@@ -243,7 +243,7 @@ Expected: PASS.
   - `checkCuration` finds `excluded skill diagnosing-bugs is active for step Debugging` when a copy entry adds it.
   - `checkCuration` finds `owner systematic-debugging is not active` when it is put in `disabled`.
   - `scanSkillChange` flags each of these, with a message naming the file:
-    - a zero-width character (`​`, `⁠`, `﻿`) or a bidi control (`‪`–`‮`);
+    - a zero-width character (U+200B, U+2060, U+FEFF) or a direction control (U+202A to U+202E);
     - an `https://` link not present before;
     - a new file that is not `.md`;
     - `SKILL.md` frontmatter whose `name` differs from the folder name, or without a `description`;
@@ -351,7 +351,7 @@ These replace the matching text in the tasks.
 
 **Task 3, plugin commands**
 
-- Codex runs the same commands every time, because they can repeat. Grok's own registry file shows whether the plugin is installed. The installer reads no TOML to decide this.
+- Codex runs the same commands every time, because they can repeat. Grok's own registry file shows whether the plugin is installed. OpenCode gets `opencode plugin add` once and then updates by itself. The installer reads no TOML to decide this.
 - Step 5 found no reason to drop Grok's own commands. `grok plugin install obra/superpowers --trust` works in a home without Claude Code, so Grok keeps them.
 - Commands run in the home that `--prefix` names. A plugin that is turned off counts as missing and is turned back on.
 - Hermes commands run in the profile that `--prefix` names. The Hermes security scan blocks Superpowers today. NixKit does not override it. Old copies stay, and a new profile has no Superpowers skills; the spec describes both cases.
@@ -361,8 +361,8 @@ These replace the matching text in the tasks.
 
 - NixKit owns Claude Code's `Skill(superpowers:…)` deny rules, OpenCode's `skill` rules for Superpowers skills and AGY's Superpowers entry. Each run rewrites those, including ones added by hand. The README says so, and tests check that every other rule survives.
 - NixKit writes its block only when a skill is turned off, and removes it when none is. This replaces the rule that an empty block is still written.
-- If a Codex, Grok or Hermes config has its own skills settings, or a layout that can't be read safely without a parser, NixKit leaves the user's text alone and prints the names to turn off by hand. This replaces stopping with an error. The user owns those entries, so a name that leaves `disabled` stays off there until the user removes it. A damaged NixKit block still stops the installer.
-- Acceptance cases added: a config with its own skills settings stays byte for byte the same; a name that leaves `disabled` is gone from a NixKit block; a config edited during the run is not overwritten. The installer compares the file right before it replaces it.
+- If a Codex, Grok or Hermes config has its own skills settings, or a layout that can't be read safely without a parser, NixKit leaves the user's text alone and prints the names to turn off by hand. This replaces stopping with an error. The user owns those entries, so a name that leaves `disabled` stays off there until the user removes it. NixKit's own block is never the user's text: if the user adds skills settings beside it, the next run removes the block, keeps the rest, and prints the names that are still turned off. So a name that left `disabled` is on again unless the user listed it. A damaged NixKit block still stops the installer, and so does a setting typed right under it.
+- Acceptance cases added: a config with its own skills settings and no NixKit block stays byte for byte the same; with a block, only the block goes; a name that leaves `disabled` is gone from a NixKit block; a config edited during the run is not overwritten. The installer compares the file right before it replaces it.
 - OpenCode: an existing `opencode.jsonc` is used, and another package named `superpowers` stops the installer.
 - Without `--prefix`, Claude Code paths follow `CLAUDE_CONFIG_DIR`; a value outside the home folder is refused.
 
@@ -397,4 +397,4 @@ These replace the matching text in the tasks.
 - The daily job checks every listed skill at the newest upstream commit. A new Superpowers skill doesn't stop it: the job adds the name to `skills` and `disabled`, moves `observed`, and opens a flagged PR.
 - Task 8 is not decided. A person merges the update PRs.
 
-Open question: Superpowers is linked live, as the owner chose, so a new upstream skill can load before it is turned off: OpenCode and Grok update by themselves, and `--plugins` installs the newest version on every harness. The skill stays available on a machine until the daily PR is merged, the checkout is updated and `./install.sh --apply --plugins` has run there. If a Codex, Grok or Hermes config there has its own skills settings, the user must also add the printed names by hand. Pinning the plugin to the approved commit would close that gap, and waits for the owner's decision.
+Open question: Superpowers is linked live, as the owner chose, so a new upstream skill can load before it is turned off: OpenCode and Grok update by themselves, and `--plugins` installs the newest version on the others. The skill stays available on a machine until the daily PR is merged, the checkout is updated and `./install.sh --apply --plugins` has run there. If a Codex, Grok or Hermes config there has its own skills settings, the user must also add the printed names by hand. Pinning the plugin to the approved commit would close that gap, and waits for the owner's decision.

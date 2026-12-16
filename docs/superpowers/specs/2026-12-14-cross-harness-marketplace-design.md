@@ -11,7 +11,7 @@ Goals:
 
 - The same skills and the same behaviour on Claude Code, Codex, OpenCode, Hermes, AGY and Grok.
 - Upstream updates arrive without manual work.
-- Only hand-picked skills are active. Pinned copies meet this goal. The live Superpowers link does not yet. OpenCode and Grok update it themselves, and on every harness `--plugins` installs the newest upstream version. `observed` in `sources.json` records what the daily job last saw and does not limit what gets installed. So a new upstream skill can load before NixKit turns it off. The gap closes on a machine only when the daily PR is merged, the checkout is updated and `./install.sh --apply --plugins` has run there. If a Codex, Grok or Hermes config there has its own skills settings, the user must also add the printed names by hand. See [open item 6](#open-items).
+- Only hand-picked skills are active. Pinned copies meet this goal. The live Superpowers link does not yet. OpenCode and Grok update it themselves, and on the other harnesses `--plugins` installs the newest upstream version. `observed` in `sources.json` records what the daily job last saw and does not limit what gets installed. So a new upstream skill can load before NixKit turns it off. The gap closes on a machine only when the daily PR is merged, the checkout is updated and `./install.sh --apply --plugins` has run there. If a Codex, Grok or Hermes config there has its own skills settings, the user must also add the printed names by hand. See [open item 6](#open-items).
 - Each step of the work has one owning skill, or several that run one after the other.
 - The leanest setup that works everywhere.
 
@@ -47,7 +47,7 @@ The others supply single skills only:
 | Stack | Why not the main stack | What we take |
 | --- | --- | --- |
 | Matt Pocock | Thin verification, no evals, closed to contributions, a competing workflow | `grilling` and `to-tickets`, which are already installed. `code-review` is left out: it is not manual-only upstream and competes with `pre-push-review` |
-| pstack | Cursor-first, router-dependent, too autonomous | Only `benchmark-checklist`. `interrogate` runs steps from pstack's `arena` skill, and `create-verification-skill` writes into `.cursor/skills` |
+| pstack | Cursor-first, router-dependent, too autonomous | Now only `benchmark-checklist`; the [review gate](#what-we-take-from-pstack) adds `correct` later. `interrogate` runs steps from pstack's `arena` skill, and `create-verification-skill` writes into `.cursor/skills` |
 | gstack | 152 MB runtime, Claude-only in practice, ships without asking | Nothing. `careful`, `freeze` and `write-skill` call gstack's own tools at `$HOME/.claude/skills/gstack/`, so they break as standalone copies |
 | Karpathy | One page of guidance, not a stack | Four principles, rewritten in our own words in `rules/core.md` |
 
@@ -63,7 +63,7 @@ Every harness installs Superpowers from upstream through its own plugin system. 
 | --- | --- | --- |
 | Claude Code | NixKit marketplace entry with `source: github`, no `version` | When the installer runs `--plugins` again (`claude plugin update`); `autoUpdate` is not set |
 | Codex | NixKit marketplace entry | When the installer runs `--plugins` again (`codex plugin marketplace upgrade`, then `codex plugin add`) |
-| OpenCode | `plugins: ["superpowers@git+https://github.com/obra/superpowers.git"]` | Checked every 24 h |
+| OpenCode | `plugins: ["superpowers@git+https://github.com/obra/superpowers.git"]` | OpenCode checks every 24 h. NixKit runs `opencode plugin add` once and never `opencode plugin update`, which needs a background service that may belong to another home |
 | Hermes | `hermes plugins install obra/superpowers --enable`. Tested 2026-12-16: the Hermes security scan blocks it, and NixKit does not override the scan. See [Hermes while the scan blocks](#hermes-while-the-scan-blocks) | `hermes plugins update`, when the installer runs `--plugins` again |
 | Grok | `grok plugin install obra/superpowers --trust`. Tested 2026-12-16 in a home without Claude Code | At session start |
 | AGY | A local checkout inside `~/.gemini/config/`, listed as a `skills.json` entry (not a plugin). Git plugin installs are copies with no update command, and plugin skills ignore `exclude` | `git pull --ff-only`, when the installer runs `--plugins` again. The daily job runs in GitHub Actions and changes no machine |
@@ -203,11 +203,11 @@ Each stage runs only if the one before it passed.
 2. **Run the checks.** The gate runs the repository's declared commands on the exact commit being pushed. A failing check stops the push before any model is called.
 3. **Review**, according to the tier.
 
-The contract version, the risk rules and the check commands come from the base commit, so a change can't weaken its own gate. A change to `quality.json` or the CI workflows is high, and runs both the old and the new check commands. A repository's first adoption PR has no base contract, so it is high too.
+The contract version, the risk rules and the check commands come from the base commit, so a change can't weaken its own gate. A change to `quality.json` or the CI workflows is high, and runs both the old and the new check commands. The base commit's command can still run weakened tests, so the contract also names the files its checks consist of: test files, lint rules and check scripts. A change that only adds such a file keeps its tier. A change that edits or deletes one is at least medium, so a model reviews it, and the gate also runs the base version of those files against the new code. If they fail, the reviewer must be shown the failure and the author's reason. A repository's first adoption PR has no base contract, so it is high too.
 
 | Tier | Example | Review |
 | --- | --- | --- |
-| Low | Documentation or tests only | None. Checks only |
+| Low | Documentation or new tests only | None. Checks only |
 | Medium | Ordinary code | One independent, read-only review by a different model |
 | High | Schemas, credentials, deployment, CI, the gate itself | The same review, plus a proving review: the reviewer gets its own worktree, runs the code and tries to break the change |
 
@@ -222,7 +222,7 @@ Superpowers supplies the review method and template. NixKit supplies reviewer ch
 - **Choice.** Prefer another vendor than the builders, otherwise another model. A model that built any part never reviews it.
 - **Read-only review.** The gate starts the reviewer itself, so it works in a Git hook and outside T3 Code. Codex reviews through `codex exec` with the gate's own permission profile, `nixkit-review`. The reviewer's commands can read only the review folder and basic system files. They can't write, use the network, or read the Codex login or the home folder. Don't pass `--sandbox`: it switches the profile off, and the gate rejects a review whose session file doesn't show the profile.
 - **Proving review.** Inside a T3 Code thread, the agent starts it with the native `delegate_task` (role `review`, isolation `worktree`). A Git hook can't call that tool, so the agent hands the child's session ID to the gate, and the gate checks the transcript: the exact brief, the model, the commit and the verdict. Tested 2026-12-15 with a Codex child: its session file holds the brief word for word, the model and the final answer. The first release accepts only children that ran on the same machine, because the gate reads local session files.
-- **Limits of the proving review.** The tested child ran with full access to the machine. The worktree keeps its edits apart, but it isn't a sandbox. The gate therefore checks that the branch did not move, and the brief treats the diff as untrusted data.
+- **Limits of the proving review.** The tested child ran with full access to the machine. The worktree keeps its edits apart, but it isn't a sandbox, and a proving review runs the code under review. So proving reviews don't ship until that code runs isolated: a clean environment without credentials, no read access to the home folder, writes only in the worktree, and no network unless the repository's contract names it. The gate must see that isolation in the child's transcript and reject the review otherwise. The gate therefore checks that the branch did not move, and the brief treats the diff as untrusted data.
 - **When a proving review is missing.** A pass prints a second line, `Proving-review:`, in the same form as `Independent-review:`. Without it, a high-tier PR fails CI unless the owner approves it through the existing `high-stakes` environment. A private repository on GitHub's Free plan has no such approval, so there the PR stays blocked. *(call)*
 
 Both lines are honest records from the development machine, not signatures. CI can check their form, commit and models, not that the review took place. That is also true today.
@@ -287,6 +287,8 @@ Three PRs in NixKit, then one in Nix OS:
 - The Nix OS CI outcomes match before and after the switch: missing plans fail, an edited description reruns the check, and a high tier reaches `high-stakes`.
 - A receipt stops counting when the contract or the checks change, even if the commit doesn't.
 - A PR that edits the risk rules is still judged by the rules on its base.
+- A PR that only deletes a regression test gets a model review, and the gate reports the deleted test.
+- A proving review whose transcript shows access to the home folder or the network is rejected.
 - The existing Nix OS parser accepts a new `Independent-review:` line.
 - A planted bug in a high-tier change comes back with a command that reproduces it, and a clean one comes back with a safety fact and its run.
 - The gate works in a home folder without any Superpowers skill links.
@@ -339,6 +341,16 @@ They live in `rules/` and stay under the 12 KB limit.
 6. Whether to pin Superpowers to the commit that was last approved, and let the daily PR move it. This would close the gap named in the goals, at the cost of live updates. The owner decides.
 
 ## Migration
+
+An existing home keeps old Superpowers links until they can go safely, and an old link shows a skill even when the plugin's copy is turned off:
+
+- Links in `~/.agents/skills` go only when Codex, OpenCode, Pi and Grok are selected in the same run, because all four read that folder. An upgrade of Codex alone leaves them.
+- Old AGY links stay until [open item 1](#open-items) is confirmed.
+- The cached copies in the NixKit checkout stay, and agents started in that checkout find them. The installer prints the command that removes them, for when no other home links to them.
+
+So a skill is off in a home only when its old link is gone too. The plan lists the upgrade steps.
+
+Build order:
 
 1. Approve this design.
 2. Recheck open item 1 at the start of the build.
