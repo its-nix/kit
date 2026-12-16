@@ -6,7 +6,7 @@
 
 **Architecture:** `sources.json` stays the single curation file. It gains one `plugin` entry for Superpowers, next to the existing pinned copy entries. Two new pure modules translate that entry: `plugins.mjs` builds each harness's install or update commands, and `harness-config.mjs` rewrites each harness's config so the turned-off skills are hidden. `install.mjs` gets a `--plugins` action that runs both and removes the old Superpowers copies. `scripts/check-skills.mjs` and `scripts/update-skills.mjs` enforce the checks in CI and in a daily workflow.
 
-**Tech Stack:** Node 24.22.1 ESM with no dependencies, `node:test`, git, `gh`, GitHub Actions.
+**Tech Stack:** Node 24.22.1 ESM with no dependencies, `node:test`, git, `gh`, GitHub Actions. The checks also use Ruby's bundled YAML parser.
 
 **Spec:** `docs/superpowers/specs/2026-12-14-cross-harness-marketplace-design.md`
 
@@ -377,8 +377,8 @@ These replace the matching text in the tasks.
 - Upgrading a home that has old links:
   1. Run `./install.sh --apply --plugins`. It selects Codex, OpenCode, Pi, Claude Code, Grok and AGY. If the CLI of one of them, other than Pi, isn't installed, nothing changes and the installer names it.
   2. To leave some out, name the others with `--agent`. The shared links in `~/.agents/skills` go only when Codex, OpenCode, Pi and Grok are all selected. Pi counts, because it reads that folder, and it has no Superpowers skills afterwards.
-  3. Check in each agent that the Superpowers skills load. Pi should list none.
-  4. If the installer printed an `rm` command, no link in this home uses the old copies any more. Run it when no other home links to this checkout either. While old AGY links remain, it prints none.
+  3. Start each agent in a folder outside the NixKit checkout, because the checkout still holds the old copies. Check that the Superpowers skills load. Pi should list none.
+  4. The installer offers to remove only unchanged old copies and names the others. If it printed an `rm` command, no link in this home uses the old copies any more. Run it when no other home links to this checkout either. While old AGY links remain, it prints none.
 - Retired links are removed without dropping their lock entries.
 - Rerunning `--skills` applies a moved pin when the cached copy is unmodified, and restores the old copy if the run fails. An edit made during the run is kept. Hermes copies are never overwritten; the spec says how to update one.
 
@@ -396,7 +396,8 @@ These replace the matching text in the tasks.
 - The report holds a compare link for each upstream that moves.
 - CI checks every changed pin at its exact commit, and no others. It fails on a missing skill, on invalid frontmatter, and on a Superpowers skill at the new `observed` commit that `sources.json` doesn't list. It prints everything else for the reviewer.
 - The daily job checks every listed skill at the newest upstream commit. A new Superpowers skill doesn't stop it: the job adds the name to `skills` and `disabled`, moves `observed`, and opens a flagged PR.
-- If the new name is invalid or belongs to a skill that NixKit already copies, the job leaves the whole Superpowers entry as it is and reports it. Other pins still move, and their PR passes CI. Until a person renames, drops or turns off one of the two, machines with the live plugin may show both.
+- The job leaves the whole Superpowers entry as it is, `observed` included, and reports why, in three cases: a new name is invalid, a new name belongs to a skill that NixKit already copies, or a listed skill is gone upstream. A rename counts as gone. Other pins still move, and their PR passes CI. Machines with the live plugin already follow upstream.
+- To resume, a person edits `sources.json` in one PR: drop the gone name from `skills` and `disabled`, add the new names, remove a copy that collides, and move `observed`. If the gone skill owned a step, the same PR gives the step a new owner in `ownership.json`. Test case: upstream renames an owning skill; the entry stays the same and the run is flagged.
 - A pin counts as changed when its commit, its path or its list of names changes. So a name added at the same commit is checked too.
 - A retry on the same day rebuilds that day's branch from `main` and pushes it with force. It updates the open PR, or opens one if an earlier run failed before that, and starts CI again for the new head.
 - Task 8 is not decided. A person merges the update PRs.
