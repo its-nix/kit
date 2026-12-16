@@ -128,15 +128,37 @@ test('opencode: an object plugin entry counts as listed', () => {
 
 test('marker text that NixKit did not write is never removed', () => {
   const start = '# >>> nixkit superpowers'; const end = '# <<< nixkit superpowers';
-  const foreign = {
-    'inside a multiline string': `notes = """\n${start}\n[skills]\ndisabled = []\n${end}\n"""\n`,
-    'around user content': `${start}\nkeep = "me"\n${end}\n`,
-    'within a longer line': `a = "${start}"\nkeep = 1\nb = "${end}"\n`,
-  };
   for (const agent of ['codex', 'grok', 'hermes']) {
-    for (const [label, current] of Object.entries(foreign)) {
-      assert.throws(() => render(agent, current), /by hand/, `${agent}: ${label}`);
+    assert.throws(() => render(agent, `${start}\nkeep = "me"\n${end}\n`), /by hand/, agent);
+  }
+  const sample = `${start}\n\n${end}`;
+  for (const agent of ['codex', 'grok']) {
+    for (const current of [
+      `notes = """\n${sample}\n"""\n`,
+      `quote = '"""'\nnotes = """\n${sample}\n"""\n`,
+      `quote = "a \\" b"\nnotes = '''\n${sample}\n'''\n`,
+      `a = "${start}"\nkeep = 1\nb = "${end}"\n`,
+    ]) {
+      const { text } = render(agent, current);
+      assert.ok(text.startsWith(current), text);
+      assert.equal(render(agent, text).text, text);
+      assert.equal(render(agent, text, { ...plugin, disabled: [] }).text, current);
     }
+  }
+});
+
+test('a setting added right under the block stops the installer, because it belongs to the block', () => {
+  for (const [agent, added] of [['codex', 'mine = true\n'], ['grok', '# note\nmine = true\n'], ['hermes', '  mine: true\n']]) {
+    assert.throws(() => render(agent, render(agent, null).text + added), /by hand/, agent);
+  }
+});
+
+test('a table that the harness added after the block is kept', () => {
+  for (const agent of ['codex', 'grok']) {
+    const text = `${render(agent, 'model = "x"\n').text}\n[added]\nx = 1\n`;
+    const next = render(agent, text).text;
+    assert.ok(next.startsWith('model = "x"\n') && next.includes('[added]\nx = 1\n'), next);
+    assert.equal(render(agent, next).text, next);
   }
 });
 
@@ -215,12 +237,11 @@ test('a block written earlier is removed when the user adds their own skills set
 
 test('a triple quote in a comment never makes NixKit refuse its own block', () => {
   for (const agent of ['codex', 'grok']) {
-    const whole = render(agent, '# Use """ for long text.\nmodel = "x"\n').text;
-    assert.equal(render(agent, whole).text, whole);
-    // After a value it cannot be told from a string here, so the block is never added.
-    const trailing = 'model = "x" # or """\n';
-    assert.equal(render(agent, trailing).text, trailing);
-    assert.ok(render(agent, trailing).manual.length);
+    for (const current of ['# Use """ for long text.\nmodel = "x"\n', 'model = "x" # or """\n']) {
+      const whole = render(agent, current).text;
+      assert.notEqual(whole, current);
+      assert.equal(render(agent, whole).text, whole);
+    }
   }
 });
 

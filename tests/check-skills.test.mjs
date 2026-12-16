@@ -52,13 +52,14 @@ test('scanSkillChange flags invisible characters and bidi controls', () => {
 test('scanSkillChange flags only new links', () => {
   const before = new Map([['SKILL.md', doc('See https://old.example/a.')]]);
   assert.deepEqual(scanSkillChange('demo', before, before), []);
-  const found = scanSkillChange('demo', before, new Map([['SKILL.md', doc('See https://old.example/a and https://evil.example/x.')]]));
+  const found = scanSkillChange('demo', before, new Map([['SKILL.md', doc('Also see https://old.example/a. And https://evil.example/x.')]]));
   assert.equal(found.length, 1);
   assert.match(found[0], /SKILL\.md.*evil\.example/);
 });
 
 test('scanSkillChange compares whole link addresses', () => {
   const at = (link) => new Map([['SKILL.md', doc(`Read [guide](${link}).`)]]);
+  assert.equal(scanSkillChange('demo', at('https://example.org/guide'), at('https://example.org/guide!')).length, 1);
   for (const base of ['https://example.org/topic_(v1)', "https://example.org/it's", 'HTTPS://example.org/a]b']) {
     assert.equal(scanSkillChange('demo', at(`${base}/old`), at(`${base}/new`)).length, 1, base);
     assert.deepEqual(scanSkillChange('demo', at(`${base}/old`), at(`${base}/old`)), []);

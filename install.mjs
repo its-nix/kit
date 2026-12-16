@@ -1179,11 +1179,16 @@ function checkAgentHome(agent) {
 // The command must install in the home whose links and config this run changes, whatever the caller's
 // environment points at. Without --prefix, Claude Code keeps the CLAUDE_CONFIG_DIR that was resolved.
 function pluginEnvironment(agent) {
-  if (agent === 'hermes') return { ...process.env, HERMES_HOME: options.prefix };
-  const env = { ...process.env, HOME: options.prefix };
+  const env = { ...process.env };
+  // Git must act on the folder it is given, also inside a Git hook.
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_PREFIX']) delete env[key];
+  if (agent === 'hermes') return { ...env, HERMES_HOME: options.prefix };
+  env.HOME = options.prefix;
   const elsewhere = ['CODEX_HOME', 'GROK_HOME', 'XDG_CONFIG_HOME', 'OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'OPENCODE_CONFIG_CONTENT'];
   if (options.prefixExplicit) elsewhere.push('CLAUDE_CONFIG_DIR', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME');
   for (const key of elsewhere) delete env[key];
+  // The caller's value may be relative to another folder.
+  if (env.CLAUDE_CONFIG_DIR) env.CLAUDE_CONFIG_DIR = claudeDirectory();
   return env;
 }
 
@@ -1237,7 +1242,8 @@ function planPlugins(plugin) {
       prefix: options.prefix,
     });
     if (executes) {
-      for (const command of new Set(commands.map(([name]) => name))) {
+      // OpenCode has no command once the plugin is listed, but a missing OpenCode never loads it.
+      for (const command of new Set([...commands.map(([name]) => name), ...(agent === 'opencode' ? [agent] : [])])) {
         if (!available(command)) problems.push(`${agent}: ${command} is not installed or not on PATH`);
       }
     }
