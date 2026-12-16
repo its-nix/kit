@@ -11,7 +11,7 @@ Goals:
 
 - The same skills and the same behaviour on Claude Code, Codex, OpenCode, Hermes, AGY and Grok.
 - Upstream updates arrive without manual work.
-- Only hand-picked skills are active. Pinned copies meet this goal. The live Superpowers link does not yet: OpenCode and Grok update it themselves, so a new upstream skill can load before NixKit turns it off. The gap closes on a machine only when the daily PR is merged, the checkout is updated and `./install.sh --apply --plugins` has run there. See [open item 6](#open-items).
+- Only hand-picked skills are active. Pinned copies meet this goal. The live Superpowers link does not yet. OpenCode and Grok update it themselves, and on every harness `--plugins` installs the newest upstream version. `observed` in `sources.json` records what the daily job last saw and does not limit what gets installed. So a new upstream skill can load before NixKit turns it off. The gap closes on a machine only when the daily PR is merged, the checkout is updated and `./install.sh --apply --plugins` has run there. See [open item 6](#open-items).
 - Each step of the work has one owning skill, or several that run one after the other.
 - The leanest setup that works everywhere.
 
@@ -89,6 +89,8 @@ A scheduled GitHub Action runs once a day:
 
 The repository setting "Allow GitHub Actions to create and approve pull requests" must be on. Without it the job pushes the branch and fails.
 
+If findings need a person but no commit moved, for example because a listed skill was deleted upstream, there is no PR. The run fails instead, and GitHub notifies whoever last edited the schedule. The run's summary page shows the same report that a PR would hold.
+
 The job uses no model and changes no machine. After the merge, `./install.sh --apply --skills` fetches the new commit and records it in that machine's own lock file. It replaces the cached copy only if nobody edited it, and the linked harnesses follow.
 
 Hermes holds separate copies, which the installer never overwrites. To update a skill that is still in `sources.json`, move the old folder in `~/.hermes/skills/` aside and run `./install.sh --apply --skills --agent hermes --skill <name>`. To roll back on any harness, revert the PR and follow the same steps.
@@ -115,7 +117,9 @@ The installer translates it into each harness's own config:
 | Grok | `[skills] disabled = [...]` in `~/.grok/config.toml` | User scope only |
 | AGY | `exclude` on the Superpowers entry in `~/.gemini/config/skills.json` | Tested: per-entry `exclude` works. Top-level `exclude` does not hide plugin skills, so Superpowers is not installed as an AGY plugin. No wildcards |
 
-NixKit owns every Claude Code rule that starts with `Skill(superpowers:`, every OpenCode `skill` rule for a Superpowers skill, and the AGY entry for its Superpowers folder. Each run rewrites them from `sources.json`, so a rule of that kind added by hand does not last; add the name to `disabled` instead. Every other setting is left alone. In Codex, Grok and Hermes, NixKit owns only its marked block.
+NixKit owns every Claude Code rule that starts with `Skill(superpowers:`, every OpenCode `skill` rule for a Superpowers skill, and the AGY entry for its Superpowers folder. Each run rewrites them from `sources.json`, so a rule of that kind added by hand does not last; add the name to `disabled` instead. Every other setting is left alone. In Codex, Grok and Hermes, NixKit owns only its marked block, and writes it only when a skill is turned off.
+
+If a Codex, Grok or Hermes config already has skills settings of its own, NixKit leaves them alone and prints the names to turn off there. The user owns those entries: to turn a skill on again, remove it from `sources.json` and from that config.
 
 Turning off a Superpowers skill hides it, but the Superpowers bootstrap tells the model where the skill files are, so a model can still read one directly. The instruction files will therefore name the turned-off skills as not to be used, once there is one.
 
@@ -288,7 +292,7 @@ The Nix OS refactor (Phase 0 plan, tracking issue its-nix/os#191) makes T3 Code 
 
 Changes:
 
-- The curated list moves from Nix OS `deploy/packs/packs.json` into NixKit `sources.json`. The installer's lock stays a local, git-ignored file. Nix OS reads it from a NixKit release.
+- The curated list moves from Nix OS `deploy/packs/packs.json` into NixKit `sources.json`. Nix OS reads `sources.json` from a NixKit release. The installer's lock stays a local, git-ignored file.
 - The T3 host installs Superpowers as a plugin per harness, as on the Mac, and mounts the pinned skills through `deploy/packs`.
 - The `nix-master` skill and the factory rules live in NixKit.
 - Nix OS docs drop Paperclip.

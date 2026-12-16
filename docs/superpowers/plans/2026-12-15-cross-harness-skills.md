@@ -347,19 +347,22 @@ These replace the matching text in the tasks.
 **Task 2, sources**
 
 - `disabled` is one list for every harness. The file gets a per-harness scope when the first scoped skill is chosen.
-- Tests check the shape of a moving pin, not its exact commit, so the daily PR passes them.
+- Tests check the shape of a moving pin, not its exact commit. They also drop the count of 15 plugin names: plugin names must be unique, never overlap a copied name, and contain every name in `disabled`. A test runs the catalog tests on a generated update that moves every pin and adds a turned-off skill.
 
 **Task 3, plugin commands**
 
 - Step 5 found no reason to drop Grok's own commands. `grok plugin install obra/superpowers --trust` works in a home without Claude Code, so Grok keeps them.
 - Commands run in the home that `--prefix` names. A plugin that is turned off counts as missing and is turned back on.
 - Hermes commands run in the profile that `--prefix` names. The Hermes security scan blocks Superpowers today. NixKit does not override it. Old copies stay, and a new profile has no Superpowers skills; the spec describes both cases.
-- AGY updates its vendor folder only when that is a clone of Superpowers.
+- AGY updates its vendor folder only when that is a clone of Superpowers, and pulls from the Superpowers URL by name.
 
 **Task 4, config**
 
 - NixKit owns Claude Code's `Skill(superpowers:…)` deny rules, OpenCode's `skill` rules for Superpowers skills and AGY's Superpowers entry. Each run rewrites those, including ones added by hand. The README says so, and tests check that every other rule survives.
-- The installer refuses a config file whose own skills settings would clash with the NixKit block, unless the user's list already names every turned-off skill. It uses an existing `opencode.jsonc`.
+- NixKit writes its block only when a skill is turned off, and removes it when none is. This replaces the rule that an empty block is still written.
+- If a Codex, Grok or Hermes config has its own skills settings, or a layout that can't be read safely without a parser, NixKit leaves the user's text alone and prints the names to turn off by hand. This replaces stopping with an error. The user owns those entries, so a name that leaves `disabled` stays off there until the user removes it. A damaged NixKit block still stops the installer.
+- Acceptance cases added: a config with its own skills settings stays byte for byte the same; a name that leaves `disabled` is gone from a NixKit block; a config edited during the run is not overwritten.
+- OpenCode: an existing `opencode.jsonc` is used, and another package named `superpowers` stops the installer.
 - Without `--prefix`, Claude Code paths follow `CLAUDE_CONFIG_DIR`; a value outside the home folder is refused.
 
 **Task 5, installer**
@@ -377,9 +380,9 @@ These replace the matching text in the tasks.
 
 - The job never moves the `its-nix/kit` snapshots or skills in this repository. The installer accepts the snapshots only at one approved commit, so a person moves that pin together with the manifest, the installer and the tests.
 - Task 7 also delivers the `actions: write` permission in `update-skills.yml` and a `workflow_dispatch` trigger in `ci.yml`.
-- The job compares Git object IDs and modes, and fails when something is flagged but no pin moved. It also reports when upstream changes the review template that the push gate copies.
+- The job compares Git object IDs and modes, and fails when something is flagged but no pin moved. Every run puts its report on the run's summary page, so a deletion that produces no PR can still be read. It also reports when upstream changes the review template that the push gate copies.
 - The job starts CI on its branch with `workflow_dispatch`, because a PR opened with `GITHUB_TOKEN` starts none. Its first real run has to confirm that the results attach to the PR's head commit and satisfy the required checks. The owner must turn on "Allow GitHub Actions to create and approve pull requests".
 - CI checks every changed pin at its exact commit. A missing skill, an unlisted Superpowers skill or invalid frontmatter fails; everything else is printed for the reviewer.
 - Task 8 is not decided. A person merges the update PRs.
 
-Open question: Superpowers is linked live, as the owner chose, so OpenCode and Grok can load a new upstream skill before it is turned off. It stays available on a machine until the daily PR is merged, the checkout is updated and `./install.sh --apply --plugins` has run there. Pinning the plugin to the approved commit would close that gap, and waits for the owner's decision.
+Open question: Superpowers is linked live, as the owner chose, so a new upstream skill can load before it is turned off: OpenCode and Grok update by themselves, and `--plugins` installs the newest version on every harness. The skill stays available on a machine until the daily PR is merged, the checkout is updated and `./install.sh --apply --plugins` has run there. Pinning the plugin to the approved commit would close that gap, and waits for the owner's decision.
