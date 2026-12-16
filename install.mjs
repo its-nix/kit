@@ -877,10 +877,11 @@ function fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, 
           if (outdated.includes(name)) retireCached(journal, destination, lock.skills[name].sha256);
           if (lstat(destination)) fail(`Cache destination appeared during serialized publication: ${name}`);
           const staged = sourceDirectories.get(name);
-          const planned = recordPlannedObject(journal, root, destination, plannedRenameIdentity(staged));
+          recordPlannedObject(journal, root, destination, plannedRenameIdentity(staged));
           assertRepositoryMutationPath(destination, 'cache publication', { includeTarget: false });
           fs.renameSync(staged, destination); syncDirectory(skillsRoot);
-          planned.identity = pathIdentity(destination, { fingerprint: true }); writeJournal(journal);
+          // The journal keeps the identity of the staged copy: an edit saved from here on is the user's.
+          if (process.env.NIXKIT_TEST_EDIT === destination) fs.writeFileSync(path.join(destination, 'SKILL.md'), 'edited\n');
           sourceDirectories.set(name, destination);
           if (reviewed?.names.has(name)) {
             validateReviewedSnapshot(destination, name, reviewed, { published: true, pathRoot: root });
@@ -1061,9 +1062,10 @@ function skillDirectory(agent) {
 }
 
 function instructionPath(agent) {
+  if (agent === 'claude-code') return path.join(claudeDirectory(), 'CLAUDE.md');
   const locations = {
     codex: '.codex/AGENTS.md', opencode: '.config/opencode/AGENTS.md',
-    pi: '.pi/agent/AGENTS.md', 'claude-code': '.claude/CLAUDE.md',
+    pi: '.pi/agent/AGENTS.md',
     grok: '.grok/AGENTS.md', agy: '.gemini/AGENTS.md',
   };
   return locations[agent] ? path.join(options.prefix, locations[agent]) : null;
@@ -1300,7 +1302,13 @@ function installPlugins(plugin) {
   }
   // Links in homes that this run did not select may still point into the checkout's cache.
   const cache = path.join(root, '.agents/skills');
-  const cached = plugin.skills.filter((name) => lstat(path.join(cache, name)));
+  const present = plugin.skills.filter((name) => lstat(path.join(cache, name)));
+  let lock = null;
+  if (present.length) try { lock = readLock(); } catch { /* Then no copy counts as unchanged. */ }
+  const cached = present.filter((name) => {
+    try { return directoryHash(path.join(cache, name)) === lock.skills[name].sha256; } catch { return false; }
+  });
+  for (const name of present) if (!cached.includes(name)) console.error(`${path.join(cache, name)}: ${name} is not an unchanged NixKit copy, so check it by hand. Agents started in this checkout still find it.`);
   if (!cached.length) return;
   const directories = [...defaultAgents.flatMap(skillDirectories), path.join(options.prefix, '.claude/skills')];
   const linked = directories.some((directory) => cached.some((name) => isRetiredCopy('', path.join(directory, name), name)));
@@ -1398,7 +1406,7 @@ function main() {
     return Object.hasOwn(source, 'local') ? path.join(root, source.local, name) : path.join(skillsRoot, name);
   };
   const skillExists = (name) => lstat(path.join(skillsRoot, name, 'SKILL.md'))?.isFile() ?? false;
-  if ((options.skills || options.plugins) && options.agents.includes('claude-code')) checkClaudeDirectory();
+  if ((options.skills || options.plugins || options.instructions) && options.agents.includes('claude-code')) checkClaudeDirectory();
   const nativeAgents = options.agents.filter((agent) => agent !== 'hermes');
   const nativeDestinations = [...new Set(nativeAgents.map(skillDirectory))];
   const hermesDestination = options.agents.includes('hermes') ? path.join(options.prefix, 'skills') : null;
