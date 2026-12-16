@@ -1,9 +1,9 @@
 # Cross-harness NixKit design
 
 > [!WARNING]
-> Built on branch `feat/cross-harness-skills`, awaiting merge, except [Review gate and quality contract](#review-gate-and-quality-contract), which is designed but not built. Items marked **open** need research or a decision before implementation.
+> The installer is built on branch `feat/cross-harness-skills` and the daily update job on `feat/daily-skill-updates`; both await merge. Of the [Review gate and quality contract](#review-gate-and-quality-contract), only step 1 of its build order is built (PR #30). Items marked **open** need research or a decision before implementation.
 
-NixKit gives every harness the same curated set of skills, which stays current with upstream. Superpowers is the main stack and is linked as a whole plugin. A few skills come from Matt Pocock, pstack and gstack, through a pinned list. A daily job opens a PR to move the pins. One file in NixKit, `sources.json`, drives both paths and every harness's config.
+NixKit gives every harness the same curated set of skills, which stays current with upstream. Superpowers is the main stack and is linked as a whole plugin. A few skills come from Matt Pocock and pstack, through a pinned list. A daily job opens a PR to move the pins. One file in NixKit, `sources.json`, drives both paths and every harness's config.
 
 ## Goals and non-goals
 
@@ -11,7 +11,7 @@ Goals:
 
 - The same skills and the same behaviour on Claude Code, Codex, OpenCode, Hermes, AGY and Grok.
 - Upstream updates arrive without manual work.
-- Only hand-picked skills are active. A skill that upstream adds never switches on by itself.
+- Only hand-picked skills are active. Pinned copies meet this goal. The live Superpowers link does not yet: OpenCode and Grok update it themselves, so a new upstream skill can load before the daily PR turns it off. See [open item 6](#open-items).
 - Each step of the work has exactly one owning skill.
 - The leanest setup that works everywhere.
 
@@ -27,7 +27,7 @@ Non-goals:
 | --- | --- | --- |
 | Claude Code (in T3 Code) | Daily work; calls the other harnesses on demand | Full core |
 | Codex | Second-model reviewer | Review core |
-| OpenCode | Cheap Chinese models for bulk work | Core, minus review |
+| OpenCode | Cheap Chinese models for bulk work | Core |
 | AGY | YouTube and Nano Banana images | YouTube fetch, image generation |
 | Grok | X (Twitter) research | X search |
 | Hermes | Being retired by the Nix OS refactor; supported until then | Core |
@@ -64,8 +64,8 @@ Every harness installs Superpowers from upstream through its own plugin system. 
 | Claude Code | NixKit marketplace entry with `source: github`, no `version` | When the installer runs `--plugins` again (`claude plugin update`); `autoUpdate` is not set |
 | Codex | NixKit marketplace entry | When the installer runs `--plugins` again (`codex plugin marketplace upgrade`) |
 | OpenCode | `plugins: ["superpowers@git+https://github.com/obra/superpowers.git"]` | Checked every 24 h |
-| Hermes | `hermes plugins install obra/superpowers --enable` | `hermes plugins update`, when the installer runs `--plugins` again |
-| Grok | NixKit marketplace (Grok reads Claude-format marketplaces) | At session start |
+| Hermes | `hermes plugins install obra/superpowers --enable`. Tested 2026-12-16: the Hermes security scan blocks it, and NixKit does not override the scan. The old pinned copies stay in use | `hermes plugins update`, when the installer runs `--plugins` again |
+| Grok | `grok plugin install obra/superpowers --trust`. Tested 2026-12-16 in a home without Claude Code | At session start |
 | AGY | A local checkout inside `~/.gemini/config/`, listed as a `skills.json` entry (not a plugin). Git plugin installs are copies with no update command, and plugin skills ignore `exclude` | `git pull --ff-only`, when the installer runs `--plugins` again. The daily job runs in GitHub Actions and changes no machine |
 
 ### 2. Other stacks: a pinned, curated list
@@ -75,11 +75,15 @@ The cherry-picked skills are installed as skill folders from their pinned entrie
 A scheduled GitHub Action runs once a day:
 
 1. Finds the latest upstream commit for each listed skill.
-2. If a skill's content changed, updates the lock and opens a PR that shows the text change.
-3. Runs the [checks](#checks).
-4. Opens the PR and leaves it for review. The repository ruleset requires PR review, both CI checks and extra approval for unattributed changes, so merging without a human depends on a decision recorded in Task 8.
+2. If a skill's content changed, moves its commit in `sources.json` and runs the [checks](#checks).
+3. Opens a PR with the findings and a compare link, and starts CI on its branch. GitHub runs nothing by itself for a PR that a workflow opens.
+4. Leaves the PR for a person to merge. Merging without a person is a later decision (Task 8 of the plan).
 
-It uses no model. Reverting the PR undoes the update.
+The repository setting "Allow GitHub Actions to create and approve pull requests" must be on. Without it the job pushes the branch and fails.
+
+The job uses no model and changes no machine. After the merge, `./install.sh --apply --skills` fetches the new commit and records it in that machine's own lock file. It replaces the cached copy only if nobody edited it, and the linked harnesses follow.
+
+Hermes holds separate copies, which the installer never overwrites. To update one, move the old folder in `~/.hermes/skills/` aside and run `./install.sh --apply --skills --agent hermes --skill <name>`. To roll back on any harness, revert the PR and follow the same steps.
 
 ## Curation file
 
@@ -87,9 +91,10 @@ One file in NixKit, `sources.json`, is the only place where skills are chosen. I
 
 It holds:
 
-- the Superpowers skills turned off, per harness;
-- the cherry-picked skills from the other stacks, with their source;
-- the harness scope of each skill.
+- the Superpowers skills turned off, as one list for every harness;
+- the cherry-picked skills from the other stacks, with their source.
+
+Choosing skills per harness is not built. The only scoping today is `--agent` and `--skill` on the installer. The scoped skills for Grok and AGY depend on [open item 3](#open-items), and the file gains a scope when the first one is chosen.
 
 The installer translates it into each harness's own config:
 
@@ -102,11 +107,13 @@ The installer translates it into each harness's own config:
 | Grok | `[skills] disabled = [...]` in `~/.grok/config.toml` | User scope only |
 | AGY | `exclude` on the Superpowers entry in `~/.gemini/config/skills.json` | Tested: per-entry `exclude` works. Top-level `exclude` does not hide plugin skills, so Superpowers is not installed as an AGY plugin. No wildcards |
 
-Turning off a Superpowers skill hides it, but the Superpowers bootstrap tells the model where the skill files are, so a model can still read one directly. The instruction files therefore name the turned-off skills as not to be used.
+NixKit owns every Claude Code rule that starts with `Skill(superpowers:`, every OpenCode `skill` rule for a Superpowers skill, and the AGY entry for its Superpowers folder. Each run rewrites them from `sources.json`, so a rule of that kind added by hand does not last; add the name to `disabled` instead. Every other setting is left alone. In Codex, Grok and Hermes, NixKit owns only its marked block.
+
+Turning off a Superpowers skill hides it, but the Superpowers bootstrap tells the model where the skill files are, so a model can still read one directly. The instruction files will therefore name the turned-off skills as not to be used, once there is one.
 
 ## Step ownership
 
-Superpowers owns the workflow: brainstorming, plans, building, verifying and finishing. Every other skill supplies a single step. A skill that does not own its step is left out or marked manual-only.
+Superpowers owns the workflow: brainstorming, plans, building, verifying and finishing. Every other skill supplies a single step. A skill that does not own its step is left out or marked manual-only. `ownership.json` holds this table for CI. A step may have several owning skills when they run one after the other, as in Ship, and then each must be active. Open rows and the Principles row, whose owner is a rules file and not a skill, are not in that file.
 
 | Step | Owner | Left out or manual-only |
 | --- | --- | --- |
@@ -128,17 +135,17 @@ Superpowers owns the workflow: brainstorming, plans, building, verifying and fin
 These are enforced in code, in CI on every PR and in the daily job:
 
 1. No two active skills share a name.
-2. No step in the ownership table has a second auto-triggering skill.
+2. Every owning skill in `ownership.json` is active, and none of the skills it excludes is.
 3. Every skill in `sources.json` still exists upstream under the same name.
 4. A new upstream skill in a linked plugin is reported and added to the turned-off list until someone decides otherwise.
-5. Skill files stay within a size limit, so a skill that suddenly doubles is flagged.
+5. A `SKILL.md` that grows by more than half is flagged.
 6. Prompt-injection scan: invisible Unicode, new links and new scripts in changed skill files are flagged for a human.
 7. Frontmatter is valid.
 
 ## Review gate and quality contract
 
 > [!NOTE]
-> Added 2026-12-15. Not built. Lines marked *(call)* are the author's choices, not the owner's.
+> Added 2026-12-15. Step 1 of the [build order](#build-order) is built and merged as PR #30; the rest is not. Lines marked *(call)* are the author's choices, not the owner's.
 
 ### Intent
 
@@ -146,7 +153,9 @@ Evolve the `pre-push-review` gate with the review ideas in Lauren Tan's pstack. 
 
 Non-goals: importing pstack as a plugin, a second review workflow beside Superpowers or Matt Pocock's, a review service, and automatic edits to rules.
 
-### What exists today
+### What existed before step 1
+
+PR #30 fixed the first three rows: Codex reviews, and the template and the blocking rules ship with the gate.
 
 | Piece | Where | Problem |
 | --- | --- | --- |
@@ -310,6 +319,7 @@ They live in `rules/` and stay under the 12 KB limit.
 3. Grok's native X tools and AGY's YouTube and Nano Banana tools. Verify in each CLI.
 4. Which media-buying skills pass a security review.
 5. How to tone down the Superpowers bootstrap so NixKit rules and skills take precedence, without forking.
+6. Whether to pin Superpowers to the commit that was last approved, and let the daily PR move it. This would close the gap named in the goals, at the cost of live updates. The owner decides.
 
 ## Migration
 

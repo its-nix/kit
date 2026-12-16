@@ -2,13 +2,16 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Install Superpowers as a linked plugin on every harness, keep the other skills as pinned copies, turn skills off per harness from one file, and open a daily PR that moves the pins forward.
+**Goal:** Install Superpowers as a linked plugin on every harness, keep the other skills as pinned copies, turn skills off on every harness from one file, and open a daily PR that moves the pins forward.
 
 **Architecture:** `sources.json` stays the single curation file. It gains one `plugin` entry for Superpowers, next to the existing pinned copy entries. Two new pure modules translate that entry: `plugins.mjs` builds each harness's install or update commands, and `harness-config.mjs` rewrites each harness's config so the turned-off skills are hidden. `install.mjs` gets a `--plugins` action that runs both and removes the old Superpowers copies. `scripts/check-skills.mjs` and `scripts/update-skills.mjs` enforce the checks in CI and in a daily workflow.
 
 **Tech Stack:** Node 24.22.1 ESM with no dependencies, `node:test`, git, `gh`, GitHub Actions.
 
 **Spec:** `docs/superpowers/specs/2026-12-14-cross-harness-marketplace-design.md`
+
+> [!IMPORTANT]
+> This plan is built. Where a task differs from [Changes made while building](#changes-made-while-building), the changes are right.
 
 ## Global Constraints
 
@@ -335,17 +338,46 @@ These are separate plans:
 
 ## Changes made while building
 
-These replace the matching text above.
+These replace the matching text in the tasks.
 
-- `--plugins` checks everything first, then runs the plugin commands and writes the config for each agent. Old links go only after every selected agent has its plugin.
+**Delivery**
+
+- The work ships as three PRs, because the push gate reviews at most 200 KB: these documents, the installer (Tasks 2 to 6 and 9), and the daily update job (Task 7 and the pin check in CI).
+
+**Task 2, sources**
+
+- `disabled` is one list for every harness. The file gets a per-harness scope when the first scoped skill is chosen.
+- Tests check the shape of a moving pin, not its exact commit, so the daily PR passes them.
+
+**Task 3, plugin commands**
+
+- Step 5 found no reason to drop Grok's own commands. `grok plugin install obra/superpowers --trust` works in a home without Claude Code, so Grok keeps them.
+- Commands run in the home that `--prefix` names. A plugin that is turned off counts as missing and is turned back on.
+- Hermes commands run in the profile that `--prefix` names. The Hermes security scan blocks Superpowers today. NixKit does not override it, and the old copies stay.
+- AGY updates its vendor folder only when that is a clone of Superpowers.
+
+**Task 4, config**
+
+- NixKit owns Claude Code's `Skill(superpowers:…)` deny rules, OpenCode's `skill` rules for Superpowers skills and AGY's Superpowers entry. Each run rewrites those, including ones added by hand. The README says so, and tests check that every other rule survives.
+- The installer refuses a config file whose own skills settings would clash with the NixKit block, unless the user's list already names every turned-off skill. It uses an existing `opencode.jsonc`.
+- Without `--prefix`, Claude Code paths follow `CLAUDE_CONFIG_DIR`; a value outside the home folder is refused.
+
+**Task 5, installer**
+
+- `--plugins` checks everything first, also in a combined run, then runs the plugin commands and writes the config for each agent. Old links go only after every selected agent has its plugin.
 - A link in a shared skills folder goes only when every agent that reads the folder is selected or already has the plugin. Claude's old links inside the checkout go too. The checkout's cached copies stay, because other homes may link to them, and the installer names them.
 - Retired links are removed without dropping their lock entries.
-- Without `--prefix`, Claude Code paths follow `CLAUDE_CONFIG_DIR`; a value outside the home folder is refused.
-- The installer refuses a config file whose own skills settings would clash with the NixKit block, unless the user's list already names every turned-off skill. It uses an existing `opencode.jsonc`.
-- Hermes commands run in the profile named by `--prefix`. AGY updates its vendor folder only when that is a clone of Superpowers.
-- Rerunning `--skills` applies a moved pin when the cached copy is unmodified, and restores the old copy if the run fails. Hermes copies are never overwritten.
-- The daily job compares Git object IDs and modes, and fails when something is flagged but no pin moved. It also reports when upstream changes the review template that the push gate copies.
+- Rerunning `--skills` applies a moved pin when the cached copy is unmodified, and restores the old copy if the run fails. An edit made during the run is kept. Hermes copies are never overwritten; the spec says how to update one.
+
+**Task 6, checks**
+
+- `owner` is one name, or a list when several skills share a step in turn. `Ship` has two. `Principles` has no row, because its owner is a rules file.
+
+**Tasks 7 and 8, daily update**
+
+- The job compares Git object IDs and modes, and fails when something is flagged but no pin moved. It also reports when upstream changes the review template that the push gate copies.
+- The job starts CI on its branch with `workflow_dispatch`, because a PR opened with `GITHUB_TOKEN` starts none. Its first real run has to confirm that this satisfies the required checks. The owner must turn on "Allow GitHub Actions to create and approve pull requests".
 - CI checks every changed pin at its exact commit. A missing skill, an unlisted Superpowers skill or invalid frontmatter fails; everything else is printed for the reviewer.
-- Task 8 (merge policy for update PRs) is not built. A person merges them.
+- Task 8 is not decided. A person merges the update PRs.
 
 Open question: Superpowers is linked live, as the owner chose, so OpenCode and Grok can load a new upstream skill before the daily PR turns it off. Pinning the plugin to the approved commit would close that gap, and waits for the owner's decision.
