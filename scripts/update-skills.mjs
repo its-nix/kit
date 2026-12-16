@@ -198,16 +198,17 @@ function updatePlugin(plugin, copied, resolveUrl, report) {
       flagged = compareSkill(directory, name, plugin.plugin,
         old === undefined ? null : skillTree(beforeFiles, old), skillTree(afterFiles, folder), report).flagged || flagged;
     }
-    for (const name of [...afterFolders.keys()].filter((name) => !plugin.skills.includes(name)).sort()) {
+    const added = [...afterFolders.keys()].filter((name) => !plugin.skills.includes(name)).sort();
+    const blocked = added.filter((name) => !skillNamePattern.test(name) || copied.has(name));
+    if (blocked.length) {
+      for (const name of blocked) {
+        report.push(copied.has(name) ? `new upstream skill ${name} collides with a copied skill` : `new upstream skill folder ${name} has an invalid name`);
+      }
+      report.push(`the ${plugin.plugin} entry stays as it is until a person resolves this; machines that update ${short} live already have the new skill`);
+      return true;
+    }
+    for (const name of added) {
       flagged = true;
-      if (!skillNamePattern.test(name)) {
-        report.push(`new upstream skill folder ${name} has an invalid name`);
-        continue;
-      }
-      if (copied.has(name)) {
-        report.push(`new upstream skill ${name} collides with a copied skill`);
-        continue;
-      }
       plugin.skills.push(name);
       plugin.disabled.push(name);
       report.push(`new upstream skill ${name} is turned off; before merging, name it in AGENTS.md as not to be used`);

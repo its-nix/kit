@@ -178,8 +178,14 @@ test('flags and skips a new plugin skill that collides with a copied skill', asy
   const ref = acme.commit({ 'skills/alpha/SKILL.md': doc('alpha') });
   const superpowers = repo('obra/superpowers');
   const observed = superpowers.commit({ 'skills/brainstorming/SKILL.md': doc('brainstorming') });
-  superpowers.commit({ 'skills/alpha/SKILL.md': doc('alpha') });
-  const result = await updateSources([{ repo: 'acme/skills', ref, skills: ['alpha'] }, plugin(observed)], { resolveUrl });
+  const newRef = acme.commit({ 'skills/alpha/SKILL.md': doc('alpha', 'Do it with more care.') });
+  superpowers.commit({ 'skills/alpha/SKILL.md': doc('alpha'), 'skills/zz-new/SKILL.md': doc('zz-new') });
+  const before = [{ repo: 'acme/skills', ref, skills: ['alpha'] }, plugin(observed)];
+  const result = await updateSources(before, { resolveUrl });
+  // The plugin entry waits for a person, so that CI still accepts the other pins.
+  assert.equal(result.sources[0].ref, newRef);
+  assert.equal(result.sources[1].observed, observed);
+  assert.deepEqual((await checkPins(result.sources, before, { resolveUrl })).errors, []);
   assert.deepEqual(result.sources[1].skills, ['brainstorming']);
   assert.deepEqual(result.sources[1].disabled, []);
   assert.ok(result.report.some((line) => /new upstream skill alpha collides with a copied skill/.test(line)), result.report.join('\n'));
