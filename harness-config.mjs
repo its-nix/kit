@@ -71,8 +71,11 @@ function tomlSkillsConflict(text, allowedHeader = null) {
 
 // Finds a top-level YAML `skills` key, or a layout that a block mapping cannot be appended to.
 function yamlSkillsConflict(text) {
-  const first = text.split('\n').find((line) => line.trim() && !/^\s*#|^---\s*$/.test(line)) ?? '';
-  return /^(?:skills|"skills"|'skills')\s*:/m.test(text) || /^(?:\.\.\.|"[^"]*\\|[?!&])/m.test(text) || /^[\s{]/.test(first);
+  const lines = text.split('\n').filter((line) => line.trim() && !/^\s*#/.test(line));
+  if (/^---\s*(?:#.*)?$/.test(lines[0] ?? '')) lines.shift();
+  if (!lines.length) return false;
+  return /^(?:skills|"skills"|'skills')\s*:/m.test(text) || /^(?:\.\.\.|"[^"]*\\|[?!&])/m.test(text) || /^---/m.test(lines.join('\n'))
+    || !/^(?:"[^"]*"|'[^']*'|[\w$./-][^:#]*)\s*:(?:\s|$)/.test(lines[0]) || /^-\s/.test(lines[0]);
 }
 
 // The user's own disabled list: the text inside its brackets, or its YAML list items.
@@ -117,7 +120,11 @@ function managedBlock(file, current, { conflicts, names, lines, key, yaml = fals
 }
 
 // OpenCode plugin entries are a package string or an object naming the package.
-export const opencodePluginName = (entry) => (typeof entry === 'string' ? entry : entry?.package ?? entry?.name);
+const opencodePluginName = (entry) => (typeof entry === 'string' ? entry : entry?.package ?? entry?.name);
+
+const opencodeSpec = (repo) => `${repo.split('/').pop()}@git+https://github.com/${repo}.git`;
+// The plugin from its own repository, at any ref. The same name from elsewhere is another package.
+export const isOpencodePlugin = (entry, repo) => String(opencodePluginName(entry) ?? '').split('#')[0] === opencodeSpec(repo);
 
 const quoted = (names) => names.map((name) => JSON.stringify(name)).join(', ');
 
@@ -157,11 +164,11 @@ export function renderHarnessConfig(agent, current, plugin, prefix, {
     opencode: () => {
       const file = opencodeFile;
       const config = objectAt(file, parseJson(file, current, {}), 'config');
-      const spec = `${short}@git+https://github.com/${plugin.plugin}.git`;
       const plugins = arrayAt(file, config.plugins ?? [], 'plugins');
       const permissions = arrayAt(file, config.permissions ?? [], 'permissions');
-      const listed = plugins.some((entry) => String(opencodePluginName(entry) ?? '').startsWith(`${short}@`));
-      config.plugins = listed ? plugins : [...plugins, spec];
+      const listed = plugins.filter((entry) => String(opencodePluginName(entry) ?? '').split('@')[0] === short);
+      if (!listed.every((entry) => isOpencodePlugin(entry, plugin.plugin))) fail(file, `plugins lists another ${short} plugin; remove it by hand.`);
+      config.plugins = listed.length ? plugins : [...plugins, opencodeSpec(plugin.plugin)];
       config.permissions = [
         ...permissions.filter((entry) => !(entry?.action === 'skill' && isPluginSkill(entry.resource))),
         ...plugin.disabled.map((name) => ({ action: 'skill', resource: name, effect: 'deny' })),
