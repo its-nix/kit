@@ -335,7 +335,7 @@ These are separate plans:
 - Retro and browser-QA owners.
 - Media-buying skills.
 - Toning down the Superpowers bootstrap.
-- Naming turned-off skills in the instruction files. It isn't needed while `disabled` is empty; add it when the first name is turned off.
+- Naming turned-off skills in `AGENTS.md`. It isn't needed while `disabled` is empty. The PR that turns a skill off adds the name, and the daily report reminds the person who merges it.
 
 ## Changes made while building
 
@@ -371,13 +371,13 @@ These replace the matching text in the tasks.
 
 **Task 5, installer**
 
-- `--plugins` checks everything first, also in a combined run, then runs the plugin commands and writes the config for each agent. Old links go only after every selected agent has its plugin.
+- `--plugins` checks everything first, also in a combined run, then runs the plugin commands and writes the config for each agent. If that fails in a run that also installs skills, the skills go back to their old versions. Old links go only after every selected agent has its plugin.
 - A link in a shared skills folder goes only when every agent that reads the folder is selected in the same run. The installer doesn't judge from an unselected agent's config whether it has the plugin. Claude's old links inside the checkout go too. AGY's old links stay until Step 5b passes.
 - The checkout's cached copies in `.agents/skills` stay. This is a decision: deleting them would silently break another home that links to them, and the installer can't know of such homes. The cost is that an agent started inside the NixKit checkout still finds the old copy, even of a skill that is turned off. The installer prints the `rm` command once the current home no longer links to the copies, and the upgrade below ends with it.
 - Upgrading a home that has old links:
-  1. Run `./install.sh --apply --plugins`. It selects Codex, OpenCode, Pi, Claude Code, Grok and AGY. If one of those CLIs isn't installed, nothing changes and the installer names it.
+  1. Run `./install.sh --apply --plugins`. It selects Codex, OpenCode, Pi, Claude Code, Grok and AGY. If the CLI of one of them, other than Pi, isn't installed, nothing changes and the installer names it.
   2. To leave some out, name the others with `--agent`. The shared links in `~/.agents/skills` go only when Codex, OpenCode, Pi and Grok are all selected. Pi counts, because it reads that folder, and it has no Superpowers skills afterwards.
-  3. Check in each agent that the Superpowers skills load.
+  3. Check in each agent that the Superpowers skills load. Pi should list none.
   4. If the installer printed an `rm` command, no link in this home uses the old copies any more. Run it when no other home links to this checkout either. While old AGY links remain, it prints none.
 - Retired links are removed without dropping their lock entries.
 - Rerunning `--skills` applies a moved pin when the cached copy is unmodified, and restores the old copy if the run fails. An edit made during the run is kept. Hermes copies are never overwritten; the spec says how to update one.
@@ -392,7 +392,7 @@ These replace the matching text in the tasks.
 - The job never moves the `its-nix/kit` snapshots or skills in this repository. The installer accepts the snapshots only at one approved commit, so a person moves that pin together with the manifest, the installer and the tests.
 - Task 7 also delivers the `actions: write` permission in `update-skills.yml` and a `workflow_dispatch` trigger in `ci.yml`.
 - The job compares Git object IDs and modes, and fails when something is flagged but no pin moved. Every run puts its report on the run's summary page, so a deletion that produces no PR can still be read. It also reports when upstream changes the review template that the push gate copies.
-- The job starts CI on its branch with `workflow_dispatch`, because a PR opened with `GITHUB_TOKEN` starts none. Its first real run has to confirm that the results attach to the PR's head commit and satisfy the required checks. The owner must turn on "Allow GitHub Actions to create and approve pull requests".
+- The job starts CI on its branch with `workflow_dispatch`, because a PR opened with `GITHUB_TOKEN` starts none. The run checks out the bot's branch with its full history. It has no PR data, so the pin check compares with `origin/main`, which is the base of every bot PR. Its first real run has to confirm that the results attach to the PR's head commit and satisfy the required checks. Before that PR is merged, a dispatched run on a throwaway branch with a pin to a commit that lacks the skill has to fail. The owner must turn on "Allow GitHub Actions to create and approve pull requests".
 - The report holds a compare link for each upstream that moves.
 - CI checks every changed pin at its exact commit, and only those. It fails on a missing skill, on invalid frontmatter, and on a Superpowers skill at the new `observed` commit that `sources.json` doesn't list. It prints everything else for the reviewer.
 - The daily job checks every listed skill at the newest upstream commit. A new Superpowers skill doesn't stop it: the job adds the name to `skills` and `disabled`, moves `observed`, and opens a flagged PR.

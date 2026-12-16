@@ -93,7 +93,7 @@ If findings need a person but no commit moved, for example because a listed skil
 
 The job uses no model and changes no machine. After the merge, `./install.sh --apply --skills` fetches the new commit and records it in that machine's own lock file. It replaces the cached copy only if nobody edited it, and the linked harnesses follow.
 
-Hermes holds separate copies, which the installer never overwrites. To update a skill that is still in `sources.json`, move the old folder in `~/.hermes/skills/` aside and run `./install.sh --apply --skills --agent hermes --skill <name>`. To roll back on any harness, revert the PR and follow the same steps.
+Hermes holds separate copies, which the installer never overwrites. To update a skill that is still in `sources.json`, move the old folder in `~/.hermes/skills/` aside and run `./install.sh --apply --skills --agent hermes --skill <name>`. To roll back, revert the PR and update the checkout. Then rerun `./install.sh --apply --skills` for the linked harnesses. Only Hermes needs its old folder moved aside first.
 
 ## Curation file
 
@@ -121,7 +121,9 @@ NixKit owns every Claude Code rule that starts with `Skill(superpowers:`, every 
 
 If a Codex, Grok or Hermes config already has skills settings of its own, NixKit leaves them alone and prints the names to turn off there. The user owns those entries: to turn a skill on again, remove it from `sources.json` and from that config.
 
-Turning off a Superpowers skill hides it, but the Superpowers bootstrap tells the model where the skill files are, so a model can still read one directly. The instruction files will therefore name the turned-off skills as not to be used, once there is one.
+Turning off a Superpowers skill hides it, but the Superpowers bootstrap tells the model where the skill files are, so a model can still read one directly. So whoever merges a PR that turns a skill off first adds its name to `AGENTS.md`, in that PR, as not to be used. The daily report reminds them. Until that text reaches a machine, a model there can still open the hidden skill's file.
+
+A skill that owns a step can't just be turned off: CI fails until `ownership.json` names another active owner for the step, or none. Change both files in one PR.
 
 ## Step ownership
 
