@@ -210,7 +210,7 @@ function updatePlugin(plugin, copied, resolveUrl, report) {
       }
       plugin.skills.push(name);
       plugin.disabled.push(name);
-      report.push(`new upstream skill ${name} is turned off`);
+      report.push(`new upstream skill ${name} is turned off; before merging, name it in AGENTS.md as not to be used`);
     }
     report.push(`${plugin.plugin} observed moves from ${plugin.observed} to ${head}`, compareLink(plugin.plugin, plugin.observed, head));
     plugin.observed = head;

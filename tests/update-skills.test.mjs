@@ -110,7 +110,7 @@ test('adds a new upstream plugin skill to skills and disabled', async (t) => {
   const result = await updateSources([plugin(observed)], { resolveUrl });
   assert.deepEqual(result.sources[0].skills, ['brainstorming', 'zz-new']);
   assert.deepEqual(result.sources[0].disabled, ['zz-new']);
-  assert.ok(result.report.some((line) => /new upstream skill zz-new is turned off/.test(line)), result.report.join('\n'));
+  assert.ok(result.report.some((line) => /new upstream skill zz-new is turned off; before merging, name it in AGENTS.md/.test(line)), result.report.join('\n'));
   assert.equal(result.flagged, true);
 });
 
