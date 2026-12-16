@@ -87,6 +87,13 @@ test('opencode: replaces plugin skill denials and keeps other permissions', () =
 test('a managed block is rewritten, not duplicated', () => {
   const old = `model = "x"\n\n${block('[skills]\ndisabled = ["old"]')}`;
   assert.equal(render('grok', old).text, `model = "x"\n\n${cases.grok.absent}`);
+  // Blank lines can be part of a YAML value, so every byte before the block stays.
+  for (const current of ['note: |+\n  a\n\n\n\n', 'a: 1\n']) {
+    const { text } = render('hermes', current);
+    assert.equal(text, `${current}${cases.hermes.absent}`);
+    assert.equal(render('hermes', text).text, text);
+    assert.equal(render('hermes', text, { ...plugin, disabled: [] }).text, current);
+  }
 });
 
 test('agents without config return null', () => {
@@ -232,7 +239,7 @@ for (const [agent, inputs] of Object.entries(own)) {
 test('a block written earlier is removed when the user adds their own skills settings', () => {
   const current = `[skills]\nx = 1\n\n${cases.grok.absent}`;
   assert.deepEqual(render('grok', current), {
-    file: cases.grok.file, text: '[skills]\nx = 1\n', manual: ['writing-skills', 'superpowers:writing-skills'],
+    file: cases.grok.file, text: '[skills]\nx = 1\n\n', manual: ['writing-skills', 'superpowers:writing-skills'],
   });
 });
 
@@ -267,5 +274,5 @@ test('a JSON config that already says the right thing keeps its own formatting',
 
 test('hermes: adds its block after comments and a plain document marker', () => {
   const current = '# mine\n--- # start\nmodel: gpt-5\n';
-  assert.equal(render('hermes', current).text, `${current}\n${cases.hermes.absent}`);
+  assert.equal(render('hermes', current).text, `${current}${cases.hermes.absent}`);
 });

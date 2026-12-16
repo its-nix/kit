@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { guardIsActive } from '../install.mjs';
 
@@ -1461,6 +1461,12 @@ const pluginEntry = {
 
 const grokRegistry = (url) => JSON.stringify({ version: 1, repos: { 'superpowers-5993746a': { kind: { type: 'Git', url }, plugins: { superpowers: {} } } } });
 
+// The AGY plugin folder as a real clone has it.
+function cloneOf(url, folder) {
+  fs.mkdirSync(folder, { recursive: true });
+  for (const args of [['init', '-q'], ['remote', 'add', 'origin', url]]) execFileSync('git', args, { cwd: folder });
+}
+
 function pluginFixture(t) {
   const f = fixture(t);
   fs.writeFileSync(path.join(f.root, 'sources.json'), JSON.stringify([
@@ -1613,12 +1619,12 @@ test('--plugins --apply writes the harness config', (t) => {
   const result = f.echo(['--plugins', '--apply', '--agent', 'codex', '--agent', 'claude-code', '--prefix', f.prefix]);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(fs.readFileSync(path.join(f.prefix, '.codex/config.toml'), 'utf8'),
-    'model = "gpt-5"\n\n# >>> nixkit superpowers\n[[skills.config]]\nname = "superpowers:writing-plans"\nenabled = false\n# <<< nixkit superpowers\n');
+    'model = "gpt-5"\n# >>> nixkit superpowers\n[[skills.config]]\nname = "superpowers:writing-plans"\nenabled = false\n# <<< nixkit superpowers\n');
   const settings = JSON.parse(fs.readFileSync(path.join(f.prefix, '.claude/settings.json'), 'utf8'));
   assert.deepEqual(settings.permissions.deny, ['Skill(superpowers:writing-plans)']);
   // A second run leaves the config unchanged.
   assert.equal(f.echo(['--plugins', '--apply', '--agent', 'codex', '--prefix', f.prefix]).status, 0);
-  assert.match(fs.readFileSync(path.join(f.prefix, '.codex/config.toml'), 'utf8'), /^model = "gpt-5"\n\n# >>> nixkit superpowers\n[^]*# <<< nixkit superpowers\n$/);
+  assert.match(fs.readFileSync(path.join(f.prefix, '.codex/config.toml'), 'utf8'), /^model = "gpt-5"\n# >>> nixkit superpowers\n[^]*# <<< nixkit superpowers\n$/);
 });
 
 test('--plugins runs commands through the default runner, or echoes them with NIXKIT_PLUGIN_RUNNER=echo', (t) => {
@@ -1645,7 +1651,7 @@ test('--plugins detects an installed plugin from each harness config file', (t) 
   const cases = [
     ['claude-code', '.claude/settings.json', JSON.stringify({ enabledPlugins: { 'superpowers@nixkit': true } }), 'claude plugin update superpowers@nixkit'],
     ['grok', '.grok/installed-plugins/registry.json', grokRegistry('https://github.com/obra/superpowers'), 'grok plugin update superpowers'],
-    ['agy', '.gemini/config/vendor/superpowers/.git/config', '[remote "origin"]\n\turl = https://github.com/obra/superpowers\n', 'git -C VENDOR pull --ff-only https://github.com/obra/superpowers HEAD'],
+    ['agy', '.gemini/config/vendor/superpowers/mine', '', 'git -C VENDOR pull --ff-only https://github.com/obra/superpowers HEAD'],
     ['hermes', 'plugins/superpowers/plugin.yaml', 'name: superpowers\n', 'hermes -p default plugins update superpowers'],
   ];
   for (const [agent, relative, contents, command] of cases) {
@@ -1655,6 +1661,7 @@ test('--plugins detects an installed plugin from each harness config file', (t) 
     assert.equal(absent.stdout.includes(`run: ${command.replace('VENDOR', '')}`), false, agent);
     fs.mkdirSync(path.dirname(path.join(f.prefix, relative)), { recursive: true });
     fs.writeFileSync(path.join(f.prefix, relative), contents);
+    if (agent === 'agy') cloneOf('https://github.com/obra/superpowers', path.dirname(path.join(f.prefix, relative)));
     const present = f.run(['--plugins', '--agent', agent, '--prefix', f.prefix]);
     assert.equal(present.status, 0, present.stderr);
     const expected = command.replace('VENDOR', path.join(f.prefix, '.gemini/config/vendor/superpowers'));
@@ -1735,7 +1742,7 @@ test('--plugins prints the command that removes old copies only when this home n
   assert.doesNotMatch(some.stderr, /rm -r/);
   const all = run(...sharedReaders);
   assert.equal(all.status, 0, all.stderr);
-  assert.ok(all.stderr.includes(`rm -r ${JSON.stringify(f.cached)}`), all.stderr);
+  assert.ok(all.stderr.includes(`rm -r '${f.cached}'`), all.stderr);
 });
 
 test('--plugins keeps old AGY links in a folder that Claude Code shares, in either order', (t) => {
@@ -1793,6 +1800,31 @@ test('a failed plugin command in a combined run restores the skills that moved',
   assert.equal(ran.status, 0, ran.stderr);
   assert.equal(fs.readFileSync(f.document, 'utf8'), 'upstream fixture');
   assert.deepEqual(f.leftovers(), []);
+});
+
+test('--plugins removes the checkout links of Claude Code even when its home folder is shared', (t) => {
+  const f = pluginFixture(t);
+  const home = f.linkRetired();
+  const checkout = path.join(f.root, '.claude/skills/brainstorming');
+  fs.mkdirSync(path.dirname(checkout), { recursive: true });
+  fs.symlinkSync('../../.agents/skills/brainstorming', checkout);
+  const result = f.echo(['--plugins', '--apply', '--agent', 'claude-code'], { HOME: f.prefix, CLAUDE_CONFIG_DIR: path.join(f.prefix, '.agents') });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readlinkSync(home), f.cached);
+  assert.equal(fs.lstatSync(checkout, { throwIfNoEntry: false }), undefined);
+});
+
+test('a failed run restores the old skill and lock, and keeps an edit made to the new copy', (t) => {
+  const f = movedPinFixture(t);
+  f.mock('brew', { fail: true, body: `fs.writeFileSync(${JSON.stringify(f.document)}, 'late edit');\n` });
+  const result = f.run([...f.args, '--skills', '--tools']);
+  assert.notEqual(result.status, 0);
+  assert.equal(fs.readFileSync(f.document, 'utf8'), f.oldText);
+  assert.equal(f.lockText(), f.oldLock);
+  const kept = /kept your edited copy of sample-skill at (\S.*)$/m.exec(result.stderr)?.[1];
+  assert.ok(kept, result.stderr);
+  assert.equal(fs.readFileSync(path.join(kept, 'SKILL.md'), 'utf8'), 'late edit');
+  assert.equal(fs.existsSync(path.join(f.root, '.nixkit-transaction.json')), false);
 });
 
 test('--plugins needs OpenCode itself before it removes a link OpenCode reads', (t) => {
@@ -2026,8 +2058,12 @@ test('--plugins points the hermes command at the selected profile', (t) => {
 test('--plugins refuses an AGY vendor folder that is not a Superpowers clone', (t) => {
   const cases = {
     'another origin': (vendor) => {
+      cloneOf('https://github.com/someone/else', vendor);
+    },
+    'an incomplete clone inside another checkout': (vendor, base) => {
+      cloneOf('https://github.com/someone/else', base);
       fs.mkdirSync(path.join(vendor, '.git'), { recursive: true });
-      fs.writeFileSync(path.join(vendor, '.git/config'), '[remote "origin"]\n\turl = https://github.com/someone/else\n');
+      fs.writeFileSync(path.join(vendor, '.git/config'), '[remote "origin"]\n\turl = https://github.com/obra/superpowers\n');
     },
     'a link to another checkout': (vendor, base) => {
       const elsewhere = path.join(base, 'elsewhere');

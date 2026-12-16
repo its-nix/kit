@@ -35,10 +35,10 @@ function arrayAt(file, value, key) {
   return value;
 }
 
-// Puts the managed block at the end of the file.
+// Puts the managed block at the end of the file. Every byte before it stays: blank lines can belong to a YAML value.
 function withBlock(outside, lines) {
   const block = [START, ...lines, END].join('\n');
-  return outside ? `${outside}\n\n${block}\n` : `${block}\n`;
+  return `${outside}${!outside || outside.endsWith('\n') ? '' : '\n'}${block}\n`;
 }
 
 const count = (text, marker) => text.split(marker).length - 1;
@@ -52,7 +52,7 @@ const ownedLine = /^(?:|\[\[skills\.config\]\]|name = "[\w:-]+"|enabled = false|
 // NixKit wrote, is safe to rewrite; anything else may hide user content.
 function stripBlock(file, text, toml) {
   const shown = toml ? blankStrings(text) : text;
-  if (count(shown, START) + count(shown, END) === 0) return text.replace(/\n+$/, '');
+  if (count(shown, START) + count(shown, END) === 0) return text;
   const lines = text.split('\n');
   const start = shown.split('\n').indexOf(START);
   const end = shown.split('\n').indexOf(END);
@@ -61,7 +61,7 @@ function stripBlock(file, text, toml) {
   const continues = next && (toml ? !/^\s*\[/.test(next) : /^[\s-]/.test(next));
   if (continues || count(shown, START) !== 1 || count(shown, END) !== 1 || start === -1 || end < start
       || !lines.slice(start + 1, end).every((line) => ownedLine.test(line))) fail(file, 'the nixkit superpowers block is damaged; merge it by hand.');
-  return [...lines.slice(0, start), ...lines.slice(end + 1)].join('\n').replace(/\n+$/, '');
+  return [...lines.slice(0, start), ...lines.slice(end + 1)].join('\n');
 }
 
 // Finds a line that may define `skills` in TOML. There is no TOML parser here, so this looks at every
@@ -84,7 +84,7 @@ function yamlSkillsConflict(text) {
 // may clash with it, the file keeps only their text, and `manual` names what they have to turn off.
 function managedBlock(file, current, { conflicts, names, lines, toml = true }) {
   const outside = stripBlock(file, current ?? '', toml);
-  const unmanaged = outside === (current ?? '').replace(/\n+$/, '') ? current : outside && `${outside}\n`;
+  const unmanaged = current === null ? null : outside;
   if (!names.length) return { file, text: unmanaged };
   if (conflicts(outside)) return { file, text: unmanaged, manual: names };
   return { file, text: withBlock(outside, lines) };

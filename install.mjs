@@ -592,6 +592,14 @@ function retireCached(journal, target, expectedHash) {
   maybeCrash('after-cache-retire');
 }
 
+// A changed copy in the way is the user's edit, so it moves to a folder that no cleanup touches.
+function keepEdited(target) {
+  const name = path.basename(target);
+  const kept = path.join(root, `.nixkit-kept-${name}-${randomBytes(4).toString('hex')}`);
+  fs.renameSync(target, kept); syncDirectory(root); syncDirectory(path.dirname(target));
+  console.error(`kept your edited copy of ${name} at ${kept}`);
+}
+
 function restoreRetired(object) {
   if (!exactKeys(object, ['path', 'backup', 'identity']) || !isContained(path.join(root, '.agents/skills'), object.path)
       || path.dirname(object.backup) !== root || !/^\.nixkit-fetch-[a-f0-9]{16}$/.test(path.basename(object.backup))) fail('Invalid transaction journal object.');
@@ -600,7 +608,8 @@ function restoreRetired(object) {
   assertRepositoryMutationPath(object.path, 'cache recovery');
   // An edit inside the old copy is the user's, so only the folder itself must match.
   const { treeSha256: _treeSha256, ...folder } = object.identity;
-  if (!sameIdentity(object.backup, folder) || lstat(object.path)) fail(`Cannot restore ${object.path}; its previous copy is kept at ${object.backup}. Move ${object.path} aside and rerun.`);
+  if (!sameIdentity(object.backup, folder)) fail(`Cannot restore ${object.path}; its previous copy is kept at ${object.backup}. Move ${object.path} aside and rerun.`);
+  if (lstat(object.path)) keepEdited(object.path);
   fs.renameSync(object.backup, object.path); syncDirectory(root); syncDirectory(path.dirname(object.path));
 }
 
@@ -1206,16 +1215,19 @@ function checkVendorClone(plugin) {
   const url = `https://github.com/${plugin.plugin}`;
   const gitDirectory = path.join(vendor, '.git');
   const real = [vendor, gitDirectory].every((directory) => lstat(directory)?.isDirectory());
-  const origin = real && spawnSync('git', ['config', '--file', path.join(gitDirectory, 'config'), '--get', 'remote.origin.url'], { encoding: 'utf8' }).stdout?.trim();
+  const git = (...args) => spawnSync('git', ['-C', vendor, ...args], { encoding: 'utf8', env: pluginEnvironment('agy') }).stdout?.trim();
+  // Git looks in the parent folders when this one is not a whole repository.
+  const whole = real && git('rev-parse', '--absolute-git-dir') === fs.realpathSync(gitDirectory);
+  const origin = whole && git('config', '--local', '--get', 'remote.origin.url');
   if (origin !== url && origin !== `${url}.git`) fail(`${vendor} is not a clone of ${url}; move it aside.`);
 }
 
-// Agents that read the same skill directory as agent and are not selected. Whether they have the plugin
+const shellQuoted = (text) => `'${text.replaceAll("'", `'\\''`)}'`;
+
+// Agents that read this skill directory and are not selected. Whether they have the plugin
 // cannot be read safely from their config, so their shared links stay.
-function waitingReaders(agent) {
-  // Hermes has its own home; only the native agents can share a directory.
-  if (agent === 'hermes') return [];
-  return defaultAgents.filter((reader) => !options.agents.includes(reader) && skillDirectory(reader) === skillDirectory(agent));
+function waitingReaders(directory) {
+  return defaultAgents.filter((reader) => !options.agents.includes(reader) && skillDirectories(reader).includes(directory));
 }
 
 // Plans every selected agent and fails, listing each problem, before anything changes.
@@ -1234,11 +1246,11 @@ function planPlugins(plugin) {
     const forAgy = retired.filter((destination) => path.dirname(destination) === skillDirectory('agy'));
     kept.push(...forAgy.map((destination) => `kept ${destination}: remove it once AGY lists this skill from vendor/superpowers`));
     retired = retired.filter((destination) => !forAgy.includes(destination));
-    const waiting = waitingReaders(agent);
-    if (waiting.length) {
-      kept.push(...retired.map((destination) => `kept ${destination}: still used by ${waiting.join(', ')}`));
-      retired = [];
-    }
+    retired = retired.filter((destination) => {
+      const waiting = agent === 'hermes' ? [] : waitingReaders(path.dirname(destination));
+      if (waiting.length) kept.push(`kept ${destination}: still used by ${waiting.join(', ')}`);
+      return !waiting.length;
+    });
     const commands = pluginCommands(agent, plugin, {
       installed: pluginInstalled[agent]?.() ?? false,
       prefix: options.prefix,
@@ -1294,7 +1306,7 @@ function installPlugins(plugin) {
   const linked = directories.some((directory) => cached.some((name) => isRetiredCopy('', path.join(directory, name), name)));
   console.error(`kept the old copies in ${cache}: ${cached.join(', ')}. Agents started in this checkout still find them. ${linked
     ? 'Links in this home still use them, so leave them for now.'
-    : `When no other home links to them, remove them:\n  rm -r ${cached.map((name) => JSON.stringify(path.join(cache, name))).join(' ')}`}`);
+    : `When no other home links to them, remove them:\n  rm -r ${cached.map((name) => shellQuoted(path.join(cache, name))).join(' ')}`}`);
 }
 
 export const skillNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
