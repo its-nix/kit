@@ -36,7 +36,73 @@ const words = (text) => text.split(/\s+/).filter(Boolean).length;
 export function frontmatter(text) {
   const block = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text.replace(/^﻿/, ''))?.[1];
   if (block === undefined) return {};
-  return { name: scalar(block, 'name'), description: scalar(block, 'description') };
+  return { name: scalar(block, 'name'), description: scalar(block, 'description'), valid: validYaml(block.split(/\r?\n/)) };
+}
+
+const indentOf = (line) => line.length - line.trimStart().length;
+const withoutComment = (text) => text.replace(/(?:^|\s)#.*$/, '').trim();
+const plainText = (text) => !/^[[\]{},&*!%@`|>"'#]|^[-?:](?:\s|$)|:(?:\s|$)/.test(text);
+
+// Whether one flow collection closes exactly once, with nothing but a comment after it.
+function closedFlow(text) {
+  const bare = text.replace(/"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'/g, 's');
+  if (/["']/.test(bare.replace(/\w'\w/g, ''))) return false;
+  if (/[[{,]\s*[@`&*!%|>]/.test(bare)) return false;
+  const open = [];
+  for (const [index, character] of [...bare].entries()) {
+    if (character === '[' || character === '{') open.push(character);
+    else if (character === ']' || character === '}') {
+      if (open.pop() !== (character === ']' ? '[' : '{')) return false;
+      if (!open.length) return withoutComment(` ${bare.slice(index + 1)}`) === '';
+    }
+  }
+  return false;
+}
+
+function validValue(first, rest) {
+  // The first line of a text block sets its depth, and no later line may start before it.
+  if (/^[|>][+-]?\d?[+-]?(?:\s+#.*)?$/.test(first)) return rest.every((line) => indentOf(line) >= indentOf(rest[0]));
+  const text = [first, ...rest.map((line) => line.trim())].join(' ');
+  if (/^[[{]/.test(first)) return closedFlow([first, ...rest].map(withoutComment).join(' '));
+  if (/^["']/.test(first)) return /^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')(?:\s+#.*)?$/.test(text);
+  return plainText(withoutComment(text));
+}
+
+// Checks the YAML that skill frontmatter uses: nested mappings and lists, flow collections, text in
+// every style. Anchors, tags and other rare syntax are rejected, so a pass means any parser reads it.
+function validYaml(lines) {
+  const used = lines.filter((line) => line.trim() && !/^\s*#/.test(line));
+  if (!used.length) return true;
+  if (used.some((line) => /^ *\t/.test(line))) return false;
+  const indent = indentOf(used[0]);
+  const item = (line) => /^\s*-(?:\s|$)/.test(line);
+  const list = item(used[0]);
+  const entries = [];
+  for (const line of used) {
+    const depth = indentOf(line);
+    if (depth < indent) return false;
+    // A list may sit at the same depth as the key that holds it.
+    if (depth > indent || (!list && item(line) && entries.length && entries.at(-1).head.trimEnd().endsWith(':'))) {
+      entries.at(-1).rest.push(line);
+    } else entries.push({ head: line, rest: [] });
+  }
+  const keys = new Set();
+  const pair = /^("[^"\\]*"|'[^']*'|[\w$./][\w$./ -]*?)\s*:(?:\s+(.*))?$/;
+  return entries.every(({ head, rest }) => {
+    if (item(head) !== list) return false;
+    const text = head.trim();
+    if (list) {
+      const value = text.slice(1).trim();
+      if (!value || pair.test(value)) return validYaml([value && head.replace('-', ' '), ...rest]);
+      return validValue(value, rest);
+    }
+    const [, key, value = ''] = pair.exec(text) ?? [];
+    if (!key || keys.has(key)) return false;
+    keys.add(key);
+    if (withoutComment(value)) return validValue(value, rest);
+    const nested = rest.find((line) => line.trim() && !/^\s*#/.test(line));
+    return !nested || item(nested) || pair.test(nested.trim()) ? validYaml(rest) : validValue(nested.trim(), rest.slice(rest.indexOf(nested) + 1));
+  });
 }
 
 // Reads one top-level text value, or undefined when YAML would reject it or read something else.
@@ -50,8 +116,8 @@ function scalar(block, key) {
   const value = [first, ...rest].join(' ').trim();
   if (value.startsWith('"')) return /^"((?:[^"\\]|\\.)*)"(?:\s+#.*)?$/.exec(value)?.[1] || undefined;
   if (value.startsWith("'")) return /^'((?:[^']|'')*)'(?:\s+#.*)?$/.exec(value)?.[1].replaceAll("''", "'") || undefined;
-  const plain = value.replace(/(?:^|\s)#.*$/, '');
-  return /^[[\]{},&*!%@`|>]|^[-?:](?:\s|$)|:(?:\s|$)/.test(plain) ? undefined : plain || undefined;
+  const plain = withoutComment(value);
+  return plainText(plain) && !/^(?:null|~|true|false|[-+]?[\d.]+)$/i.test(plain) ? plain || undefined : undefined;
 }
 
 // Frontmatter problems that stop a harness from loading the skill.
@@ -59,6 +125,7 @@ export function skillErrors(name, files) {
   if (!files.has('SKILL.md')) return [];
   const meta = frontmatter(files.get('SKILL.md'));
   return [
+    ...(meta.valid === false ? [`${name}/SKILL.md: frontmatter is not valid YAML`] : []),
     ...(meta.name === name ? [] : [`${name}/SKILL.md: frontmatter name ${meta.name ?? '(missing)'} does not match the folder name`]),
     ...(meta.description ? [] : [`${name}/SKILL.md: frontmatter has no valid description`]),
   ];

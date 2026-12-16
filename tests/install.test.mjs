@@ -1911,3 +1911,78 @@ test('--plugins refuses an AGY vendor folder that is not a Superpowers clone', (
     assert.doesNotMatch(result.stdout, /^run:/m, label);
   }
 });
+
+test('a moved pin keeps an edit made while the new revision is fetched', (t) => {
+  const f = movedPinFixture(t);
+  f.mock('npx', { fetch: true, body: `fs.writeFileSync(${JSON.stringify(f.document)}, 'my edit');\n` });
+  const result = f.run(f.args);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Content hash mismatch for sample-skill/);
+  assert.equal(fs.readFileSync(f.document, 'utf8'), 'my edit');
+  assert.equal(f.lockText(), f.oldLock);
+});
+
+test('a replaced copy that changes before cleanup is kept and named', (t) => {
+  const f = movedPinFixture(t);
+  // The tools step runs after the replacement, which is where a late save would land.
+  f.mock('brew', { body: `
+for (const name of fs.readdirSync(process.cwd()).filter((entry) => entry.startsWith('.nixkit-fetch-'))) {
+  const file = path.join(process.cwd(), name, 'SKILL.md');
+  if (fs.existsSync(file)) fs.writeFileSync(file, 'late edit');
+}
+` });
+  for (const name of ['npm', 'uv', 'agent-browser']) f.mock(name);
+  const result = f.run([...f.args, '--skills', '--tools']);
+  assert.equal(result.status, 0, result.stderr);
+  const kept = /kept (\S.*\.nixkit-fetch-[a-f0-9]+): /.exec(result.stderr)?.[1];
+  assert.ok(kept, result.stderr);
+  assert.equal(fs.readFileSync(path.join(kept, 'SKILL.md'), 'utf8'), 'late edit');
+});
+
+test('--plugins runs each native command in the home that the prefix names', (t) => {
+  const f = pluginFixture(t);
+  const body = `fs.appendFileSync(process.env.HARNESS_TEST_LOG, JSON.stringify({env:['HOME','CLAUDE_CONFIG_DIR','CODEX_HOME','GROK_HOME','XDG_CONFIG_HOME'].map((key)=>process.env[key]??null)})+'\\n');\n`;
+  for (const name of ['claude', 'codex', 'grok']) f.mock(name, { body });
+  const result = f.run(['--plugins', '--apply', '--agent', 'claude-code', '--agent', 'codex', '--agent', 'grok', '--prefix', f.prefix], {
+    HOME: f.base, CLAUDE_CONFIG_DIR: path.join(f.base, 'live'), CODEX_HOME: '/live', GROK_HOME: '/live', XDG_CONFIG_HOME: '/live',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const environments = f.commands().filter((entry) => entry.env).map((entry) => entry.env);
+  assert.equal(environments.length, 5);
+  for (const environment of environments) assert.deepEqual(environment, [f.prefix, null, null, null, null]);
+});
+
+test('--plugins does not count a plugin that is turned off as installed', (t) => {
+  const cases = [
+    ['claude-code', '.claude/settings.json', JSON.stringify({ enabledPlugins: { 'superpowers@nixkit': false } }), 'claude plugin install superpowers@nixkit --scope user'],
+    ['codex', '.codex/config.toml', '[plugins."superpowers@nixkit"]\nenabled = false # off\n\n[other]\nenabled = true\n', 'codex plugin add superpowers@nixkit'],
+    ['grok', '.grok/config.toml', '[plugins]\nenabled = []\ndisabled = ["superpowers"]\n', 'grok plugin enable superpowers'],
+  ];
+  for (const [agent, relative, contents, command] of cases) {
+    const f = pluginFixture(t);
+    const file = path.join(f.prefix, relative);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, contents);
+    const link = f.linkRetired();
+    const result = f.run(['--plugins', '--agent', agent, '--prefix', f.prefix]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.stdout.includes(`run: ${command}\n`), `${agent}: ${result.stdout}`);
+    if (agent === 'claude-code') continue;
+    // An agent that is not selected and has the plugin turned off still needs the old link.
+    const other = agent === 'codex' ? 'grok' : 'codex';
+    const shared = f.run(['--plugins', '--agent', other, '--prefix', f.prefix]);
+    assert.match(shared.stderr, new RegExp(`kept ${link}: still used by .*${agent}`));
+  }
+});
+
+test('a plugin problem stops a combined run before any skill is installed', (t) => {
+  const f = pluginFixture(t);
+  const config = path.join(f.prefix, '.config/opencode/opencode.json');
+  fs.mkdirSync(path.dirname(config), { recursive: true });
+  fs.writeFileSync(config, '{ // mine\n}\n');
+  const before = treeSnapshot(f.prefix);
+  const result = f.echo(['--apply', '--offline', '--skills', '--plugins', '--agent', 'opencode', '--prefix', f.prefix]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Nothing was changed/);
+  assert.deepEqual(treeSnapshot(f.prefix), before);
+});

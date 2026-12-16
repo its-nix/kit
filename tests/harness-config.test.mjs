@@ -214,3 +214,27 @@ test('a hand-merged disabled list that already names every skill needs no block'
   assert.equal(render('hermes', own, { ...plugin, disabled: [] }).text, own);
   assert.throws(() => render('hermes', 'skills:\n  # disabled: [superpowers:writing-skills]\n  a: 1\n'), /by hand/);
 });
+
+test('a disabled list outside the skills table does not count', () => {
+  const grok = 'disabled = ["writing-skills", "superpowers:writing-skills"]\n';
+  for (const current of [
+    `[other]\n${grok}\n[skills]\ndisabled = []\n`,
+    `[skills]\nx = 1\n\n[skills.other]\n${grok}`,
+    `[skills]\n# ${grok}`,
+    '[skills]\ndisabled = [\n  # "writing-skills", "superpowers:writing-skills"\n]\n',
+  ]) assert.throws(() => render('grok', current), /by hand/, current);
+  for (const current of [
+    'plugins:\n  disabled: [superpowers:writing-skills]\nskills:\n  disabled: []\n',
+    'skills:\n  other:\n    disabled: [superpowers:writing-skills]\n',
+  ]) assert.throws(() => render('hermes', current), /by hand/, current);
+  assert.equal(render('grok', `skills.${grok}`).text, `skills.${grok}`);
+});
+
+test('escaped or tagged keys are refused because they may spell skills', () => {
+  for (const current of ['["sk\\u0069lls"]\nx = 1\n', '"sk\\u0069lls" = { x = 1 }\n']) {
+    for (const agent of ['grok', 'codex']) assert.throws(() => render(agent, current), /by hand/, current);
+  }
+  for (const current of ['"sk\\u0069lls":\n  a: 1\n', '? skills\n: {}\n', '!!str skills: {}\n', '&a skills: {}\n']) {
+    assert.throws(() => render('hermes', current), /by hand/, current);
+  }
+});

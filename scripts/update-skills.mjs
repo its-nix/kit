@@ -237,12 +237,15 @@ export async function checkPins(sources, base, { resolveUrl }) {
       ...(plugin ? [{ repo: plugin.plugin, ref: plugin.observed, skills: plugin.skills, plugin: true }] : []),
     ];
   };
-  const known = pins(base);
+  const basePins = pins(base);
   const report = [];
   const errors = [];
   for (const entry of pins(sources)) {
-    const old = known.find(({ repo, path: folder }) => repo === entry.repo && folder === entry.path);
-    if (old?.ref === entry.ref && entry.skills.every((name) => old.skills.includes(name))) continue;
+    const old = basePins.find(({ repo, path: folder }) => repo === entry.repo && folder === entry.path);
+    const known = new Set(old?.skills);
+    // A plugin installs every upstream skill, so dropping a name from its list needs a check as well.
+    const sameList = entry.skills.every((name) => known.has(name)) && (!entry.plugin || known.size === entry.skills.length);
+    if (old?.ref === entry.ref && sameList) continue;
     const commits = [...new Set([old?.ref, entry.ref].filter(Boolean))];
     withCommits(resolveUrl(entry.repo), commits, (directory) => {
       const root = entry.plugin ? 'skills' : entry.path ?? '';

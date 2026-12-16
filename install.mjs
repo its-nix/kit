@@ -579,8 +579,11 @@ function createOwnedObject(journal, base, target, create) {
 }
 
 // Moves a cached skill aside so recovery can put it back. The intent is journaled before the move.
-function retireCached(journal, target) {
-  const object = { path: path.resolve(target), backup: path.join(root, `.nixkit-fetch-${randomBytes(8).toString('hex')}`), identity: plannedRenameIdentity(target) };
+function retireCached(journal, target, expectedHash) {
+  const identity = plannedRenameIdentity(target);
+  // The fetch took a while; an edit made meanwhile must not be replaced.
+  if (identity.treeSha256 !== expectedHash) fail(`Content hash mismatch for ${path.basename(target)}: it changed while its new revision was fetched. Move it aside and rerun.`);
+  const object = { path: path.resolve(target), backup: path.join(root, `.nixkit-fetch-${randomBytes(8).toString('hex')}`), identity };
   assertRepositoryMutationPath(object.path, 'cache replacement');
   journal.retired.push(object);
   writeJournal(journal);
@@ -859,7 +862,7 @@ function fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, 
         ensureRepositoryDirectory(skillsRoot);
         for (const name of missing) {
           const destination = path.join(skillsRoot, name);
-          if (outdated.includes(name)) retireCached(journal, destination);
+          if (outdated.includes(name)) retireCached(journal, destination, lock.skills[name].sha256);
           if (lstat(destination)) fail(`Cache destination appeared during serialized publication: ${name}`);
           const staged = sourceDirectories.get(name);
           const planned = recordPlannedObject(journal, root, destination, plannedRenameIdentity(staged));
@@ -985,7 +988,10 @@ function finishTransaction(journal) {
     if (current.token !== journal.token) fail('Transaction journal ownership changed before commit.');
     fs.unlinkSync(journalPath); syncDirectory(root);
     // The install is committed, so the replaced copies are no longer needed for recovery.
-    for (const { backup } of journal.retired) fs.rmSync(backup, { recursive: true, force: true });
+    for (const { path: target, backup, identity } of journal.retired) {
+      if (sameIdentity(backup, identity)) fs.rmSync(backup, { recursive: true, force: true });
+      else console.error(`kept ${backup}: the old copy of ${path.basename(target)} changed during the update; recover your edit from it.`);
+    }
   }
 }
 
@@ -1071,21 +1077,27 @@ function opencodeConfig() {
   return lstat(jsonc) ? jsonc : json;
 }
 
-// Whether each agent already has the Superpowers plugin, read from files only.
+// The names in one array of Grok's [plugins] table.
+function grokPlugins(key) {
+  const section = (prefixText('.grok/config.toml') ?? '').split(/^\s*\[plugins\]\s*$/m)[1]?.split(/^\s*\[/m)[0] ?? '';
+  return new RegExp(`^\\s*${key}\\s*=\\s*\\[([^\\]]*)\\]`, 'm').exec(section)?.[1] ?? '';
+}
+const namesSuperpowers = (list) => /"(?:[^"]*\/)?superpowers"/.test(list);
+
+// Whether each agent has the Superpowers plugin turned on, read from files only.
 const pluginInstalled = {
-  'claude-code': () => Object.hasOwn(fileJson(path.join(claudeDirectory(), 'settings.json'))?.enabledPlugins ?? {}, 'superpowers@nixkit'),
-  codex: () => /^\[plugins\."superpowers@nixkit"\]\s*$/m.test(prefixText('.codex/config.toml') ?? ''),
+  'claude-code': () => fileJson(path.join(claudeDirectory(), 'settings.json'))?.enabledPlugins?.['superpowers@nixkit'] === true,
+  codex: () => {
+    const section = (prefixText('.codex/config.toml') ?? '').split(/^\[plugins\."superpowers@nixkit"\]\s*$/m)[1]?.split(/^\s*\[/m)[0];
+    return section !== undefined && !/^\s*enabled\s*=\s*false\b/m.test(section);
+  },
   opencode: () => {
     const plugins = ['opencode.json', 'opencode.jsonc']
       .flatMap((name) => fileJson(path.join(options.prefix, '.config/opencode', name))?.plugins ?? []);
     return plugins.some((entry) => String(opencodePluginName(entry) ?? '').startsWith('superpowers@'));
   },
   // `grok plugin install` adds the plugin's name or ID to [plugins] enabled.
-  grok: () => {
-    const section = (prefixText('.grok/config.toml') ?? '').split(/^\s*\[plugins\]\s*$/m)[1]?.split(/^\s*\[/m)[0] ?? '';
-    const enabled = section.match(/^\s*enabled\s*=\s*\[([^\]]*)\]/m)?.[1] ?? '';
-    return /"(?:[^"]*\/)?superpowers"/.test(enabled);
-  },
+  grok: () => namesSuperpowers(grokPlugins('enabled')) && !namesSuperpowers(grokPlugins('disabled')),
   agy: () => Boolean(lstat(path.join(options.prefix, '.gemini/config/vendor/superpowers/.git'))),
   // Hermes installs plugins into $HERMES_HOME/plugins/<manifest name>; the prefix is HERMES_HOME.
   hermes: () => lstat(path.join(options.prefix, 'plugins/superpowers'))?.isDirectory() ?? false,
@@ -1159,11 +1171,19 @@ function pendingHarnessConfig(agent, plugin) {
   return text === current ? null : { file, text };
 }
 
+// The command must install in the home whose links and config this run changes, whatever the caller's
+// environment points at. Without --prefix, Claude Code keeps the CLAUDE_CONFIG_DIR that was resolved.
+function pluginEnvironment(agent) {
+  if (agent === 'hermes') return { ...process.env, HERMES_HOME: options.prefix };
+  const env = { ...process.env, HOME: options.prefix };
+  for (const key of ['CODEX_HOME', 'GROK_HOME', 'XDG_CONFIG_HOME']) delete env[key];
+  if (options.prefixExplicit) delete env.CLAUDE_CONFIG_DIR;
+  return env;
+}
+
 function runPluginCommand(agent, argv) {
   console.log(`run: ${argv.join(' ')}`);
-  // The prefix is the Hermes home, so the command must install where the links and config change.
-  const env = agent === 'hermes' ? { ...process.env, HERMES_HOME: options.prefix } : process.env;
-  if (options.apply && process.env.NIXKIT_PLUGIN_RUNNER !== 'echo') execute(argv[0], argv.slice(1), root, env);
+  if (options.apply && process.env.NIXKIT_PLUGIN_RUNNER !== 'echo') execute(argv[0], argv.slice(1), root, pluginEnvironment(agent));
 }
 
 // AGY's plugin is a plain clone that NixKit pulls, so it must be that clone and nothing else.
@@ -1203,7 +1223,11 @@ function planPlugins(plugin) {
       kept.push(...retired.map((destination) => `kept ${destination}: still used by ${waiting.join(', ')}`));
       retired = [];
     }
-    const commands = pluginCommands(agent, plugin, { installed: pluginInstalled[agent]?.() ?? false, prefix: options.prefix });
+    const commands = pluginCommands(agent, plugin, {
+      installed: pluginInstalled[agent]?.() ?? false,
+      off: agent === 'grok' && namesSuperpowers(grokPlugins('disabled')),
+      prefix: options.prefix,
+    });
     if (executes) {
       for (const command of new Set(commands.map(([name]) => name))) {
         if (!available(command)) problems.push(`${agent}: ${command} is not installed or not on PATH`);
@@ -1399,6 +1423,9 @@ function main() {
       console.log(`  ${action} ${sourceLabel(source)} ${sourcePath} -> ${destination}`);
     }
   }
+
+  // A plugin problem must stop a combined run before the skills or tools change anything.
+  if (options.plugins) planPlugins(validated.plugin);
 
   const performTools = () => {
     if (!options.tools) return;

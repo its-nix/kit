@@ -8,6 +8,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  actions: write
 
 concurrency:
   group: update-skills
@@ -56,6 +57,8 @@ jobs:
           else
             pr="$(gh pr create --head "$branch" --title "Move skill pins forward" --body-file "$REPORT")"
           fi
+          # GitHub runs nothing for a pull request that a workflow opens, so start the required checks here.
+          gh workflow run ci.yml --ref "$branch"
           if [ "$FLAGGED" = "true" ]; then
             gh label create needs:review --force --color d93f0b --description "Needs a human review"
             gh pr edit "$pr" --add-label needs:review

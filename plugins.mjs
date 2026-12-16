@@ -2,8 +2,9 @@ const MARKETPLACE = 'nixkit';
 const NIXKIT = 'its-nix/kit';
 
 // Returns the argv lists that install (or update) the plugin for one agent.
+// Reinstalling turns a disabled plugin back on in Claude Code and Codex; Grok needs `enable` instead.
 // Opencode installs through a config entry (see the installer), and pi has no plugin support.
-export function pluginCommands(agent, { plugin }, { installed, prefix }) {
+export function pluginCommands(agent, { plugin }, { installed, off = false, prefix }) {
   const name = plugin.split('/').pop();
   const vendor = `${prefix}/.gemini/config/vendor/${name}`;
   // Hermes follows the profile saved by `hermes profile use` unless its home is a named profile.
@@ -17,11 +18,12 @@ export function pluginCommands(agent, { plugin }, { installed, prefix }) {
       : [['codex', 'plugin', 'marketplace', 'add', NIXKIT], ['codex', 'plugin', 'add', `${name}@${MARKETPLACE}`]],
     opencode: installed ? [['opencode', 'plugin', 'update', name]] : [],
     hermes: installed
-      ? [[...hermes, 'plugins', 'update', name]]
+      ? [[...hermes, 'plugins', 'update', name], [...hermes, 'plugins', 'enable', name]]
       : [[...hermes, 'plugins', 'install', plugin, '--enable']],
     grok: installed
       ? [['grok', 'plugin', 'update', name]]
-      : [['grok', 'plugin', 'install', plugin, '--trust']],
+      : off ? [['grok', 'plugin', 'enable', name], ['grok', 'plugin', 'update', name]]
+        : [['grok', 'plugin', 'install', plugin, '--trust']],
     agy: installed
       ? [['git', '-C', vendor, 'pull', '--ff-only']]
       : [['git', 'clone', `https://github.com/${plugin}`, vendor]],

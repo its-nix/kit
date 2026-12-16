@@ -262,9 +262,13 @@ test('checkPins rejects a pin whose skill is missing or malformed', async (t) =>
   const broken = acme.commit({ 'skills/alpha/SKILL.md': '---\nname: alpha\ndescription: [\n---\nbody\n', 'skills/beta/SKILL.md': null });
   const before = [{ repo: 'acme/skills', ref, skills: ['alpha', 'beta'] }];
   const { errors } = await checkPins([{ ...before[0], ref: broken }], before, { resolveUrl });
-  assert.deepEqual(errors, ['alpha/SKILL.md: frontmatter has no valid description', `beta does not exist in acme/skills at ${broken}`]);
+  assert.deepEqual(errors, [
+    'alpha/SKILL.md: frontmatter is not valid YAML',
+    'alpha/SKILL.md: frontmatter has no valid description',
+    `beta does not exist in acme/skills at ${broken}`,
+  ]);
   // A new entry and a name added at an unchanged ref are checked too.
-  assert.equal((await checkPins([{ ...before[0], ref: broken }], [], { resolveUrl })).errors.length, 2);
+  assert.equal((await checkPins([{ ...before[0], ref: broken }], [], { resolveUrl })).errors.length, 3);
   const added = await checkPins([{ ...before[0], skills: ['alpha', 'beta', 'gamma'] }], before, { resolveUrl });
   assert.deepEqual(added.errors, [`gamma does not exist in acme/skills at ${ref}`]);
 });
@@ -303,4 +307,12 @@ test('flags an upstream change to the review template that the push gate copies'
   const changed = await updateSources([plugin(observed, skills)], { resolveUrl });
   assert.ok(changed.report.includes(line), changed.report.join('\n'));
   assert.equal(changed.flagged, true);
+});
+
+test('checkPins rejects a plugin skill that is dropped from the list at the same commit', async (t) => {
+  const { repo, resolveUrl } = upstreams(t);
+  const observed = repo('obra/superpowers').commit({ 'skills/brainstorming/SKILL.md': doc('brainstorming'), 'skills/surprise/SKILL.md': doc('surprise') });
+  const before = [plugin(observed, { skills: ['brainstorming', 'surprise'] })];
+  const { errors } = await checkPins([plugin(observed)], before, { resolveUrl });
+  assert.deepEqual(errors, [`surprise is in obra/superpowers at ${observed} but not in sources.json`]);
 });

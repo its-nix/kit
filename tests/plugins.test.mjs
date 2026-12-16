@@ -34,7 +34,7 @@ const expected = {
   opencode: [[], [['opencode', 'plugin', 'update', 'superpowers']]],
   hermes: [
     [['hermes', '-p', 'default', 'plugins', 'install', 'obra/superpowers', '--enable']],
-    [['hermes', '-p', 'default', 'plugins', 'update', 'superpowers']],
+    [['hermes', '-p', 'default', 'plugins', 'update', 'superpowers'], ['hermes', '-p', 'default', 'plugins', 'enable', 'superpowers']],
   ],
   grok: [
     [['grok', 'plugin', 'install', 'obra/superpowers', '--trust']],
