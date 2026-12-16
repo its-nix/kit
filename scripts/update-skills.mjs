@@ -200,11 +200,12 @@ function updatePlugin(plugin, copied, resolveUrl, report) {
     }
     const added = [...afterFolders.keys()].filter((name) => !plugin.skills.includes(name)).sort();
     const blocked = added.filter((name) => !skillNamePattern.test(name) || copied.has(name));
-    if (blocked.length) {
+    if (blocked.length || plugin.skills.some((name) => !afterFolders.has(name))) {
+      for (const name of added.filter((name) => !blocked.includes(name))) report.push(`new upstream skill ${name} is not listed yet`);
       for (const name of blocked) {
         report.push(copied.has(name) ? `new upstream skill ${name} collides with a copied skill` : `new upstream skill folder ${name} has an invalid name`);
       }
-      report.push(`the ${plugin.plugin} entry stays as it is until a person resolves this; machines that update ${short} live already have the new skill`);
+      report.push(`the ${plugin.plugin} entry stays as it is until a person edits it; machines that update ${short} live already follow upstream`);
       return true;
     }
     for (const name of added) {

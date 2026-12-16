@@ -129,9 +129,11 @@ test('flags a plugin skill that no longer exists upstream without removing it', 
   const { repo, resolveUrl } = upstreams(t);
   const superpowers = repo('obra/superpowers');
   const observed = superpowers.commit({ 'skills/brainstorming/SKILL.md': doc('brainstorming'), 'skills/keep/SKILL.md': doc('keep') });
-  superpowers.commit({ 'skills/brainstorming/SKILL.md': null });
-  const result = await updateSources([plugin(observed, { skills: ['brainstorming', 'keep'] })], { resolveUrl });
-  assert.deepEqual(result.sources[0].skills, ['brainstorming', 'keep']);
+  // A rename looks like a removed and an added skill.
+  superpowers.commit({ 'skills/brainstorming/SKILL.md': null, 'skills/ideas/SKILL.md': doc('ideas') });
+  const before = [plugin(observed, { skills: ['brainstorming', 'keep'] })];
+  const result = await updateSources(before, { resolveUrl });
+  assert.deepEqual(result.sources, before);
   assert.ok(result.report.some((line) => /brainstorming no longer exists in obra\/superpowers/.test(line)), result.report.join('\n'));
   assert.equal(result.flagged, true);
 });
