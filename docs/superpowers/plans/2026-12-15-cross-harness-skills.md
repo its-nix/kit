@@ -26,10 +26,10 @@
 
 ## Review Focus
 
-1. **A harness config the user already edited by hand.** For example, a Grok `config.toml` with its own `[skills]` table, or an OpenCode `opencode.json` with comments. Expected: the installer stops and names the file and the key to merge by hand. It must not write invalid TOML or JSON. Tested in Task 4.
-2. **Running the installer twice.** Expected: the second run changes nothing, and the managed block appears once. Tested in Task 4.
+1. **A harness config the user already edited by hand.** For example, a Grok `config.toml` with its own `[skills]` table, or an OpenCode `opencode.json` with comments. Expected: for Codex, Grok and Hermes, the file stays as it is and the installer prints the names to turn off there. For JSON with comments it stops and names the file. It must not write invalid TOML, YAML or JSON. Tested in Task 4.
+2. **Running the installer twice.** Expected: the second run changes no config, and a managed block appears at most once. Tested in Task 4.
 3. **A Superpowers skill folder that is a real directory, not a NixKit link.** Expected: it is left alone with a warning, never deleted. Tested in Task 5.
-4. **An upstream repo that renames or deletes a pinned skill.** Expected: the ref is not moved, and the PR is flagged for a human. Tested in Task 7.
+4. **An upstream repo that renames or deletes a pinned skill.** Expected: the ref is not moved. If other pins moved, their PR is flagged; if none did, the run fails and its summary page names the skill. Tested in Task 7.
 5. **Hidden Unicode or a new script in an upstream update.** Expected: the PR is flagged and never merged automatically. Tested in Task 6.
 
 ---
@@ -219,7 +219,7 @@ Expected: PASS.
 
 - [ ] **Step 5: Smoke test on this Mac.** Run `./install.sh --plugins --agent codex` with no `--apply`. Expected: it prints the codex commands and `~/.codex/config.toml`, and nothing changes. Do not run `--apply` on the real home without the user's go-ahead.
 
-- [ ] **Step 5b: Recheck the AGY personal entry (spec open item 1).** Do this before AGY is migrated in any home that has old Superpowers links in `~/.gemini/config/skills`, because the migration removes them. Apply `--plugins --agent agy --prefix <empty test home>`, ask the user to sign in there with `HOME=<empty test home> agy login`, then ask `agy` in that home to list skills whose names contain `brainstorming`. Expected: one entry, from `<empty test home>/.gemini/config/vendor/superpowers/skills`. Only then run it on a home with old links. If none loads, stop and report: the old links are still in place. Do not switch AGY to a plugin install, because plugin skills ignore `exclude`.
+- [ ] **Step 5b: Recheck the AGY personal entry (spec open item 1).** Until this check passes, `--plugins` keeps the old AGY links. Apply `--plugins --agent agy --prefix <empty test home>`, ask the user to sign in there with `HOME=<empty test home> agy login`, then ask `agy` in that home to list skills whose names contain `brainstorming`. Expected: one entry, from `<empty test home>/.gemini/config/vendor/superpowers/skills`. Then let the installer remove AGY links like the others. If none loads, stop and report. Do not switch AGY to a plugin install, because plugin skills ignore `exclude`.
 
 - [ ] **Step 6: Commit** `install.mjs tests/install.test.mjs` with the message "Add the --plugins action".
 
@@ -351,6 +351,7 @@ These replace the matching text in the tasks.
 
 **Task 3, plugin commands**
 
+- Codex runs the same commands every time, because they can repeat. Grok's own registry file shows whether the plugin is installed. The installer reads no TOML to decide this.
 - Step 5 found no reason to drop Grok's own commands. `grok plugin install obra/superpowers --trust` works in a home without Claude Code, so Grok keeps them.
 - Commands run in the home that `--prefix` names. A plugin that is turned off counts as missing and is turned back on.
 - Hermes commands run in the profile that `--prefix` names. The Hermes security scan blocks Superpowers today. NixKit does not override it. Old copies stay, and a new profile has no Superpowers skills; the spec describes both cases.
@@ -365,10 +366,18 @@ These replace the matching text in the tasks.
 - OpenCode: an existing `opencode.jsonc` is used, and another package named `superpowers` stops the installer.
 - Without `--prefix`, Claude Code paths follow `CLAUDE_CONFIG_DIR`; a value outside the home folder is refused.
 
+- `--plugins` without `--prefix` stops when `CODEX_HOME`, `GROK_HOME`, `XDG_CONFIG_HOME` or an OpenCode config variable points a selected agent at another folder.
+
 **Task 5, installer**
 
 - `--plugins` checks everything first, also in a combined run, then runs the plugin commands and writes the config for each agent. Old links go only after every selected agent has its plugin.
-- A link in a shared skills folder goes only when every agent that reads the folder is selected in the same run. The installer doesn't judge from an unselected agent's config whether it has the plugin. Claude's old links inside the checkout go too. The checkout's cached copies stay, because other homes may link to them, and the installer names them.
+- A link in a shared skills folder goes only when every agent that reads the folder is selected in the same run. The installer doesn't judge from an unselected agent's config whether it has the plugin. Claude's old links inside the checkout go too. AGY's old links stay until Step 5b passes.
+- The checkout's cached copies in `.agents/skills` stay. This is a decision: deleting them would silently break another home that links to them, and the installer can't know of such homes. The cost is that an agent started inside the NixKit checkout still finds the old copy, even of a skill that is turned off. The installer prints the `rm` command, and the upgrade below ends with it.
+- Upgrading a home that has old links:
+  1. Run `./install.sh --apply --plugins`. It selects Codex, OpenCode, Pi, Claude Code, Grok and AGY. If one of those CLIs isn't installed, nothing changes and the installer names it.
+  2. To leave some out, name the others with `--agent`. The shared links in `~/.agents/skills` go only when Codex, OpenCode, Pi and Grok are all selected. Pi counts, because it reads that folder, and it has no Superpowers skills afterwards.
+  3. Check in each agent that the Superpowers skills load.
+  4. When no other home links to this checkout, run the printed `rm` command.
 - Retired links are removed without dropping their lock entries.
 - Rerunning `--skills` applies a moved pin when the cached copy is unmodified, and restores the old copy if the run fails. An edit made during the run is kept. Hermes copies are never overwritten; the spec says how to update one.
 
@@ -384,7 +393,8 @@ These replace the matching text in the tasks.
 - The job compares Git object IDs and modes, and fails when something is flagged but no pin moved. Every run puts its report on the run's summary page, so a deletion that produces no PR can still be read. It also reports when upstream changes the review template that the push gate copies.
 - The job starts CI on its branch with `workflow_dispatch`, because a PR opened with `GITHUB_TOKEN` starts none. Its first real run has to confirm that the results attach to the PR's head commit and satisfy the required checks. The owner must turn on "Allow GitHub Actions to create and approve pull requests".
 - The report holds a compare link for each upstream that moves.
-- CI checks every changed pin at its exact commit, and only those. The daily job checks every listed skill at the newest upstream commit. A missing skill, an unlisted Superpowers skill or invalid frontmatter fails; everything else is printed for the reviewer.
+- CI checks every changed pin at its exact commit, and only those. It fails on a missing skill, on invalid frontmatter, and on a Superpowers skill at the new `observed` commit that `sources.json` doesn't list. It prints everything else for the reviewer.
+- The daily job checks every listed skill at the newest upstream commit. A new Superpowers skill doesn't stop it: the job adds the name to `skills` and `disabled`, moves `observed`, and opens a flagged PR.
 - Task 8 is not decided. A person merges the update PRs.
 
 Open question: Superpowers is linked live, as the owner chose, so a new upstream skill can load before it is turned off: OpenCode and Grok update by themselves, and `--plugins` installs the newest version on every harness. The skill stays available on a machine until the daily PR is merged, the checkout is updated and `./install.sh --apply --plugins` has run there. If a Codex, Grok or Hermes config there has its own skills settings, the user must also add the printed names by hand. Pinning the plugin to the approved commit would close that gap, and waits for the owner's decision.

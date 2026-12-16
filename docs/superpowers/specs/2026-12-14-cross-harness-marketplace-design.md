@@ -62,7 +62,7 @@ Every harness installs Superpowers from upstream through its own plugin system. 
 | Harness | Install | Updates |
 | --- | --- | --- |
 | Claude Code | NixKit marketplace entry with `source: github`, no `version` | When the installer runs `--plugins` again (`claude plugin update`); `autoUpdate` is not set |
-| Codex | NixKit marketplace entry | When the installer runs `--plugins` again (`codex plugin marketplace upgrade`) |
+| Codex | NixKit marketplace entry | When the installer runs `--plugins` again (`codex plugin marketplace upgrade`, then `codex plugin add`) |
 | OpenCode | `plugins: ["superpowers@git+https://github.com/obra/superpowers.git"]` | Checked every 24 h |
 | Hermes | `hermes plugins install obra/superpowers --enable`. Tested 2026-12-16: the Hermes security scan blocks it, and NixKit does not override the scan. See [Hermes while the scan blocks](#hermes-while-the-scan-blocks) | `hermes plugins update`, when the installer runs `--plugins` again |
 | Grok | `grok plugin install obra/superpowers --trust`. Tested 2026-12-16 in a home without Claude Code | At session start |
@@ -331,7 +331,7 @@ They live in `rules/` and stay under the 12 KB limit.
 
 ## Open items
 
-1. Confirm that a relative `skills.json` entry in the personal `~/.gemini/config/` works the way the workspace test did. An absolute path outside the workspace did not load in testing. Until it is confirmed, don't run `--plugins` for AGY in a home that has old Superpowers links in `~/.gemini/config/skills`, because the run removes them.
+1. Confirm that a relative `skills.json` entry in the personal `~/.gemini/config/` works the way the workspace test did. An absolute path outside the workspace did not load in testing. Until it is confirmed, `--plugins` keeps old AGY links, and prints them so a person can remove them later. AGY may then list a skill twice. It needs a signed-in AGY, so a person has to run the check.
 2. The owners for retro and browser QA.
 3. Grok's native X tools and AGY's YouTube and Nano Banana tools. Verify in each CLI.
 4. Which media-buying skills pass a security review.
