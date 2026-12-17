@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const script = fileURLToPath(new URL('../scripts/open-update-pr.sh', import.meta.url));
+
+function fixture(t) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'nixkit-update-pr-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const work = path.join(base, 'work');
+  const env = { PATH: `${path.join(base, 'bin')}:${process.env.PATH}`, HOME: base, GIT_CONFIG_NOSYSTEM: '1', FLAGGED: 'false', REPORT: path.join(base, 'report.md'), CALLS: path.join(base, 'calls') };
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd: work, env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  fs.mkdirSync(path.join(base, 'bin'));
+  fs.mkdirSync(work);
+  fs.writeFileSync(path.join(base, 'bin/gh'), '#!/bin/sh\necho "$*" >> "$CALLS"\n', { mode: 0o755 });
+  fs.writeFileSync(env.REPORT, 'report\n');
+  fs.writeFileSync(env.CALLS, '');
+  git('init', '-q', '--bare', '../origin.git');
+  git('init', '-q', '-b', 'main');
+  git('remote', 'add', 'origin', '../origin.git');
+  const person = (file, text) => {
+    fs.writeFileSync(path.join(work, file), text);
+    git('add', file);
+    git('-c', 'user.name=Person', '-c', 'user.email=person@example.org', 'commit', '-qm', 'A person edits');
+  };
+  person('sources.json', 'old\n');
+  git('push', '-q', 'origin', 'main');
+  // One daily run: a fresh checkout of main whose pins have moved.
+  const run = (pins) => {
+    git('switch', '-q', '--detach', 'origin/main');
+    for (const name of git('branch', '--list', 'bot/*', '--format=%(refname:short)').split('\n').filter(Boolean)) git('branch', '-qD', name);
+    fs.writeFileSync(path.join(work, 'sources.json'), pins);
+    return spawnSync('bash', [script], { cwd: work, env, encoding: 'utf8' });
+  };
+  const remote = () => git('ls-remote', 'origin', 'refs/heads/bot/*').split(/\s+/);
+  return { git, person, run, remote, calls: () => fs.readFileSync(env.CALLS, 'utf8') };
+}
+
+test('a retry on the same day replaces the branch while only the bot has committed to it', (t) => {
+  const f = fixture(t);
+  assert.equal(f.run('new 1\n').status, 0);
+  const [first, ref] = f.remote();
+  f.git('switch', '-q', '--detach', 'origin/main');
+  f.person('other.txt', 'main moves on\n');
+  f.git('push', '-q', 'origin', 'HEAD:main');
+  const second = f.run('new 2\n');
+  assert.equal(second.status, 0, second.stderr);
+  assert.notEqual(f.remote()[0], first);
+  f.git('fetch', '-q', 'origin', ref);
+  assert.equal(f.git('show', 'FETCH_HEAD:sources.json'), 'new 2');
+  assert.match(f.calls(), /workflow run ci\.yml/);
+});
+
+test('a retry after that day\'s branch was merged starts again', (t) => {
+  const f = fixture(t);
+  assert.equal(f.run('new 1\n').status, 0);
+  f.git('push', '-q', 'origin', 'HEAD:main');
+  const again = f.run('new 2\n');
+  assert.equal(again.status, 0, again.stdout);
+});
+
+test("a retry stops and keeps the branch when a person has committed to it", (t) => {
+  const f = fixture(t);
+  assert.equal(f.run('new 1\n').status, 0);
+  f.person('AGENTS.md', 'Do not use zz-new.\n');
+  const [, ref] = f.remote();
+  f.git('push', '-q', 'origin', `HEAD:${ref}`);
+  const [edited] = f.remote();
+  const calls = f.calls();
+  const retry = f.run('new 2\n');
+  assert.notEqual(retry.status, 0);
+  assert.match(retry.stdout, /::error::.*commit that is not the bot's/);
+  assert.equal(f.remote()[0], edited);
+  assert.equal(f.calls(), calls);
+});
