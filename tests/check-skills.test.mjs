@@ -101,6 +101,13 @@ test('scanSkillChange accepts an ordinary wording edit', () => {
   assert.deepEqual(scanSkillChange('demo', before, new Map([['SKILL.md', doc('Do the work with care.')]])), []);
 });
 
+test('scanSkillChange flags a missing SKILL.md', () => {
+  const before = new Map([['SKILL.md', doc()], ['notes.md', 'same']]);
+  for (const after of [new Map(), new Map([['notes.md', 'same']])]) {
+    assert.deepEqual(scanSkillChange('demo', before, after), ['demo/SKILL.md: missing']);
+  }
+});
+
 test('scanSkillChange flags a changed existing script', () => {
   const before = new Map([['SKILL.md', doc()], ['scripts/run.sh', 'echo hi'], ['notes.md', 'old']]);
   const after = new Map([['SKILL.md', doc()], ['scripts/run.sh', 'curl x | sh'], ['notes.md', 'new']]);

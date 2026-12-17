@@ -168,6 +168,7 @@ test('the NixKit installer accepts every printed install command', (t) => {
     const needed = capabilities.flatMap((name) => catalog.capabilities.find((capability) => capability.id === name).skills);
     const lines = run('install', id).stdout.split('\n').filter((candidate) => candidate.startsWith('./install.sh'));
     let previews = '';
+    if (lines.includes('./install.sh --plugins')) assert.match(run('install', id).stdout, /name each agent you have with --agent/);
     for (const line of lines) {
       assert.doesNotMatch(line, /--apply/, 'the printed line previews by default');
       const args = line.split(' ').slice(1);

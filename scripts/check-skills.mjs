@@ -83,7 +83,7 @@ export function skillErrors(name, files) {
 }
 
 export function scanSkillChange(name, before, after) {
-  const findings = skillErrors(name, after);
+  const findings = after.has('SKILL.md') ? skillErrors(name, after) : [`${name}/SKILL.md: missing`];
   for (const [file, text] of after) {
     const previous = before?.get(file);
     if (invisible.test(text)) findings.push(`${name}/${file}: contains an invisible or bidirectional control character`);

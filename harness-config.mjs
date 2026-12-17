@@ -80,7 +80,8 @@ function tomlSkillsConflict(text) {
 function yamlSkillsConflict(text) {
   const lines = text.split('\n').filter((line) => line.trim() && !/^\s*#/.test(line));
   if (/^---\s*(?:#.*)?$/.test(lines[0] ?? '')) lines.shift();
-  if (text && !text.endsWith('\n')) return true;
+  // YAML also breaks lines at these characters, which the line checks below miss.
+  if ((text && !text.endsWith('\n')) || /[\x85\u2028\u2029]|\r(?!\n)/.test(text)) return true;
   if (!lines.length) return false;
   return /^(?:skills|"skills"|'skills'|<<)\s*:/m.test(text) || /^(?:\.\.\.|"[^"]*\\|[?!&*])/m.test(text) || /^---/m.test(lines.join('\n'))
     || !/^(?:"[^"]*"|'[^']*'|[\w$./-][^:#]*)\s*:(?:\s|$)/.test(lines[0]) || /^-\s/.test(lines[0]);
