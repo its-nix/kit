@@ -1,7 +1,7 @@
 [
   {
     "repo": "mattpocock/skills",
-    "ref": "49dd158d1076134a641b33efb035946536778336",
+    "ref": "61703f8f71d668e40369940cc95e0d758d02e67b",
     "skills": [
       "setup-matt-pocock-skills", "to-tickets", "codebase-design", "research", "handoff",
       "prototype", "improve-codebase-architecture",
@@ -33,27 +33,27 @@
   },
   {
     "repo": "vercel-labs/agent-skills",
-    "ref": "063bee94c3f4df8453406c830b0a7df0f2860278",
+    "ref": "18e8440f8e9eebe072fe1617bf19af957e942a97",
     "skills": ["web-design-guidelines"]
   },
   {
     "repo": "vercel-labs/agent-browser",
-    "ref": "dac13bb87468fe9d74a040d862720f6cc17a9565",
+    "ref": "6ae27c024db71c8a597b78c4591a2c1d5e635e72",
     "skills": ["agent-browser"]
   },
   {
     "repo": "remotion-dev/skills",
-    "ref": "1441a11e95db35443bd76bb318386c0d3ca00053",
+    "ref": "5aa7ec5dea3e3f8dcb97345393b05a4f43648e1a",
     "skills": ["remotion-best-practices"]
   },
   {
     "repo": "WyattBlue/auto-editor",
-    "ref": "7c51a914256e4b061b03b3efeae734e17bd5883e",
+    "ref": "988078a1d0f1cb37eac89f05feb22c43755c1a68",
     "skills": ["auto-editor", "auto-editor-effects", "auto-editor-export", "auto-editor-transcribe"]
   },
   {
     "repo": "kepano/obsidian-skills",
-    "ref": "3ccff5338ea700537839b21900aa5358a0402c98",
+    "ref": "43d0e1faa2c671b07264cfd5e2406d6f5745eba5",
     "skills": ["obsidian-markdown"]
   },
   {
@@ -68,7 +68,7 @@
   },
   {
     "repo": "upstash/context7",
-    "ref": "c7f80ce5af1ff1403d167579b76784482cf7f3e2",
+    "ref": "927e4d467e5872c940a6425d4a061998942f517d",
     "skills": ["find-docs"]
   },
   {
@@ -83,7 +83,7 @@
   },
   {
     "repo": "coreyhaines31/marketingskills",
-    "ref": "e85f3cbc2e4a79bf33b2a12e9bdd9087d414735b",
+    "ref": "913b9028f33948979784d5fe012f604d42eb9b7c",
     "skills": [
       "analytics", "customer-research", "copywriting", "content-strategy",
       "cro", "onboarding", "pricing", "launch", "product-marketing",
@@ -92,12 +92,12 @@
   },
   {
     "repo": "Doist/todoist-cli",
-    "ref": "340d7b21b89d329d8cae4a6325450911998bdf70",
+    "ref": "cbc5bca102ad33ff81b0241b527c73eb003d77e3",
     "skills": ["todoist-cli"]
   },
   {
     "repo": "magnus919/agent-skills",
-    "ref": "7f446e60055b335dd26831371a027fa6b59da3e2",
+    "ref": "61f5575c8b8b5958ea8347d93887aee7125a292b",
     "skills": ["technical-project-management", "web-accessibility"]
   },
   {
@@ -173,7 +173,7 @@
   },
   {
     "repo": "docker/skills",
-    "ref": "ce4693b88722334625780ca8e9d54201b2d96f6d",
+    "ref": "8dda0341f9789928a2bc94d76b5fa822500ad830",
     "path": "skills",
     "skills": ["docker-build-strategies", "docker-compose-patterns"]
   },
@@ -185,7 +185,7 @@
   },
   {
     "repo": "microsoft/playwright-cli",
-    "ref": "bca79d3697a752a0b7fbfaeb09bcff18b9dab0a2",
+    "ref": "d959ce0253a77c2d3762a7d723991c27b42911b4",
     "path": "skills",
     "skills": ["playwright-cli"]
   },
@@ -197,7 +197,7 @@
   },
   {
     "repo": "ollygarden/opentelemetry-agent-skills",
-    "ref": "1d1d154e5e27ef43fb5d1027e330aa2d699c162a",
+    "ref": "2cbe3a94b4000730307bdc0b28773b97939b3419",
     "path": "skills",
     "skills": ["otel-js"]
   },
