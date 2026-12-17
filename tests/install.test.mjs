@@ -42,6 +42,7 @@ function directoryHash(directory) {
   return hash.digest('hex');
 }
 
+const homeVariables = Object.fromEntries(['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GROK_HOME', 'XDG_CONFIG_HOME'].map((key) => [key, undefined]));
 function fixture(t, {
   cached = true, skills = ['sample-skill'], locked = cached, selectFixtureSkills = true,
 } = {}) {
@@ -92,7 +93,7 @@ function fixture(t, {
     return spawnSync(process.execPath, [path.join(root, 'install.mjs'), ...selectSkills(args)], {
       cwd: root, encoding: 'utf8',
       // The caller's own Claude config dir must not leak into fixture runs.
-      env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, HARNESS_TEST_LOG: log, CLAUDE_CONFIG_DIR: undefined, ...environment },
+      env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, HARNESS_TEST_LOG: log, ...homeVariables, ...environment },
     });
   }
   function runWithUmask(args, mask) {
