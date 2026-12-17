@@ -120,7 +120,7 @@ test('the workflow always starts from the newest main', () => {
 test('the workflows hold only the triggers and permissions they need', () => {
   const read = (name) => fs.readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8');
   const ci = read('ci.yml');
-  assert.match(ci, /^on:\n  push:\n  pull_request:\n\npermissions:\n  contents: read\n\n/m);
+  assert.match(ci, /^on:\n  push:\n    branches: \[main\]\n  pull_request:\n\npermissions:\n  contents: read\n\n/m);
   assert.ok(ci.includes("if: github.event_name == 'pull_request' && runner.os == 'Linux'\n        run: node scripts/update-skills.mjs --check \"origin/${GITHUB_BASE_REF}\"\n"));
   assert.match(read('update-skills.yml'), /^permissions:\n  contents: write\n  pull-requests: write\n\n/m);
 });
