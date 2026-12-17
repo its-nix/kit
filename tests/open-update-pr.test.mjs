@@ -42,6 +42,7 @@ function fixture(t) {
     git('switch', '-q', '--detach', 'origin/main');
     for (const name of git('branch', '--list', 'bot/*', '--format=%(refname:short)').split('\n').filter(Boolean)) git('branch', '-qD', name);
     for (const file of ['sources.json', ...marketplaces]) fs.writeFileSync(path.join(work, file), pins);
+    fs.writeFileSync(env.REPORT, 'report\n');
     return spawnSync('bash', [script], { cwd: work, env: { ...env, FLAGGED: flagged }, encoding: 'utf8' });
   };
   const remote = () => git('ls-remote', 'origin', 'refs/heads/bot/*').split(/\s+/);
@@ -64,8 +65,9 @@ test('a retry on the same day replaces the branch while only the bot has committ
   // GitHub does not count a run that the job starts, so a person approves the one GitHub prepares.
   assert.doesNotMatch(f.calls(), /workflow run/);
   const text = /^report\n\nBefore merging: .*approve.*tests/m;
-  assert.match(f.calls(), text);
-  assert.match(f.calls().split('pr edit 7 --body-file')[1], text);
+  const [created, edited] = f.calls().split('pr edit 7 --body-file');
+  assert.match(created, text);
+  assert.match(edited, text);
 });
 
 test('a retry after that day\'s branch was merged starts again', (t) => {
