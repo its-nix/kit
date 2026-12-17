@@ -8,13 +8,13 @@ import { fileURLToPath } from 'node:url';
 
 const repository = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
-// The daily job changes only sources.json. Its pull requests must pass the catalog tests unedited.
+// The daily job changes only sources.json and the Superpowers commit in both marketplace files. Its pull requests must pass the catalog tests unedited.
 test('the catalog tests accept a daily update that moves every pin and adds a plugin skill', (t) => {
   const sources = JSON.parse(fs.readFileSync(path.join(repository, 'sources.json'), 'utf8'));
   for (const source of sources) {
     if (source.repo && source.repo !== 'its-nix/kit') source.ref = 'e'.repeat(40);
     if (source.plugin) {
-      source.observed = 'e'.repeat(40);
+      source.ref = 'e'.repeat(40);
       source.skills.push('new-upstream-skill');
       source.disabled.push('new-upstream-skill');
     }

@@ -29,6 +29,6 @@ test('rejects a copied name that the plugin also provides', () => {
   assert.throws(() => validateSources([...copies, copy, plugin]), /brainstorming is provided by both/);
 });
 
-test('rejects a malformed observed commit', () => {
-  assert.throws(() => validateSources([...copies, { ...plugin, observed: 'abc' }]), /observed must be a 40-character commit/);
+test('rejects a malformed plugin commit', () => {
+  assert.throws(() => validateSources([...copies, { ...plugin, ref: 'abc' }]), /ref must be a 40-character commit/);
 });

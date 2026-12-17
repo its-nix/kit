@@ -170,9 +170,9 @@ function changedOutsideSkills(directory, from, to) {
 function updatePlugin(plugin, copied, resolveUrl, report) {
   const url = resolveUrl(plugin.plugin);
   const head = remoteHead(url);
-  if (head === plugin.observed) return false;
-  return withCommits(url, [plugin.observed, head], (directory) => {
-    const beforeFiles = listFiles(directory, plugin.observed, 'skills');
+  if (head === plugin.ref) return false;
+  return withCommits(url, [plugin.ref, head], (directory) => {
+    const beforeFiles = listFiles(directory, plugin.ref, 'skills');
     const afterFiles = listFiles(directory, head, 'skills');
     const beforeFolders = pluginSkillFolders(beforeFiles);
     const afterFolders = pluginSkillFolders(afterFiles);
@@ -183,7 +183,7 @@ function updatePlugin(plugin, copied, resolveUrl, report) {
       report.push('update the copy in skills/pre-push-review/code-reviewer.md: the upstream review template changed');
       flagged = true;
     }
-    for (const file of changedOutsideSkills(directory, plugin.observed, head)) {
+    for (const file of changedOutsideSkills(directory, plugin.ref, head)) {
       report.push(`${short}: ${file} changed outside skills/`);
       flagged = true;
     }
@@ -205,7 +205,7 @@ function updatePlugin(plugin, copied, resolveUrl, report) {
       for (const name of blocked) {
         report.push(copied.has(name) ? `new upstream skill ${name} collides with a copied skill` : `new upstream skill folder ${name} has an invalid name`);
       }
-      report.push(`the ${plugin.plugin} entry stays as it is until a person edits it; machines that update ${short} live already follow upstream`);
+      report.push(`the ${plugin.plugin} entry stays as it is until a person edits it`);
       return true;
     }
     for (const name of added) {
@@ -214,8 +214,8 @@ function updatePlugin(plugin, copied, resolveUrl, report) {
       plugin.disabled.push(name);
       report.push(`new upstream skill ${name} is turned off; before merging, name it in AGENTS.md as not to be used`);
     }
-    report.push(`${plugin.plugin} observed moves from ${plugin.observed} to ${head}`, compareLink(plugin.plugin, plugin.observed, head));
-    plugin.observed = head;
+    report.push(`${plugin.plugin} moves from ${plugin.ref} to ${head}`, compareLink(plugin.plugin, plugin.ref, head));
+    plugin.ref = head;
     return flagged;
   });
 }
@@ -241,7 +241,7 @@ export async function checkPins(sources, base, { resolveUrl }) {
     const { copies, plugin } = validateSources(structuredClone(catalog));
     return [
       ...copies.filter((entry) => Object.hasOwn(entry, 'repo') && entry.repo !== reviewedSnapshotRepo),
-      ...(plugin ? [{ repo: plugin.plugin, ref: plugin.observed, skills: plugin.skills, plugin: true }] : []),
+      ...(plugin ? [{ repo: plugin.plugin, ref: plugin.ref, skills: plugin.skills, plugin: true }] : []),
     ];
   };
   const basePins = pins(base);
@@ -319,6 +319,14 @@ export function renderSources(text, sources) {
   return output;
 }
 
+// Both marketplaces name the one commit that the plugin is installed at.
+const marketplaces = ['.claude-plugin/marketplace.json', '.agents/plugins/marketplace.json'];
+export function pinMarketplace(text, ref) {
+  const pin = /("sha": )"[a-f0-9]{40}"/g;
+  if (text.match(pin)?.length !== 1) throw new Error('A marketplace file must name exactly one commit.');
+  return text.replace(pin, `$1"${ref}"`);
+}
+
 async function main() {
   const sourcesPath = path.join(root, 'sources.json');
   const text = fs.readFileSync(sourcesPath, 'utf8');
@@ -337,6 +345,8 @@ async function main() {
   const { sources, report, flagged } = await updateSources(JSON.parse(text), { resolveUrl });
   const rendered = renderSources(text, sources);
   if (rendered !== text) fs.writeFileSync(sourcesPath, rendered);
+  const { ref } = sources.find((source) => source.plugin);
+  for (const file of marketplaces.map((name) => path.join(root, name))) fs.writeFileSync(file, pinMarketplace(fs.readFileSync(file, 'utf8'), ref));
   const reportPath = path.join(process.env.RUNNER_TEMP || root, 'update-report.md');
   const body = [...(report.length ? report : ['No listed skill changed upstream.']), `flagged: ${flagged}`].join('\n');
   fs.writeFileSync(reportPath, `${body}\n`);

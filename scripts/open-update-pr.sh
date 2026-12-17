@@ -26,7 +26,7 @@ if [ -n "$old" ]; then
   fi
 fi
 git switch -c "$branch"
-git commit -m "Move skill pins forward" -- sources.json
+git commit -m "Move skill pins forward" -- sources.json .claude-plugin/marketplace.json .agents/plugins/marketplace.json
 git push --force-with-lease="refs/heads/$branch:$old" origin "HEAD:refs/heads/$branch"
 pr="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number')"
 if [ -n "$pr" ]; then

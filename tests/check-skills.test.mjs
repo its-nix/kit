@@ -10,7 +10,7 @@ const repository = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const read = (file) => JSON.parse(fs.readFileSync(path.join(repository, file), 'utf8'));
 const sha = 'a'.repeat(40);
 const ownership = [{ step: 'Debugging', owner: 'systematic-debugging', excluded: ['diagnosing-bugs'] }];
-const plugin = (extra = {}) => ({ plugin: 'obra/superpowers', skills: ['systematic-debugging'], disabled: [], observed: sha, ...extra });
+const plugin = (extra = {}) => ({ plugin: 'obra/superpowers', skills: ['systematic-debugging'], disabled: [], ref: sha, ...extra });
 
 test('the repository passes its own curation checks', () => {
   assert.deepEqual(checkCuration(read('sources.json'), read('ownership.json')), []);

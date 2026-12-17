@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { checkPins, updateSources, renderSources } from '../scripts/update-skills.mjs';
+import { pinMarketplace, checkPins, updateSources, renderSources } from '../scripts/update-skills.mjs';
 
 const doc = (name, body = 'Do the work carefully.') => `---\nname: ${name}\ndescription: Use for ${name}.\n---\n${body}\n`;
 
@@ -46,7 +46,7 @@ function upstreams(t) {
   return { repo, resolveUrl };
 }
 
-const plugin = (observed, extra = {}) => ({ plugin: 'obra/superpowers', skills: ['brainstorming'], disabled: [], observed, ...extra });
+const plugin = (ref, extra = {}) => ({ plugin: 'obra/superpowers', skills: ['brainstorming'], disabled: [], ref, ...extra });
 
 test('moves a copy ref when a listed skill changed', async (t) => {
   const { repo, resolveUrl } = upstreams(t);
@@ -114,13 +114,13 @@ test('adds a new upstream plugin skill to skills and disabled', async (t) => {
   assert.equal(result.flagged, true);
 });
 
-test('updates observed when the plugin upstream moved', async (t) => {
+test('updates the plugin commit when the plugin upstream moved', async (t) => {
   const { repo, resolveUrl } = upstreams(t);
   const superpowers = repo('obra/superpowers');
   const observed = superpowers.commit({ 'skills/brainstorming/SKILL.md': doc('brainstorming') });
   const head = superpowers.commit({ 'skills/brainstorming/SKILL.md': doc('brainstorming', 'Ask one question at a time.') });
   const result = await updateSources([plugin(observed)], { resolveUrl });
-  assert.equal(result.sources[0].observed, head);
+  assert.equal(result.sources[0].ref, head);
   assert.ok(result.report.some((line) => /brainstorming changed/.test(line)), result.report.join('\n'));
   assert.equal(result.flagged, false);
 });
@@ -186,7 +186,7 @@ test('flags and skips a new plugin skill that collides with a copied skill', asy
   const result = await updateSources(before, { resolveUrl });
   // The plugin entry waits for a person, so that CI still accepts the other pins.
   assert.equal(result.sources[0].ref, newRef);
-  assert.equal(result.sources[1].observed, observed);
+  assert.equal(result.sources[1].ref, observed);
   assert.deepEqual((await checkPins(result.sources, before, { resolveUrl })).errors, []);
   assert.deepEqual(result.sources[1].skills, ['brainstorming']);
   assert.deepEqual(result.sources[1].disabled, []);
@@ -322,4 +322,10 @@ test('checkPins rejects a plugin skill that is dropped from the list at the same
   const before = [plugin(observed, { skills: ['brainstorming', 'surprise'] })];
   const { errors } = await checkPins([plugin(observed)], before, { resolveUrl });
   assert.deepEqual(errors, [`surprise is in obra/superpowers at ${observed} but not in sources.json`]);
+});
+
+test('pinMarketplace moves only the commit', () => {
+  const text = `{\n  "name": "x",\n  "sha": "${'a'.repeat(40)}"\n}\n`;
+  assert.equal(pinMarketplace(text, 'b'.repeat(40)), text.replace('a'.repeat(40), 'b'.repeat(40)));
+  assert.throws(() => pinMarketplace('{}', 'b'.repeat(40)), /exactly one/);
 });

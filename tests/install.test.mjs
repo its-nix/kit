@@ -1456,10 +1456,10 @@ test('schema-v2 upstream lock remains unchanged beside a first local install', (
 
 const pluginEntry = {
   plugin: 'obra/superpowers', skills: ['brainstorming', 'writing-plans'],
-  disabled: ['writing-plans'], observed: 'a'.repeat(40),
+  disabled: ['writing-plans'], ref: 'a'.repeat(40),
 };
 
-const grokRegistry = (url) => JSON.stringify({ version: 1, repos: { 'superpowers-5993746a': { kind: { type: 'Git', url }, plugins: { superpowers: {} } } } });
+const grokRegistry = (url, commit = 'b'.repeat(40)) => JSON.stringify({ version: 1, repos: { 'superpowers-5993746a': { kind: { type: 'Git', url, commit }, plugins: { superpowers: {} } } } });
 
 // The AGY plugin folder as a real clone has it.
 function cloneOf(url, folder) {
@@ -1647,26 +1647,73 @@ test('--plugins runs commands through the default runner, or echoes them with NI
   assert.equal(fs.readlinkSync(link), g.cached);
 });
 
-test('--plugins detects an installed plugin from each harness config file', (t) => {
+const claudeRecord = (gitCommitSha) => JSON.stringify({ version: 2, plugins: { 'superpowers@nixkit': [{ scope: 'user', gitCommitSha }] } });
+
+// A real Git checkout, because the installer asks Git which commit it holds.
+function checkout(folder, url) {
+  const git = (...args) => {
+    const result = spawnSync('git', ['-C', folder, '-c', 'user.name=Test', '-c', 'user.email=test@example.org', ...args], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  fs.mkdirSync(folder, { recursive: true });
+  git('init', '-q');
+  git('remote', 'add', 'origin', url);
+  git('commit', '-q', '--allow-empty', '-m', 'Test');
+  return git('rev-parse', 'HEAD');
+}
+
+const setPluginRef = (f, ref) => {
+  const file = path.join(f.root, 'sources.json');
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(pluginEntry.ref, ref));
+};
+
+test('--plugins moves an installed plugin to the approved commit and leaves it alone once there', (t) => {
+  const url = 'https://github.com/obra/superpowers'; const ref = pluginEntry.ref;
   const cases = [
-    ['claude-code', '.claude/settings.json', JSON.stringify({ enabledPlugins: { 'superpowers@nixkit': true } }), 'claude plugin update superpowers@nixkit'],
-    ['grok', '.grok/installed-plugins/registry.json', grokRegistry('https://github.com/obra/superpowers'), 'grok plugin update superpowers'],
-    ['agy', '.gemini/config/vendor/superpowers/mine', '', 'git -C VENDOR pull --ff-only https://github.com/obra/superpowers HEAD'],
-    ['hermes', 'plugins/superpowers/plugin.yaml', 'name: superpowers\n', 'hermes -p default plugins update superpowers'],
+    ['claude-code', '.claude/plugins/installed_plugins.json', claudeRecord, 'claude plugin uninstall superpowers@nixkit --scope user --keep-data', []],
+    ['grok', '.grok/installed-plugins/registry.json', (commit) => grokRegistry(url, commit), `grok plugin install obra/superpowers@${ref} --trust`, ['run: grok plugin enable superpowers']],
   ];
-  for (const [agent, relative, contents, command] of cases) {
+  for (const [agent, relative, record, command, still] of cases) {
     const f = pluginFixture(t);
-    const absent = f.run(['--plugins', '--agent', agent, '--prefix', f.prefix]);
-    assert.equal(absent.status, 0, absent.stderr);
-    assert.equal(absent.stdout.includes(`run: ${command.replace('VENDOR', '')}`), false, agent);
-    fs.mkdirSync(path.dirname(path.join(f.prefix, relative)), { recursive: true });
-    fs.writeFileSync(path.join(f.prefix, relative), contents);
-    if (agent === 'agy') cloneOf('https://github.com/obra/superpowers', path.dirname(path.join(f.prefix, relative)));
-    const present = f.run(['--plugins', '--agent', agent, '--prefix', f.prefix]);
-    assert.equal(present.status, 0, present.stderr);
-    const expected = command.replace('VENDOR', path.join(f.prefix, '.gemini/config/vendor/superpowers'));
-    assert.ok(present.stdout.includes(`run: ${expected}\n`), `${agent}: ${present.stdout}`);
+    const run = () => {
+      const result = f.run(['--plugins', '--agent', agent, '--prefix', f.prefix]);
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout.split('\n').filter((line) => line.startsWith('run: '));
+    };
+    const file = path.join(f.prefix, relative);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.mkdirSync(path.join(f.prefix, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(f.prefix, '.claude/settings.json'), JSON.stringify({ enabledPlugins: { 'superpowers@nixkit': true } }));
+    fs.writeFileSync(file, record('b'.repeat(40)));
+    assert.ok(run().includes(`run: ${command}`), agent);
+    fs.writeFileSync(file, record(ref));
+    assert.deepEqual(run(), still, agent);
   }
+});
+
+test('--plugins moves the AGY clone to the approved commit and leaves it alone once there', (t) => {
+  const f = pluginFixture(t);
+  const vendor = path.join(f.prefix, '.gemini/config/vendor/superpowers');
+  const head = checkout(vendor, 'https://github.com/obra/superpowers');
+  const run = () => f.run(['--plugins', '--agent', 'agy', '--prefix', f.prefix]);
+  assert.match(run().stdout, new RegExp(`^run: git -C .+ checkout --detach ${pluginEntry.ref}$`, 'm'));
+  setPluginRef(f, head);
+  assert.doesNotMatch(run().stdout, /^run:/m);
+});
+
+test('--plugins never moves an installed Hermes plugin past its security scan', (t) => {
+  const f = pluginFixture(t);
+  const head = checkout(path.join(f.prefix, 'plugins/superpowers'), 'https://github.com/obra/superpowers');
+  const run = () => f.echo(['--plugins', '--apply', '--agent', 'hermes', '--prefix', f.prefix]);
+  const other = run();
+  assert.notEqual(other.status, 0);
+  assert.match(other.stderr, new RegExp(`Hermes has Superpowers at another commit.*--ref ${pluginEntry.ref}`));
+  assert.doesNotMatch(other.stdout, /^run:/m);
+  setPluginRef(f, head);
+  const same = run();
+  assert.equal(same.status, 0, same.stderr);
+  assert.match(same.stdout, /^run: hermes -p default plugins enable superpowers$/m);
 });
 
 test('--plugins --apply removes a Hermes copy only when it matches the locked hash', (t) => {
@@ -1880,7 +1927,7 @@ test('--plugins gives its commands one absolute Claude folder and no inherited G
   });
   assert.equal(result.status, 0, result.stderr);
   const environments = f.commands().filter((entry) => entry.env).map((entry) => entry.env);
-  assert.equal(environments.length, 2);
+  assert.equal(environments.length, 3);
   for (const environment of environments) assert.deepEqual(environment, [fs.realpathSync(path.join(f.prefix, '.claude-work')), null, null]);
 });
 
@@ -1919,10 +1966,11 @@ test('--plugins uses CLAUDE_CONFIG_DIR without --prefix and <prefix>/.claude wit
   const home = f.prefix;
   const configDir = path.join(home, '.claude-work');
   const link = f.linkRetired('.claude-work/skills');
-  fs.writeFileSync(path.join(configDir, 'settings.json'), JSON.stringify({ enabledPlugins: { 'superpowers@nixkit': true } }));
+  fs.mkdirSync(path.join(configDir, 'plugins'));
+  fs.writeFileSync(path.join(configDir, 'plugins/installed_plugins.json'), claudeRecord('b'.repeat(40)));
   const result = f.echo(['--plugins', '--apply', '--agent', 'claude-code'], { HOME: home, CLAUDE_CONFIG_DIR: configDir });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /^run: claude plugin update superpowers@nixkit$/m);
+  assert.match(result.stdout, /^run: claude plugin uninstall superpowers@nixkit /m);
   assert.equal(fs.existsSync(link), false);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(configDir, 'settings.json'), 'utf8')).permissions.deny, ['Skill(superpowers:writing-plans)']);
   assert.equal(fs.existsSync(path.join(home, '.claude')), false);
@@ -1936,7 +1984,7 @@ test('--plugins detects an OpenCode plugin listed as an object', (t) => {
   const f = pluginFixture(t);
   const config = path.join(f.prefix, '.config/opencode/opencode.json');
   fs.mkdirSync(path.dirname(config), { recursive: true });
-  fs.writeFileSync(config, JSON.stringify({ plugins: [{ package: 'superpowers@git+https://github.com/obra/superpowers.git' }] }));
+  fs.writeFileSync(config, JSON.stringify({ plugins: [{ package: `superpowers@git+https://github.com/obra/superpowers.git#${pluginEntry.ref}` }] }));
   const result = f.run(['--plugins', '--agent', 'opencode', '--prefix', f.prefix]);
   assert.equal(result.status, 0, result.stderr);
   assert.doesNotMatch(result.stdout, /^run:/m);
@@ -2095,7 +2143,7 @@ test('--plugins points the hermes command at the selected profile', (t) => {
     assert.equal(result.status, 0, result.stderr);
     const [command, environment] = f.commands();
     // A root home would otherwise follow the active profile that `hermes profile use` saved.
-    assert.deepEqual(command.args, [...flags, 'plugins', 'install', 'obra/superpowers', '--enable']);
+    assert.deepEqual(command.args, [...flags, 'plugins', 'install', 'obra/superpowers', '--ref', pluginEntry.ref, '--enable']);
     assert.equal(environment.home, home);
   }
 });
@@ -2168,7 +2216,7 @@ test('--plugins runs each native command in the home that the prefix names', (t)
   });
   assert.equal(result.status, 0, result.stderr);
   const environments = f.commands().filter((entry) => entry.env).map((entry) => entry.env);
-  assert.equal(environments.length, 6);
+  assert.equal(environments.length, 7);
   for (const environment of environments) assert.deepEqual(environment, [f.prefix, null, null, null, null, null, null]);
 });
 
@@ -2176,8 +2224,8 @@ test('--plugins does not count a plugin that is turned off as installed', (t) =>
   const cases = [
     ['claude-code', '.claude/settings.json', JSON.stringify({ enabledPlugins: { 'superpowers@nixkit': false } }), 'claude plugin install superpowers@nixkit --scope user'],
     ['codex', '.codex/config.toml', '[plugins."superpowers@nixkit"]\nenabled = false # off\n', 'codex plugin add superpowers@nixkit'],
-    ['grok', '.grok/installed-plugins/registry.json', grokRegistry('https://github.com/obra/superpowers'), 'grok plugin enable superpowers'],
-    ['grok', '.grok/installed-plugins/registry.json', grokRegistry('https://github.com/else/superpowers'), 'grok plugin install obra/superpowers --trust'],
+    ['grok', '.grok/installed-plugins/registry.json', grokRegistry('https://github.com/obra/superpowers', pluginEntry.ref), 'grok plugin enable superpowers'],
+    ['grok', '.grok/installed-plugins/registry.json', grokRegistry('https://github.com/else/superpowers'), `grok plugin install obra/superpowers@${pluginEntry.ref} --trust`],
   ];
   for (const [agent, relative, contents, command] of cases) {
     const f = pluginFixture(t);

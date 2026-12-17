@@ -7,6 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const script = fileURLToPath(new URL('../scripts/open-update-pr.sh', import.meta.url));
+const marketplaces = ['.claude-plugin/marketplace.json', '.agents/plugins/marketplace.json'];
 
 function fixture(t) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'nixkit-update-pr-'));
@@ -31,13 +32,15 @@ function fixture(t) {
     git('add', file);
     git('-c', 'user.name=Person', '-c', 'user.email=person@example.org', 'commit', '-qm', 'A person edits');
   };
+  for (const folder of ['.claude-plugin', '.agents/plugins']) fs.mkdirSync(path.join(work, folder), { recursive: true });
+  for (const file of marketplaces) person(file, 'old\n');
   person('sources.json', 'old\n');
   git('push', '-q', 'origin', 'main');
   // One daily run: a fresh checkout of main whose pins have moved.
   const run = (pins) => {
     git('switch', '-q', '--detach', 'origin/main');
     for (const name of git('branch', '--list', 'bot/*', '--format=%(refname:short)').split('\n').filter(Boolean)) git('branch', '-qD', name);
-    fs.writeFileSync(path.join(work, 'sources.json'), pins);
+    for (const file of ['sources.json', ...marketplaces]) fs.writeFileSync(path.join(work, file), pins);
     return spawnSync('bash', [script], { cwd: work, env, encoding: 'utf8' });
   };
   const remote = () => git('ls-remote', 'origin', 'refs/heads/bot/*').split(/\s+/);
@@ -55,7 +58,7 @@ test('a retry on the same day replaces the branch while only the bot has committ
   assert.equal(second.status, 0, second.stderr);
   assert.notEqual(f.remote()[0], first);
   f.git('fetch', '-q', 'origin', ref);
-  assert.equal(f.git('show', 'FETCH_HEAD:sources.json'), 'new 2');
+  for (const file of ['sources.json', ...marketplaces]) assert.equal(f.git('show', `FETCH_HEAD:${file}`), 'new 2');
   assert.match(f.calls(), /workflow run ci\.yml/);
 });
 

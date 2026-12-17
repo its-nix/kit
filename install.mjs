@@ -1092,21 +1092,41 @@ function opencodeConfig() {
   return lstat(jsonc) ? jsonc : json;
 }
 
-// Whether each agent has the Superpowers plugin, read from files only. This only chooses between the install
-// and update commands; it never decides that a link can go. Codex is not here: its commands are always the same.
-const pluginInstalled = {
-  'claude-code': () => fileJson(path.join(claudeDirectory(), 'settings.json'))?.enabledPlugins?.['superpowers@nixkit'] === true,
-  opencode: () => {
-    const plugins = ['opencode.json', 'opencode.jsonc']
-      .flatMap((name) => fileJson(path.join(options.prefix, '.config/opencode', name))?.plugins ?? []);
-    return plugins.some((entry) => isOpencodePlugin(entry, 'obra/superpowers'));
+// The commit of a Git checkout, or '' when it cannot be read.
+function gitHead(agent, directory) {
+  if (!lstat(path.join(directory, '.git'))) return '';
+  const result = spawnSync('git', ['-C', directory, 'rev-parse', 'HEAD'], { encoding: 'utf8', env: pluginEnvironment(agent) });
+  return result.status === 0 ? result.stdout.trim() : '';
+}
+
+// The Superpowers commit each agent has: null when it is not installed, '' when it is turned off or unknown.
+// This only chooses the commands; it never decides that a link can go. Codex's commands are always the same.
+const pluginCommit = {
+  'claude-code': () => {
+    const file = (name) => fileJson(path.join(claudeDirectory(), name));
+    const record = file('plugins/installed_plugins.json')?.plugins?.['superpowers@nixkit']?.find?.(({ scope }) => scope === 'user');
+    if (!record) return null;
+    return file('settings.json')?.enabledPlugins?.['superpowers@nixkit'] === true ? record.gitCommitSha ?? '' : '';
+  },
+  opencode: (plugin) => {
+    const plugins = fileJson(opencodeConfig())?.plugins;
+    return Array.isArray(plugins) && plugins.some((entry) => isOpencodePlugin(entry, plugin)) ? plugin.ref : null;
   },
   // Grok's own list of installed plugins. A plugin that is turned off stays in it.
-  grok: () => Object.values(fileJson(path.join(options.prefix, '.grok/installed-plugins/registry.json'))?.repos ?? {})
-    .some((repo) => /^https:\/\/github\.com\/obra\/superpowers(?:\.git)?$/.test(repo?.kind?.url)),
-  agy: () => Boolean(lstat(path.join(options.prefix, '.gemini/config/vendor/superpowers/.git'))),
+  grok: () => {
+    const repos = Object.values(fileJson(path.join(options.prefix, '.grok/installed-plugins/registry.json'))?.repos ?? {});
+    const repo = repos.find((entry) => /^https:\/\/github\.com\/obra\/superpowers(?:\.git)?$/.test(entry?.kind?.url));
+    return repo ? repo.kind.commit ?? '' : null;
+  },
+  agy: () => {
+    const vendor = path.join(options.prefix, '.gemini/config/vendor/superpowers');
+    return lstat(path.join(vendor, '.git')) ? gitHead('agy', vendor) : null;
+  },
   // Hermes installs plugins into $HERMES_HOME/plugins/<manifest name>; the prefix is HERMES_HOME.
-  hermes: () => lstat(path.join(options.prefix, 'plugins/superpowers'))?.isDirectory() ?? false,
+  hermes: () => {
+    const directory = path.join(options.prefix, 'plugins/superpowers');
+    return lstat(directory)?.isDirectory() ? gitHead('hermes', directory) : null;
+  },
 };
 
 function isRetiredCopy(agent, destination, name, lock) {
@@ -1259,10 +1279,9 @@ function planPlugins(plugin) {
       if (waiting.length) kept.push(`kept ${destination}: still used by ${waiting.join(', ')}`);
       return !waiting.length;
     });
-    const commands = pluginCommands(agent, plugin, {
-      installed: pluginInstalled[agent]?.() ?? false,
-      prefix: options.prefix,
-    });
+    let commands = [];
+    try { commands = pluginCommands(agent, plugin, { commit: pluginCommit[agent]?.(plugin) ?? null, prefix: options.prefix }); }
+    catch (error) { problems.push(`${agent}: ${error.message}`); }
     if (executes) {
       // These two may have no command of their own here, but a missing agent never loads the plugin.
       for (const command of new Set([...commands.map(([name]) => name), ...(['opencode', 'agy'].includes(agent) ? [agent] : [])])) {
@@ -1350,7 +1369,7 @@ export function validateSources(sources) {
   let plugin = null;
   if (plugins.length) {
     plugin = plugins[0];
-    if (!exactKeys(plugin, ['plugin', 'skills', 'disabled', 'observed'])) fail('The plugin entry must be exactly {plugin,skills,disabled,observed}.');
+    if (!exactKeys(plugin, ['plugin', 'skills', 'disabled', 'ref'])) fail('The plugin entry must be exactly {plugin,skills,disabled,ref}.');
     if (plugin.plugin !== 'obra/superpowers') fail(`Unsupported plugin: ${plugin.plugin}`);
     for (const key of ['skills', 'disabled']) {
       if (!Array.isArray(plugin[key]) || !plugin[key].every((name) => typeof name === 'string' && skillNamePattern.test(name))) fail(`Invalid ${key} names in the plugin entry.`);
@@ -1358,7 +1377,7 @@ export function validateSources(sources) {
     if (plugin.skills.length === 0 || plugin.skills.length !== new Set(plugin.skills).size) fail('Plugin skills must be a non-empty list of unique names.');
     for (const name of plugin.disabled) if (!plugin.skills.includes(name)) fail(`The disabled skill ${name} is not in skills.`);
     if (plugin.disabled.length !== new Set(plugin.disabled).size) fail('Duplicate disabled skill in the plugin entry.');
-    if (typeof plugin.observed !== 'string' || !/^[a-f0-9]{40}$/.test(plugin.observed)) fail('The plugin observed must be a 40-character commit.');
+    if (typeof plugin.ref !== 'string' || !/^[a-f0-9]{40}$/.test(plugin.ref)) fail('The plugin ref must be a 40-character commit.');
     const copied = new Set(copies.flatMap((source) => source.skills));
     for (const name of plugin.skills) if (copied.has(name)) fail(`Skill ${name} is provided by both a copy entry and the plugin.`);
   }
