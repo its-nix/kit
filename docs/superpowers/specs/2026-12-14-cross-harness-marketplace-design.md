@@ -123,6 +123,8 @@ If a Codex, Grok or Hermes config already has skills settings of its own, NixKit
 
 Turning off a Superpowers skill hides it, but the Superpowers bootstrap tells the model where the skill files are, so a model can still read one directly. So whoever merges a PR that turns a skill off first adds its name to `AGENTS.md`, in that PR, as not to be used. The daily report reminds them. Until that text reaches a machine, a model there can still open the hidden skill's file.
 
+NixKit's `AGENTS.md` reaches an agent's global instructions only through `./install.sh --apply --instructions --agent <name>`, which links to the checkout's file, so later changes follow the checkout. If an agent already has a different global instruction file, that command stops without changing it, and the user adds the line there by hand. The PR that turns the skill on again also removes its name from `AGENTS.md`, and users remove any line they added by hand.
+
 A skill that owns a step can't just be turned off: CI fails until `ownership.json` names another active owner for the step, or none. Change both files in one PR.
 
 ## Step ownership
