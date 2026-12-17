@@ -21,7 +21,8 @@ function fixture(t) {
   };
   fs.mkdirSync(path.join(base, 'bin'));
   fs.mkdirSync(work);
-  fs.writeFileSync(path.join(base, 'bin/gh'), '#!/bin/sh\necho "$*" >> "$CALLS"\n', { mode: 0o755 });
+  // Records each call, and the pull request text it would send.
+  fs.writeFileSync(path.join(base, 'bin/gh'), '#!/bin/sh\necho "$*" >> "$CALLS"\n[ "$1 $2" = "pr list" ] && grep -q "^pr create" "$CALLS" && echo 7\nfor last; do :; done\n[ -f "$last" ] && cat "$last" >> "$CALLS"\nexit 0\n', { mode: 0o755 });
   fs.writeFileSync(env.REPORT, 'report\n');
   fs.writeFileSync(env.CALLS, '');
   git('init', '-q', '--bare', '../origin.git');
@@ -41,6 +42,7 @@ function fixture(t) {
     git('switch', '-q', '--detach', 'origin/main');
     for (const name of git('branch', '--list', 'bot/*', '--format=%(refname:short)').split('\n').filter(Boolean)) git('branch', '-qD', name);
     for (const file of ['sources.json', ...marketplaces]) fs.writeFileSync(path.join(work, file), pins);
+    fs.writeFileSync(env.REPORT, 'report\n');
     return spawnSync('bash', [script], { cwd: work, env: { ...env, FLAGGED: flagged }, encoding: 'utf8' });
   };
   const remote = () => git('ls-remote', 'origin', 'refs/heads/bot/*').split(/\s+/);
@@ -60,7 +62,12 @@ test('a retry on the same day replaces the branch while only the bot has committ
   f.git('fetch', '-q', 'origin', ref);
   for (const file of ['sources.json', ...marketplaces]) assert.equal(f.git('show', `FETCH_HEAD:${file}`), 'new 2');
   assert.match(f.calls(), /pr create --base main /);
-  assert.match(f.calls(), /workflow run ci\.yml/);
+  // GitHub does not count a run that the job starts, so a person approves the one GitHub prepares.
+  assert.doesNotMatch(f.calls(), /workflow run/);
+  const text = /^report\n\nBefore merging: .*approve.*tests/m;
+  const [created, edited] = f.calls().split('pr edit 7 --body-file');
+  assert.match(created, text);
+  assert.match(edited, text);
 });
 
 test('a retry after that day\'s branch was merged starts again', (t) => {
@@ -108,4 +115,12 @@ test('a flagged run fails and shows the report when no pin moved', (t) => {
 test('the workflow always starts from the newest main', () => {
   const workflow = fs.readFileSync(new URL('../.github/workflows/update-skills.yml', import.meta.url), 'utf8');
   assert.match(workflow, /uses: actions\/checkout@.*\n +with:\n +ref: main\n +fetch-depth: 0\n/);
+});
+
+test('the workflows hold only the triggers and permissions they need', () => {
+  const read = (name) => fs.readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8');
+  const ci = read('ci.yml');
+  assert.match(ci, /^on:\n  push:\n    branches: \[main\]\n  pull_request:\n\npermissions:\n  contents: read\n\n/m);
+  assert.ok(ci.includes("if: github.event_name == 'pull_request' && runner.os == 'Linux'\n        run: node scripts/update-skills.mjs --check \"origin/${GITHUB_BASE_REF}\"\n"));
+  assert.match(read('update-skills.yml'), /^permissions:\n  contents: write\n  pull-requests: write\n\n/m);
 });

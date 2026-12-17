@@ -2,9 +2,8 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
-  # The daily update starts CI itself, because GitHub runs nothing for a pull request that a workflow opens.
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -36,8 +35,8 @@ jobs:
       - name: Check skill curation
         run: node scripts/check-skills.mjs
       - name: Check changed skill pins
-        if: github.event_name != 'push' && runner.os == 'Linux'
-        run: node scripts/update-skills.mjs --check "origin/${GITHUB_BASE_REF:-main}"
+        if: github.event_name == 'pull_request' && runner.os == 'Linux'
+        run: node scripts/update-skills.mjs --check "origin/${GITHUB_BASE_REF}"
       - name: Check Bash syntax
         run: bash -n install.sh
       - name: Run watch skill tests
