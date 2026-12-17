@@ -1092,6 +1092,56 @@ function opencodeConfig() {
   return lstat(jsonc) ? jsonc : json;
 }
 
+const claudeRecords = () => path.join(claudeDirectory(), 'plugins/installed_plugins.json');
+const grokRecords = () => path.join(options.prefix, '.grok/installed-plugins/registry.json');
+const claudeRecord = () => fileJson(claudeRecords())?.plugins?.['superpowers@nixkit']?.find?.(({ scope }) => scope === 'user');
+// Grok's own list of installed plugins. A plugin that is turned off stays in it.
+const grokRecord = () => Object.entries(fileJson(grokRecords())?.repos ?? {})
+  .find(([, repo]) => /^https:\/\/github\.com\/obra\/superpowers(?:\.git)?$/.test(repo?.kind?.url));
+
+// Claude Code and Grok must uninstall before they install another commit. Keeps a copy of the plugin folder
+// and of the agent's records about it, and returns the step that puts them back.
+function keepInstalled(agent) {
+  const claude = agent === 'claude-code';
+  const found = claude ? claudeRecord() : grokRecord();
+  const folder = claude ? found.installPath : path.join(path.dirname(grokRecords()), found[0]);
+  const entries = claude
+    ? [[claudeRecords(), 'plugins', 'superpowers@nixkit'], [path.join(claudeDirectory(), 'settings.json'), 'enabledPlugins', 'superpowers@nixkit']]
+    : [[grokRecords(), 'repos', found[0]]];
+  const values = entries.map(([file, group, key]) => fileJson(file)?.[group]?.[key]);
+  if (typeof folder !== 'string' || !lstat(folder)?.isDirectory()) return { restore: () => false, discard: () => {} };
+  checkSafeDestination(folder);
+  const store = fs.mkdtempSync(path.join(os.tmpdir(), 'nixkit-plugin-'));
+  const copy = (from, to) => fs.cpSync(from, to, { recursive: true, verbatimSymlinks: true });
+  copy(folder, path.join(store, 'plugin'));
+  return {
+    discard: () => fs.rmSync(store, { recursive: true, force: true }),
+    restore: () => {
+      if (claude ? claudeRecord() : grokRecord()) return false;
+      checkSafeDestination(folder);
+      fs.rmSync(folder, { recursive: true, force: true });
+      copy(path.join(store, 'plugin'), folder);
+      entries.forEach(([file, group, key], index) => {
+        if (values[index] === undefined) return;
+        const json = fileJson(file) ?? {};
+        json[group] = { ...json[group], [key]: values[index] };
+        atomicWrite(file, `${JSON.stringify(json, null, 2)}\n`, 'plugin record', checkSafeDestination, lstat(file) ? portableMode(lstat(file)) : 0o600);
+      });
+      return true;
+    },
+  };
+}
+
+function runPluginCommands(agent, commands) {
+  const executes = options.apply && process.env.NIXKIT_PLUGIN_RUNNER !== 'echo';
+  const kept = executes && commands.some((argv) => argv.includes('uninstall')) ? keepInstalled(agent) : null;
+  try { for (const argv of commands) runPluginCommand(agent, argv); }
+  catch (error) {
+    if (kept?.restore()) error.message += `; put the earlier Superpowers back for ${agent}`;
+    throw error;
+  } finally { kept?.discard(); }
+}
+
 // The commit of a Git checkout, or '' when it cannot be read.
 function gitHead(agent, directory) {
   if (!lstat(path.join(directory, '.git'))) return '';
@@ -1100,23 +1150,31 @@ function gitHead(agent, directory) {
 }
 
 // The Superpowers commit each agent has: null when it is not installed, '' when it is turned off or unknown.
-// This only chooses the commands; it never decides that a link can go. Codex's commands are always the same.
+// This only chooses the commands; it never decides that a link can go.
 const pluginCommit = {
+  // Codex keeps its Git checkout per version. Only Codex itself can say which version is on.
+  codex: (plugin) => {
+    const cache = path.join(options.prefix, '.codex/plugins/cache/nixkit/superpowers');
+    const versions = lstat(cache)?.isDirectory() ? fs.readdirSync(cache) : [];
+    const current = versions.filter((version) => gitHead('codex', path.join(cache, version)) === plugin.ref);
+    if (!current.length) return null;
+    const { stdout } = spawnSync('codex', ['plugin', 'list', '--json'], { encoding: 'utf8', env: pluginEnvironment('codex') });
+    let installed = [];
+    try { installed = JSON.parse(stdout).installed; } catch {}
+    return installed.some(({ pluginId, version, enabled }) => pluginId === 'superpowers@nixkit' && enabled && current.includes(version)) ? plugin.ref : '';
+  },
   'claude-code': () => {
-    const file = (name) => fileJson(path.join(claudeDirectory(), name));
-    const record = file('plugins/installed_plugins.json')?.plugins?.['superpowers@nixkit']?.find?.(({ scope }) => scope === 'user');
+    const record = claudeRecord();
     if (!record) return null;
-    return file('settings.json')?.enabledPlugins?.['superpowers@nixkit'] === true ? record.gitCommitSha ?? '' : '';
+    return fileJson(path.join(claudeDirectory(), 'settings.json'))?.enabledPlugins?.['superpowers@nixkit'] === true ? record.gitCommitSha ?? '' : '';
   },
   opencode: (plugin) => {
     const plugins = fileJson(opencodeConfig())?.plugins;
     return Array.isArray(plugins) && plugins.some((entry) => isOpencodePlugin(entry, plugin)) ? plugin.ref : null;
   },
-  // Grok's own list of installed plugins. A plugin that is turned off stays in it.
   grok: () => {
-    const repos = Object.values(fileJson(path.join(options.prefix, '.grok/installed-plugins/registry.json'))?.repos ?? {});
-    const repo = repos.find((entry) => /^https:\/\/github\.com\/obra\/superpowers(?:\.git)?$/.test(entry?.kind?.url));
-    return repo ? repo.kind.commit ?? '' : null;
+    const found = grokRecord();
+    return found ? found[1].kind.commit ?? '' : null;
   },
   agy: () => {
     const vendor = path.join(options.prefix, '.gemini/config/vendor/superpowers');
@@ -1248,6 +1306,8 @@ function checkVendorClone(plugin) {
   const whole = real && git('rev-parse', '--absolute-git-dir') === fs.realpathSync(gitDirectory);
   const origin = whole && git('config', '--local', '--get', 'remote.origin.url');
   if (origin !== url && origin !== `${url}.git`) fail(`${vendor} is not a clone of ${url}; move it aside.`);
+  const edited = git('status', '--porcelain', '--untracked-files=all', '--', 'skills');
+  if (edited) fail(`${vendor} has local changes in skills/: ${edited.split('\n').map((line) => line.trim()).join(', ')}. Move them aside.`);
 }
 
 const shellQuoted = (text) => `'${text.replaceAll("'", `'\\''`)}'`;
@@ -1306,7 +1366,7 @@ function installPlugins(plugin) {
   const plans = planPlugins(plugin);
   for (const { agent, kept, commands, config: planned } of plans) {
     for (const warning of kept) console.error(warning);
-    for (const argv of commands) runPluginCommand(agent, argv);
+    runPluginCommands(agent, commands);
     // The plugin commands may have edited the same file, so render it again.
     const config = options.apply ? pendingHarnessConfig(agent, plugin) : planned;
     if (config?.manual) console.error(`${config.file} has its own skills settings. Turn these off there by hand: ${config.manual.join(', ')}`);

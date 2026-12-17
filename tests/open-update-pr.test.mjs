@@ -59,6 +59,7 @@ test('a retry on the same day replaces the branch while only the bot has committ
   assert.notEqual(f.remote()[0], first);
   f.git('fetch', '-q', 'origin', ref);
   for (const file of ['sources.json', ...marketplaces]) assert.equal(f.git('show', `FETCH_HEAD:${file}`), 'new 2');
+  assert.match(f.calls(), /pr create --base main /);
   assert.match(f.calls(), /workflow run ci\.yml/);
 });
 
@@ -83,4 +84,9 @@ test("a retry stops and keeps the branch when a person has committed to it", (t)
   assert.match(retry.stdout, /::error::.*commit that is not the bot's/);
   assert.equal(f.remote()[0], edited);
   assert.equal(f.calls(), calls);
+});
+
+test('the workflow always starts from the newest main', () => {
+  const workflow = fs.readFileSync(new URL('../.github/workflows/update-skills.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /uses: actions\/checkout@.*\n +with:\n +ref: main\n +fetch-depth: 0\n/);
 });

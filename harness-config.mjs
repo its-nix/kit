@@ -149,7 +149,7 @@ export function renderHarnessConfig(agent, current, plugin, prefix, {
       // `opencode plugin add` leaves the old commit listed, so keep one entry, in its place and with its options.
       const move = (entry) => (typeof entry === 'string' ? spec : { ...entry, [entry.package ? 'package' : 'name']: spec });
       config.plugins = listed.length
-        ? plugins.filter((entry) => !listed.includes(entry) || entry === listed[0]).map((entry) => (entry === listed[0] ? move(entry) : entry))
+        ? plugins.flatMap((entry, index) => (!listed.includes(entry) ? [entry] : index === plugins.indexOf(listed[0]) ? [move(entry)] : []))
         : [...plugins, spec];
       const wanted = [
         ...permissions.filter((entry) => !(entry?.action === 'skill' && isPluginSkill(entry.resource))),

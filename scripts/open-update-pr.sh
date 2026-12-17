@@ -32,7 +32,7 @@ pr="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number')
 if [ -n "$pr" ]; then
   gh pr edit "$pr" --body-file "$REPORT"
 else
-  pr="$(gh pr create --head "$branch" --title "Move skill pins forward" --body-file "$REPORT")"
+  pr="$(gh pr create --base main --head "$branch" --title "Move skill pins forward" --body-file "$REPORT")"
 fi
 # GitHub runs nothing for a pull request that a workflow opens, so start the required checks here.
 gh workflow run ci.yml --ref "$branch"

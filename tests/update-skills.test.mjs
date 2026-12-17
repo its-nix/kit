@@ -329,3 +329,34 @@ test('pinMarketplace moves only the commit', () => {
   assert.equal(pinMarketplace(text, 'b'.repeat(40)), text.replace('a'.repeat(40), 'b'.repeat(40)));
   assert.throws(() => pinMarketplace('{}', 'b'.repeat(40)), /exactly one/);
 });
+
+test('checkPins reads a base that still has the old observed key and checks the plugin in full', async (t) => {
+  const { repo, resolveUrl } = upstreams(t);
+  const ref = repo('obra/superpowers').commit({ 'skills/brainstorming/SKILL.md': doc('brainstorming'), 'skills/surprise/SKILL.md': doc('surprise') });
+  const { ref: observed, ...rest } = plugin(ref);
+  const { errors } = await checkPins([plugin(ref)], [{ ...rest, observed }], { resolveUrl });
+  assert.deepEqual(errors, [`surprise is in obra/superpowers at ${ref} but not in sources.json`]);
+});
+
+test('an upstream that cannot be read keeps its pin and does not stop the others', async (t) => {
+  const { repo, resolveUrl } = upstreams(t);
+  const acme = repo('acme/skills');
+  const ref = acme.commit({ 'skills/alpha/SKILL.md': doc('alpha') });
+  const head = acme.commit({ 'skills/alpha/SKILL.md': doc('alpha', 'Better.') });
+  const gone = { repo: 'gone/away', ref: 'a'.repeat(40), skills: ['other'] };
+  const result = await updateSources([gone, { repo: 'acme/skills', ref, skills: ['alpha'] }], { resolveUrl });
+  assert.deepEqual(result.sources[0], gone);
+  assert.equal(result.sources[1].ref, head);
+  assert.equal(result.flagged, true);
+  assert.ok(result.report.some((line) => line.startsWith('gone/away could not be checked: ')), result.report.join('\n'));
+});
+
+test('the report holds what the scan finds in a new upstream skill', async (t) => {
+  const { repo, resolveUrl } = upstreams(t);
+  const superpowers = repo('obra/superpowers');
+  const ref = superpowers.commit({ 'skills/brainstorming/SKILL.md': doc('brainstorming') });
+  superpowers.commit({ 'skills/zz-new/SKILL.md': doc('other-name'), 'skills/zz-new/run.sh': 'echo hi\n' });
+  const { report } = await updateSources([plugin(ref)], { resolveUrl });
+  assert.ok(report.includes('zz-new/run.sh: new non-Markdown file'), report.join('\n'));
+  assert.ok(report.some((line) => /zz-new\/SKILL\.md: frontmatter name other-name/.test(line)), report.join('\n'));
+});

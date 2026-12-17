@@ -192,6 +192,7 @@ test('opencode: one entry moves to the approved commit and keeps its place and o
   const repo = 'superpowers@git+https://github.com/obra/superpowers.git'; const spec = `${repo}#${'a'.repeat(40)}`;
   const plugins = (list) => JSON.parse(render('opencode', JSON.stringify({ plugins: list })).text).plugins;
   assert.deepEqual(plugins([repo, 'other']), [spec, 'other']);
+  assert.deepEqual(plugins([spec, 'other', spec]), [spec, 'other']);
   // `opencode plugin add` appends the new commit next to the old one.
   assert.deepEqual(plugins([{ package: `${repo}#v7.1.0`, options: { a: 1 } }, 'other', spec]), [{ package: spec, options: { a: 1 } }, 'other']);
 });

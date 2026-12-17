@@ -38,7 +38,7 @@ const expected = {
     ],
     [],
   ],
-  codex: [codex, codex, codex],
+  codex: [codex, codex, []],
   opencode: [[opencodeAdd], [opencodeAdd], []],
   hermes: [
     [['hermes', '-p', 'default', 'plugins', 'install', 'obra/superpowers', '--ref', ref, '--enable']],

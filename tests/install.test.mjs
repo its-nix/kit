@@ -1703,6 +1703,57 @@ test('--plugins moves the AGY clone to the approved commit and leaves it alone o
   assert.doesNotMatch(run().stdout, /^run:/m);
 });
 
+test('--plugins stops when a skill in the AGY clone was edited', (t) => {
+  const f = pluginFixture(t);
+  const vendor = path.join(f.prefix, '.gemini/config/vendor/superpowers');
+  setPluginRef(f, checkout(vendor, 'https://github.com/obra/superpowers'));
+  fs.mkdirSync(path.join(vendor, 'skills/mine'), { recursive: true });
+  fs.writeFileSync(path.join(vendor, 'skills/mine/SKILL.md'), 'my edit');
+  const result = f.run(['--plugins', '--agent', 'agy', '--prefix', f.prefix]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /has local changes in skills\/: .*skills\/mine\/SKILL\.md/);
+});
+
+test('--plugins leaves Codex alone when the approved commit is installed and on', (t) => {
+  const f = pluginFixture(t);
+  setPluginRef(f, checkout(path.join(f.prefix, '.codex/plugins/cache/nixkit/superpowers/7.1.0'), 'https://github.com/obra/superpowers'));
+  const run = (enabled) => {
+    f.mock('codex', { body: `process.stdout.write(JSON.stringify({installed:[{pluginId:'superpowers@nixkit',version:'7.1.0',enabled:${enabled}}]}));\n` });
+    const result = f.run(['--plugins', '--agent', 'codex', '--prefix', f.prefix]);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  assert.doesNotMatch(run(true), /^run:/m);
+  assert.match(run(false), /^run: codex plugin add superpowers@nixkit$/m);
+});
+
+test('--plugins puts the earlier plugin back when its replacement fails to install', (t) => {
+  const remove = (folder, file, outer, key) => `if (process.argv.includes('uninstall')) {
+    fs.rmSync(${JSON.stringify(folder)}, { recursive: true });
+    const json = JSON.parse(fs.readFileSync(${JSON.stringify(file)}, 'utf8')); delete json.${outer}['${key}']; json.added = 1;
+    fs.writeFileSync(${JSON.stringify(file)}, JSON.stringify(json));
+  }
+  if (process.argv.includes('install')) process.exit(42);\n`;
+  for (const agent of ['grok', 'claude-code']) {
+    const f = pluginFixture(t);
+    const grok = agent === 'grok';
+    const folder = path.join(f.prefix, grok ? '.grok/installed-plugins/superpowers-5993746a' : '.claude/plugins/cache/nixkit/superpowers/7.0.0');
+    const file = path.join(f.prefix, grok ? '.grok/installed-plugins/registry.json' : '.claude/plugins/installed_plugins.json');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, 'README.md'), 'earlier');
+    const record = grok ? grokRegistry('https://github.com/obra/superpowers')
+      : JSON.stringify({ plugins: { 'superpowers@nixkit': [{ scope: 'user', gitCommitSha: 'b'.repeat(40), installPath: folder }] } });
+    fs.writeFileSync(file, record);
+    f.mock(grok ? 'grok' : 'claude', { body: remove(folder, file, grok ? 'repos' : 'plugins', grok ? 'superpowers-5993746a' : 'superpowers@nixkit') });
+    const result = f.run(['--plugins', '--apply', '--agent', agent, '--prefix', f.prefix]);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /put the earlier Superpowers back/);
+    assert.equal(fs.readFileSync(path.join(folder, 'README.md'), 'utf8'), 'earlier');
+    // Only NixKit's entry goes back; a change that was made meanwhile stays.
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { ...JSON.parse(record), added: 1 });
+  }
+});
+
 test('--plugins never moves an installed Hermes plugin past its security scan', (t) => {
   const f = pluginFixture(t);
   const head = checkout(path.join(f.prefix, 'plugins/superpowers'), 'https://github.com/obra/superpowers');

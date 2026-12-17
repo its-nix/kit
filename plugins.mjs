@@ -6,7 +6,7 @@ const NIXKIT = 'its-nix/kit';
 // Returns the argv lists that bring one agent to the approved commit, `ref`. `commit` is what it has now:
 // null when the plugin is not installed, and '' when it is turned off or its commit is unknown.
 // Claude Code and Codex read the commit from NixKit's marketplace, which holds the same one.
-// Codex's commands can always run again, so they don't depend on what is installed. Pi has no plugin support.
+// Codex's commands install and move alike. Pi has no plugin support.
 export function pluginCommands(agent, { plugin, ref }, { commit, prefix }) {
   const name = plugin.split('/').pop();
   const url = `https://github.com/${plugin}`;
@@ -34,7 +34,7 @@ export function pluginCommands(agent, { plugin, ref }, { commit, prefix }) {
         claudeInstall,
       ],
     },
-    codex: { install: codex, move: codex, keep: codex },
+    codex: { install: codex, move: codex },
     opencode: { install: [['opencode', 'plugin', 'add', opencodeSpec({ plugin, ref })]], move: [['opencode', 'plugin', 'add', opencodeSpec({ plugin, ref })]] },
     hermes: { install: [[...hermesInstall, '--enable']], keep: [[...hermes, 'plugins', 'enable', name]] },
     grok: {

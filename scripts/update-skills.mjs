@@ -213,11 +213,23 @@ function updatePlugin(plugin, copied, resolveUrl, report) {
       plugin.skills.push(name);
       plugin.disabled.push(name);
       report.push(`new upstream skill ${name} is turned off; before merging, name it in AGENTS.md as not to be used`);
+      compareSkill(directory, name, plugin.plugin, null, skillTree(afterFiles, afterFolders.get(name)), report);
     }
     report.push(`${plugin.plugin} moves from ${plugin.ref} to ${head}`, compareLink(plugin.plugin, plugin.ref, head));
     plugin.ref = head;
     return flagged;
   });
+}
+
+// One upstream that cannot be read keeps its pin and is reported, so the others still move.
+function attempt(entry, repo, update, report) {
+  const before = structuredClone(entry);
+  try { return update(); }
+  catch (error) {
+    Object.assign(entry, before);
+    report.push(`${repo} could not be checked: ${error.message.split('\n')[0]}`);
+    return true;
+  }
 }
 
 export async function updateSources(sources, { resolveUrl }) {
@@ -227,23 +239,20 @@ export async function updateSources(sources, { resolveUrl }) {
   let flagged = false;
   for (const entry of copies) {
     if (!Object.hasOwn(entry, 'repo') || entry.repo === reviewedSnapshotRepo) continue;
-    flagged = updateCopy(entry, resolveUrl, report) || flagged;
+    flagged = attempt(entry, entry.repo, () => updateCopy(entry, resolveUrl, report), report) || flagged;
   }
   const copied = new Set(copies.flatMap((entry) => entry.skills));
-  if (plugin) flagged = updatePlugin(plugin, copied, resolveUrl, report) || flagged;
+  if (plugin) flagged = attempt(plugin, plugin.plugin, () => updatePlugin(plugin, copied, resolveUrl, report), report) || flagged;
   return { sources: updated, report, flagged };
 }
 
 // Checks every pin that differs from the base catalog at the exact commit it names. Errors block a
 // merge; the report holds the same findings that the daily update gives a reviewer.
 export async function checkPins(sources, base, { resolveUrl }) {
-  const pins = (catalog) => {
-    const { copies, plugin } = validateSources(structuredClone(catalog));
-    return [
-      ...copies.filter((entry) => Object.hasOwn(entry, 'repo') && entry.repo !== reviewedSnapshotRepo),
-      ...(plugin ? [{ repo: plugin.plugin, ref: plugin.ref, skills: plugin.skills, plugin: true }] : []),
-    ];
-  };
+  validateSources(structuredClone(sources));
+  // The base may follow an older format. An entry without a `ref` there counts as new, so it is checked in full.
+  const pins = (catalog) => catalog.filter((entry) => entry.ref && entry.repo !== reviewedSnapshotRepo)
+    .map((entry) => (entry.plugin ? { repo: entry.plugin, ref: entry.ref, skills: entry.skills, plugin: true } : entry));
   const basePins = pins(base);
   const report = [];
   const errors = [];
