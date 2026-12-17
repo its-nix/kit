@@ -1931,7 +1931,7 @@ test('--plugins keeps old AGY links in a folder that Claude Code shares, in eith
     });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(fs.readlinkSync(link), f.cached);
-    assert.match(result.stderr, /remove it once AGY lists this skill/);
+    assert.match(result.stderr, /remove it once both AGY's command line and its app list this skill/);
   }
 });
 
@@ -2081,7 +2081,7 @@ test('--plugins keeps old AGY links', (t) => {
   const result = f.echo(['--plugins', '--apply', '--agent', 'agy', '--prefix', f.prefix]);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(fs.readlinkSync(link), f.cached);
-  assert.ok(result.stderr.includes(`kept ${link}: remove it once AGY lists this skill from vendor/superpowers\n`), result.stderr);
+  assert.ok(result.stderr.includes(`kept ${link}: remove it once both AGY's command line and its app list this skill from vendor/superpowers\n`), result.stderr);
 });
 
 test('--plugins ignores a damaged copy lock that it does not need', (t) => {
@@ -2420,7 +2420,7 @@ test('--plugins names the skills to turn off by hand when a config has its own s
 });
 
 test('--plugins keeps shared links when CLAUDE_CONFIG_DIR is the shared folder, in any spelling', (t) => {
-  for (const [folder, reason] of [['.agents', /still used by codex, opencode, pi, grok\n/], ['.gemini/config', /once AGY lists this skill/]]) {
+  for (const [folder, reason] of [['.agents', /still used by codex, opencode, pi, grok\n/], ['.gemini/config', /once both AGY's command line and its app list this skill/]]) {
     for (const name of [folder, folder.toUpperCase()]) {
       const f = pluginFixture(t);
       const link = f.linkRetired(`${folder}/skills`);
