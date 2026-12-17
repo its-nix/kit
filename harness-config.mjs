@@ -100,9 +100,8 @@ function managedBlock(file, current, { agent, conflicts, names, lines }) {
 // OpenCode plugin entries are a package string or an object naming the package.
 const opencodePluginName = (entry) => (typeof entry === 'string' ? entry : entry?.package ?? entry?.name);
 
-export const opencodeSpec = (repo) => `${repo.split('/').pop()}@git+https://github.com/${repo}.git`;
-// The plugin from its own repository, following its newest commit. A pinned version would never update.
-export const isOpencodePlugin = (entry, repo) => opencodePluginName(entry) === opencodeSpec(repo);
+export const opencodeSpec = ({ plugin, ref }) => `${plugin.split('/').pop()}@git+https://github.com/${plugin}.git#${ref}`;
+export const isOpencodePlugin = (entry, plugin) => opencodePluginName(entry) === opencodeSpec(plugin);
 
 const quoted = (names) => names.map((name) => JSON.stringify(name)).join(', ');
 
@@ -145,8 +144,13 @@ export function renderHarnessConfig(agent, current, plugin, prefix, {
       const plugins = arrayAt(file, config.plugins ?? [], 'plugins');
       const permissions = arrayAt(file, config.permissions ?? [], 'permissions');
       const listed = plugins.filter((entry) => String(opencodePluginName(entry) ?? '').split('@')[0] === short);
-      if (!listed.every((entry) => isOpencodePlugin(entry, plugin.plugin))) fail(file, `plugins lists another ${short} plugin or a pinned version; replace it with ${opencodeSpec(plugin.plugin)} by hand.`);
-      config.plugins = listed.length ? plugins : [...plugins, opencodeSpec(plugin.plugin)];
+      const spec = opencodeSpec(plugin);
+      if (!listed.every((entry) => opencodePluginName(entry).split('#')[0] === spec.split('#')[0])) fail(file, `plugins lists another ${short} plugin; replace it with ${spec} by hand.`);
+      // `opencode plugin add` leaves the old commit listed, so keep one entry, in its place and with its options.
+      const move = (entry) => (typeof entry === 'string' ? spec : { ...entry, [entry.package ? 'package' : 'name']: spec });
+      config.plugins = listed.length
+        ? plugins.flatMap((entry, index) => (!listed.includes(entry) ? [entry] : index === plugins.indexOf(listed[0]) ? [move(entry)] : []))
+        : [...plugins, spec];
       const wanted = [
         ...permissions.filter((entry) => !(entry?.action === 'skill' && isPluginSkill(entry.resource))),
         ...plugin.disabled.map((name) => ({ action: 'skill', resource: name, effect: 'deny' })),

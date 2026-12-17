@@ -6,7 +6,7 @@ const plugin = {
   plugin: 'obra/superpowers',
   skills: ['brainstorming', 'writing-skills', 'using-superpowers'],
   disabled: ['writing-skills'],
-  observed: 'a'.repeat(40),
+  ref: 'a'.repeat(40),
 };
 const prefix = '/home/test';
 const render = (agent, current = null, entry = plugin) => renderHarnessConfig(agent, current, entry, prefix);
@@ -26,7 +26,7 @@ const cases = {
   opencode: {
     file: `${prefix}/.config/opencode/opencode.json`,
     absent: `${JSON.stringify({
-      plugins: ['superpowers@git+https://github.com/obra/superpowers.git'],
+      plugins: ['superpowers@git+https://github.com/obra/superpowers.git#' + 'a'.repeat(40)],
       permissions: [{ action: 'skill', resource: 'writing-skills', effect: 'deny' }],
     }, null, 2)}\n`,
     unrelated: `${JSON.stringify({ theme: 'dark' }, null, 2)}\n`,
@@ -129,7 +129,7 @@ test('claude-code: writes settings into the given Claude config dir', () => {
 });
 
 test('opencode: an object plugin entry counts as listed', () => {
-  const entry = { package: 'superpowers@git+https://github.com/obra/superpowers.git' };
+  const entry = { package: 'superpowers@git+https://github.com/obra/superpowers.git#' + 'a'.repeat(40) };
   assert.deepEqual(JSON.parse(render('opencode', JSON.stringify({ plugins: [entry] })).text).plugins, [entry]);
 });
 
@@ -186,8 +186,15 @@ test('opencode: refuses another package under the same plugin name', () => {
   for (const entry of ['superpowers@1.2.3', 'superpowers', { package: 'superpowers@git+https://github.com/else/superpowers.git' }]) {
     assert.throws(() => render('opencode', JSON.stringify({ plugins: [entry] })), /another superpowers plugin/);
   }
-  // A pinned version would never follow upstream.
-  assert.throws(() => render('opencode', JSON.stringify({ plugins: ['superpowers@git+https://github.com/obra/superpowers.git#v7.1.0'] })), /pinned version/);
+});
+
+test('opencode: one entry moves to the approved commit and keeps its place and options', () => {
+  const repo = 'superpowers@git+https://github.com/obra/superpowers.git'; const spec = `${repo}#${'a'.repeat(40)}`;
+  const plugins = (list) => JSON.parse(render('opencode', JSON.stringify({ plugins: list })).text).plugins;
+  assert.deepEqual(plugins([repo, 'other']), [spec, 'other']);
+  assert.deepEqual(plugins([spec, 'other', spec]), [spec, 'other']);
+  // `opencode plugin add` appends the new commit next to the old one.
+  assert.deepEqual(plugins([{ package: `${repo}#v7.1.0`, options: { a: 1 } }, 'other', spec]), [{ package: spec, options: { a: 1 } }, 'other']);
 });
 
 // Settings of the user's own that a NixKit block would clash with, or that cannot be read safely here.
@@ -273,7 +280,7 @@ test('nothing turned off leaves every config as it is, apart from what loads the
   }
   assert.equal(render('grok', render('grok', cases.grok.unrelated).text, empty).text, cases.grok.unrelated);
   assert.deepEqual(JSON.parse(render('agy', null, empty).text), [{ path: 'vendor/superpowers/skills', exclude: [] }]);
-  assert.deepEqual(JSON.parse(render('opencode', null, empty).text), { plugins: ['superpowers@git+https://github.com/obra/superpowers.git'] });
+  assert.deepEqual(JSON.parse(render('opencode', null, empty).text), { plugins: ['superpowers@git+https://github.com/obra/superpowers.git#' + 'a'.repeat(40)] });
 });
 
 test('a JSON config that already says the right thing keeps its own formatting', () => {

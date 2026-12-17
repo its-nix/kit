@@ -1,0 +1,41 @@
+name: Update skills
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: update-skills
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: Move skill pins forward
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Set up Node.js
+        uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b # v4.0.3
+        with:
+          node-version: 24.22.1
+      - name: Check upstream skills
+        id: update
+        run: |
+          node scripts/update-skills.mjs
+          cat "$RUNNER_TEMP/update-report.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Open a pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLAGGED: ${{ steps.update.outputs.flagged }}
+          REPORT: ${{ runner.temp }}/update-report.md
+        run: bash scripts/open-update-pr.sh
