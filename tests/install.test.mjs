@@ -2006,6 +2006,23 @@ test('a moved pin never replaces a cached skill that was edited', (t) => {
   assert.deepEqual(f.commands(), []);
 });
 
+test('a skill that now comes from another repository is not replaced by itself', (t) => {
+  const f = movedPinFixture(t);
+  const sources = path.join(f.root, 'sources.json');
+  fs.writeFileSync(sources, fs.readFileSync(sources, 'utf8').replace('example/skills', 'other/skills'));
+  const result = f.run(f.args);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /sample-skill now comes from other\/skills instead of example\/skills/);
+  assert.equal(fs.readFileSync(f.document, 'utf8'), f.oldText);
+  assert.equal(f.lockText(), f.oldLock);
+  assert.deepEqual(f.commands(), []);
+  // The message's own advice works.
+  fs.renameSync(f.skill, path.join(f.base, 'aside'));
+  const moved = f.run(f.args);
+  assert.equal(moved.status, 0, moved.stderr);
+  assert.equal(JSON.parse(f.lockText()).skills['sample-skill'].repo, 'other/skills');
+});
+
 test('a moved pin needs the network, and a failed fetch keeps the old skill', (t) => {
   const f = movedPinFixture(t);
   const offline = f.run([...f.args, '--offline']);
@@ -2224,13 +2241,19 @@ test('--plugins names the skills to turn off by hand when a config has its own s
   assert.ok(result.stderr.includes(`${config} has its own skills settings. Turn these off there by hand: writing-plans, superpowers:writing-plans\n`), result.stderr);
 });
 
-test('--plugins keeps shared links when CLAUDE_CONFIG_DIR is the shared folder', (t) => {
-  const f = pluginFixture(t);
-  const link = f.linkRetired();
-  const result = f.echo(['--plugins', '--apply', '--agent', 'claude-code'], { HOME: f.prefix, CLAUDE_CONFIG_DIR: path.join(f.prefix, '.agents') });
-  assert.equal(result.status, 0, result.stderr);
-  assert.ok(result.stderr.includes(`kept ${link}: still used by codex, opencode, pi, grok\n`), result.stderr);
-  assert.equal(fs.readlinkSync(link), f.cached);
+test('--plugins keeps shared links when CLAUDE_CONFIG_DIR is the shared folder, in any spelling', (t) => {
+  for (const [folder, reason] of [['.agents', /still used by codex, opencode, pi, grok\n/], ['.gemini/config', /once AGY lists this skill/]]) {
+    for (const name of [folder, folder.toUpperCase()]) {
+      const f = pluginFixture(t);
+      const link = f.linkRetired(`${folder}/skills`);
+      const configured = path.join(f.prefix, name);
+      if (!fs.existsSync(configured)) continue; // This disk tells upper and lower case apart.
+      const result = f.echo(['--plugins', '--apply', '--agent', 'claude-code'], { HOME: f.prefix, CLAUDE_CONFIG_DIR: configured });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stderr, reason);
+      assert.equal(fs.readlinkSync(link), f.cached);
+    }
+  }
 });
 
 test('--plugins does not overwrite a config edited while it runs', (t) => {

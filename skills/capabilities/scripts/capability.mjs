@@ -101,7 +101,7 @@ function install(ids) {
   if (withStatus('venture').length) console.log(`# Running in a venture repository, reuse its cited files: ${withStatus('venture').join(', ')}`);
   if (skills.length) console.log('# From the NixKit checkout. This previews; add --apply to install.');
   if (copied.length) console.log(`./install.sh --skills ${copied.map((skill) => `--skill ${skill}`).join(' ')}`);
-  if (bundled.length) console.log(`# From the Superpowers plugin: ${bundled.join(', ')}\n./install.sh --plugins`);
+  if (bundled.length) console.log(`# From the Superpowers plugin: ${bundled.join(', ')}; name each agent you have with --agent, such as --agent codex\n./install.sh --plugins`);
   if (toolLines.length) {
     console.log('# Tools in capability order, so a scaffold comes before what it hosts. Each line stands alone:');
     console.log('# review it and run it where it belongs (project, machine or server); do not run this block as one script.');

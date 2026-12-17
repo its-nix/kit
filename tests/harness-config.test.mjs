@@ -231,6 +231,7 @@ const own = {
     'an alias key': 'skill_key: &key skills\n*key : {disabled: [mine]}\n',
     'a merged mapping': 'model: gpt-5\n<<: {skills: {disabled: [mine]}}\n',
     'plain text': 'text\n',
+    'a line break only YAML sees': 'model: test\u0085skills: {disabled: [mine]}\n',
   },
 };
 for (const [agent, inputs] of Object.entries(own)) {

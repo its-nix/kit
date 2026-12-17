@@ -445,6 +445,8 @@ function outdatedSkills(names, sourceBySkill, skillsRoot, lock) {
     const entry = lock?.skills[name];
     if (!entry || sameProvenance(entry, sourceBySkill.get(name))) return false;
     const directory = path.join(skillsRoot, name);
+    const { repo } = sourceBySkill.get(name);
+    if (repo !== entry.repo) fail(`Provenance mismatch: ${name} now comes from ${repo} instead of ${entry.repo}. Review it, move ${directory} aside and rerun.`);
     validateSkillTree(directory, name);
     if (directoryHash(directory) !== entry.sha256) fail(`Content hash mismatch for ${name}: its source moved, but the cached skill was edited. Move ${directory} aside and rerun.`);
     return true;
@@ -1043,7 +1045,11 @@ function claudeDirectory() {
   if (options.prefixExplicit || !configured) return path.join(options.prefix, '.claude');
   const home = path.resolve(os.homedir());
   // The prefix is the canonical home, so map the directory onto it.
-  return path.join(options.prefix, path.relative(home, path.resolve(configured)));
+  const directory = path.join(options.prefix, path.relative(home, path.resolve(configured)));
+  // On a disk that ignores case, another spelling can name a folder that other agents read.
+  const found = lstat(directory);
+  const shared = ['.agents', '.gemini/config'].map((name) => path.join(options.prefix, name));
+  return shared.find((name) => found && lstat(name)?.ino === found.ino && lstat(name).dev === found.dev) ?? directory;
 }
 
 function checkClaudeDirectory() {
