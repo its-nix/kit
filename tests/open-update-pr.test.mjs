@@ -22,7 +22,7 @@ function fixture(t) {
   fs.mkdirSync(path.join(base, 'bin'));
   fs.mkdirSync(work);
   // Records each call, and the pull request text it would send.
-  fs.writeFileSync(path.join(base, 'bin/gh'), '#!/bin/sh\necho "$*" >> "$CALLS"\nfor last; do :; done\n[ -f "$last" ] && cat "$last" >> "$CALLS"\nexit 0\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(base, 'bin/gh'), '#!/bin/sh\necho "$*" >> "$CALLS"\n[ "$1 $2" = "pr list" ] && grep -q "^pr create" "$CALLS" && echo 7\nfor last; do :; done\n[ -f "$last" ] && cat "$last" >> "$CALLS"\nexit 0\n', { mode: 0o755 });
   fs.writeFileSync(env.REPORT, 'report\n');
   fs.writeFileSync(env.CALLS, '');
   git('init', '-q', '--bare', '../origin.git');
@@ -63,7 +63,9 @@ test('a retry on the same day replaces the branch while only the bot has committ
   assert.match(f.calls(), /pr create --base main /);
   // GitHub does not count a run that the job starts, so a person approves the one GitHub prepares.
   assert.doesNotMatch(f.calls(), /workflow run/);
-  assert.match(f.calls(), /^report\n\nBefore merging: .*approve.*tests/m);
+  const text = /^report\n\nBefore merging: .*approve.*tests/m;
+  assert.match(f.calls(), text);
+  assert.match(f.calls().split('pr edit 7 --body-file')[1], text);
 });
 
 test('a retry after that day\'s branch was merged starts again', (t) => {
@@ -111,4 +113,12 @@ test('a flagged run fails and shows the report when no pin moved', (t) => {
 test('the workflow always starts from the newest main', () => {
   const workflow = fs.readFileSync(new URL('../.github/workflows/update-skills.yml', import.meta.url), 'utf8');
   assert.match(workflow, /uses: actions\/checkout@.*\n +with:\n +ref: main\n +fetch-depth: 0\n/);
+});
+
+test('the workflows hold only the triggers and permissions they need', () => {
+  const read = (name) => fs.readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8');
+  const ci = read('ci.yml');
+  assert.match(ci, /^on:\n  push:\n  pull_request:\n\npermissions:\n  contents: read\n\n/m);
+  assert.ok(ci.includes("if: github.event_name == 'pull_request' && runner.os == 'Linux'\n        run: node scripts/update-skills.mjs --check \"origin/${GITHUB_BASE_REF}\"\n"));
+  assert.match(read('update-skills.yml'), /^permissions:\n  contents: write\n  pull-requests: write\n\n/m);
 });
