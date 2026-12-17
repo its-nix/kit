@@ -176,12 +176,15 @@ export function renderHarnessConfig(agent, current, plugin, prefix, {
     },
     agy: () => {
       const file = `${prefix}/.gemini/config/skills.json`;
-      const entries = arrayAt(file, parseJson(file, current, []), 'skills');
+      const parsed = parseJson(file, current, {});
+      // An earlier NixKit wrote the entries as a bare list, and AGY rejects that whole file.
+      const config = Array.isArray(parsed) ? { entries: parsed } : objectAt(file, parsed, 'skills.json');
+      const entries = arrayAt(file, config.entries ?? [], 'entries');
       const entry = { path: `vendor/${short}/skills`, exclude: plugin.disabled };
       const index = entries.findIndex((item) => item?.path === entry.path);
       if (index === -1) entries.push(entry);
       else entries[index] = entry;
-      return jsonResult(file, current, entries);
+      return jsonResult(file, current, { ...config, entries });
     },
   };
   return renderers[agent]?.() ?? null;
