@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const repository = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const skillsDirectory = path.join(repository, 'skills');
 const manifest = JSON.parse(fs.readFileSync(path.join(skillsDirectory, 'snapshots.json'), 'utf8'));
-const sources = JSON.parse(fs.readFileSync(path.join(repository, 'sources.json'), 'utf8'));
+const sources = JSON.parse(fs.readFileSync(process.env.NIXKIT_TEST_SOURCES ?? path.join(repository, 'sources.json'), 'utf8'));
 const baselinePath = path.join(repository, 'tests', 'fixtures', 'sources-origin-main.json');
 const baselineBytes = fs.readFileSync(baselinePath);
 const baselineSources = JSON.parse(baselineBytes);
@@ -29,18 +29,26 @@ const upstreamPaths = new Map([
   ['writing-for-agents', 'skills/productivity/writing-for-agents'],
 ]);
 const capabilityProviders = [
-  { repo: 'vercel/next-forge', ref: 'f189de79ceef7c1ef69f61f12e272f99b4cdb699', path: 'skills', skills: ['next-forge'] },
-  { repo: 'sveltejs/ai-tools', ref: '5c3ad9bac30f332e3e539d0a36a2c7822c44def2', path: 'tools/skills', skills: ['svelte-core-bestpractices'] },
-  { repo: 'supabase/agent-skills', ref: 'c9be0e931b7930f7d02126d04774d904c381e7d7', path: 'skills', skills: ['supabase-postgres-best-practices'] },
-  { repo: 'resend/resend-skills', ref: '7135798c12daeed1ac05b0f3be6377188b2f24bd', path: 'skills', skills: ['email-best-practices'] },
-  { repo: 'huntabyte/shadcn-svelte', ref: '7da90a37d6d55912dac175b6eac988e6830f0136', path: 'skills', skills: ['shadcn-svelte'] },
-  { repo: 'docker/skills', ref: 'ce4693b88722334625780ca8e9d54201b2d96f6d', path: 'skills', skills: ['docker-build-strategies', 'docker-compose-patterns'] },
-  { repo: 'alirezarezvani/claude-skills', ref: '40b19f35dbeb989f87fae219f700cbc7af635a61', path: 'research-ops/skills', skills: ['market-research'] },
-  { repo: 'microsoft/playwright-cli', ref: 'bca79d3697a752a0b7fbfaeb09bcff18b9dab0a2', path: 'skills', skills: ['playwright-cli'] },
-  { repo: 'getsentry/agent-plugin', ref: 'a6b5dffbe228a87593c4678864f1c6e5a2bef085', path: 'skills', skills: ['sentry-instrument'] },
-  { repo: 'ollygarden/opentelemetry-agent-skills', ref: '1d1d154e5e27ef43fb5d1027e330aa2d699c162a', path: 'skills', skills: ['otel-js'] },
-  { repo: 'trailofbits/skills', ref: '149d7b21f4067765b82e67029730b42d228ef4b4', path: 'plugins/static-analysis/skills', skills: ['semgrep'] },
+  { repo: 'vercel/next-forge', path: 'skills', skills: ['next-forge'] },
+  { repo: 'sveltejs/ai-tools', path: 'tools/skills', skills: ['svelte-core-bestpractices'] },
+  { repo: 'supabase/agent-skills', path: 'skills', skills: ['supabase-postgres-best-practices'] },
+  { repo: 'resend/resend-skills', path: 'skills', skills: ['email-best-practices'] },
+  { repo: 'huntabyte/shadcn-svelte', path: 'skills', skills: ['shadcn-svelte'] },
+  { repo: 'docker/skills', path: 'skills', skills: ['docker-build-strategies', 'docker-compose-patterns'] },
+  { repo: 'alirezarezvani/claude-skills', path: 'research-ops/skills', skills: ['market-research'] },
+  { repo: 'microsoft/playwright-cli', path: 'skills', skills: ['playwright-cli'] },
+  { repo: 'getsentry/agent-plugin', path: 'skills', skills: ['sentry-instrument'] },
+  { repo: 'ollygarden/opentelemetry-agent-skills', path: 'skills', skills: ['otel-js'] },
+  { repo: 'trailofbits/skills', path: 'plugins/static-analysis/skills', skills: ['semgrep'] },
 ];
+
+// The daily job moves these pins, so tests check the selection and that each ref is a full commit.
+function withoutPins(entries) {
+  return entries.map(({ ref, ...entry }) => {
+    assert.match(ref, /^[a-f0-9]{40}$/, `${entry.repo} is pinned to a full commit`);
+    return entry;
+  });
+}
 
 function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
@@ -170,38 +178,31 @@ test('reviewed files and modes equal the immutable snapshot commit tree', () => 
   }
 });
 
-test('catalog expansion preserves pins and the selected debugging and TDD providers', () => {
+test('catalog expansion preserves the selection and the selected debugging and TDD providers', () => {
   assert.equal(sha256(baselineBytes), '8c465cac697c5dc90a37e3a75242bac2f178c8768d7181883a3b9d673670b656');
   const addedRepositories = new Set([
     'addyosmani/web-quality-skills', 'Baghlani/rtl-design', 'coreyhaines31/marketingskills',
     'Doist/todoist-cli', 'magnus919/agent-skills', 'NousResearch/hermes-agent', 'its-nix/os',
     'warpdotdev/common-skills', 'mengto/skills', 'benjitaylor/skills', 'Leonxlnx/cook',
-    'pasha1442/ASD-SDE-80-Karpathy', ...capabilityProviders.map(({ repo }) => repo),
+    'pasha1442/ASD-SDE-80-Karpathy', 'cursor/plugins', ...capabilityProviders.map(({ repo }) => repo),
   ]);
   const unchanged = sources.filter((source) => source.repo && source.repo !== 'its-nix/kit'
     && !['obra/superpowers', 'mattpocock/skills'].includes(source.repo) && !addedRepositories.has(source.repo));
   const baselineUnchanged = baselineSources.filter((source) => !['obra/superpowers', 'mattpocock/skills'].includes(source.repo));
-  assert.deepEqual(unchanged, baselineUnchanged);
+  assert.deepEqual(withoutPins(unchanged), withoutPins(baselineUnchanged));
   assert.equal(Object.keys(payloadMap(baselineSources)).length, 41);
 
-  const baselineSuperpowers = baselineSources.find((source) => source.repo === 'obra/superpowers');
-  const superpowers = sources.find((source) => source.repo === 'obra/superpowers');
-  assert.deepEqual(superpowers, {
-    ...baselineSuperpowers,
-    skills: [
-      ...baselineSuperpowers.skills.filter((name) => !['systematic-debugging', 'test-driven-development'].includes(name)),
-      'writing-skills',
-    ],
-  });
+  const plugin = sources.find((source) => source.plugin);
+  const copied = sources.filter((source) => !source.plugin).flatMap((source) => source.skills);
+  for (const name of ['systematic-debugging', 'test-driven-development']) {
+    assert.equal(plugin.skills.includes(name), true, `${name} comes from the plugin`);
+    assert.equal(copied.includes(name), false, `${name} is in no copy entry`);
+  }
+  assert.equal(sources.some((source) => source.repo === 'obra/superpowers'), false);
 
-  const hermesDevelopment = sources.find((source) => source.repo === 'NousResearch/hermes-agent'
-    && source.ref === '5141460529ad320140f9916be0b88ab1f0af563e');
-  assert.deepEqual(hermesDevelopment.skills, ['systematic-debugging', 'test-driven-development']);
-
-  const matt = sources.find((source) => source.repo === 'mattpocock/skills');
+  const [matt] = withoutPins(sources.filter((source) => source.repo === 'mattpocock/skills'));
   assert.deepEqual(matt, {
     repo: 'mattpocock/skills',
-    ref: '49dd158d1076134a641b33efb035946536778336',
     skills: [
       'setup-matt-pocock-skills', 'to-tickets', 'codebase-design', 'research', 'handoff',
       'prototype', 'improve-codebase-architecture',
@@ -210,12 +211,11 @@ test('catalog expansion preserves pins and the selected debugging and TDD provid
   });
 });
 
-test('web, product, and operations selections bind to exact providers and commits', () => {
+test('web, product, and operations selections bind to exact providers', () => {
   const selected = new Set(sources.flatMap((source) => source.skills));
   for (const name of [
     'performance', 'rtl-design', 'analytics', 'customer-research', 'todoist-cli',
     'technical-project-management', 'web-accessibility', 'social-media-content-calendar',
-    'systematic-debugging', 'test-driven-development',
   ]) assert.equal(selected.has(name), true, name);
   assert.equal(selected.has('accessibility'), false, 'use only the selected web-accessibility provider');
 
@@ -224,20 +224,17 @@ test('web, product, and operations selections bind to exact providers and commit
     'Doist/todoist-cli', 'magnus919/agent-skills', 'NousResearch/hermes-agent',
   ]);
   const additions = sources.filter((source) => repositories.has(source.repo));
-  assert.deepEqual(additions, [
+  assert.deepEqual(withoutPins(additions), [
     {
       repo: 'addyosmani/web-quality-skills',
-      ref: 'afa8da942115f2961fdbfa80807ea0b232ff6c00',
       skills: ['performance', 'core-web-vitals', 'best-practices', 'seo'],
     },
     {
       repo: 'Baghlani/rtl-design',
-      ref: 'b7c52294e2b72cab64264c56b6cb9bb53724658b',
       skills: ['rtl-design'],
     },
     {
       repo: 'coreyhaines31/marketingskills',
-      ref: 'e85f3cbc2e4a79bf33b2a12e9bdd9087d414735b',
       skills: [
         'analytics', 'customer-research', 'copywriting', 'content-strategy',
         'cro', 'onboarding', 'pricing', 'launch', 'product-marketing',
@@ -246,22 +243,14 @@ test('web, product, and operations selections bind to exact providers and commit
     },
     {
       repo: 'Doist/todoist-cli',
-      ref: '340d7b21b89d329d8cae4a6325450911998bdf70',
       skills: ['todoist-cli'],
     },
     {
       repo: 'magnus919/agent-skills',
-      ref: '7f446e60055b335dd26831371a027fa6b59da3e2',
       skills: ['technical-project-management', 'web-accessibility'],
     },
     {
       repo: 'NousResearch/hermes-agent',
-      ref: '5141460529ad320140f9916be0b88ab1f0af563e',
-      skills: ['systematic-debugging', 'test-driven-development'],
-    },
-    {
-      repo: 'NousResearch/hermes-agent',
-      ref: '0319e113c9602b86ffda350e931cb4b035e1d5d8',
       path: 'optional-skills/creative/social-media-content-calendar',
       skills: ['social-media-content-calendar'],
     },
@@ -338,9 +327,8 @@ test('the plugin exposes only the twelve canonical bundled skill names', () => {
 
 test('first-party knowledge source selects only two reviewed packages at one immutable path', () => {
   const knowledgeSources = sources.filter((source) => source.repo === 'its-nix/os');
-  assert.deepEqual(knowledgeSources, [{
+  assert.deepEqual(withoutPins(knowledgeSources), [{
     repo: 'its-nix/os',
-    ref: '1182c51c33ccb8a6c3b095bf551864fc5cb061c6',
     path: 'skills',
     skills: ['nix-knowledge', 'nix-document-design'],
   }]);
@@ -354,17 +342,15 @@ test('first-party knowledge source selects only two reviewed packages at one imm
 });
 
 test('specification and verification selections keep their pinned package paths', () => {
-  assert.deepEqual(sources.filter((source) =>
-    ['warpdotdev/common-skills', 'mengto/skills'].includes(source.repo)), [
+  assert.deepEqual(withoutPins(sources.filter((source) =>
+    ['warpdotdev/common-skills', 'mengto/skills'].includes(source.repo))), [
     {
       repo: 'warpdotdev/common-skills',
-      ref: '8792394ff1b655e0af451b8fabb68ef0cfcbd208',
       path: '.agents/skills',
       skills: ['write-product-spec', 'write-tech-spec'],
     },
     {
       repo: 'mengto/skills',
-      ref: '5ea1661a0e05d82b054553daaa6baf6d0233c33c',
       path: 'agent-skills/codex',
       skills: ['iterate-until-verified'],
     },
@@ -374,33 +360,30 @@ test('specification and verification selections keep their pinned package paths'
 });
 
 test('visual build skills use their complete pinned upstream trees', () => {
-  assert.deepEqual(sources.filter((source) =>
-    ['benjitaylor/skills', 'Leonxlnx/cook'].includes(source.repo)), [
+  assert.deepEqual(withoutPins(sources.filter((source) =>
+    ['benjitaylor/skills', 'Leonxlnx/cook'].includes(source.repo))), [
     {
       repo: 'benjitaylor/skills',
-      ref: '299140fafd08df55a9c234e610c3f64af3f45531',
       path: 'stageshow',
       skills: ['stageshow'],
     },
     {
       repo: 'Leonxlnx/cook',
-      ref: 'b23cac6fd9439dfddcab61b14808e7bf72549b46',
       skills: ['cook'],
     },
   ]);
 });
 
 test('STE explanation skill uses the reviewed upstream package', () => {
-  assert.deepEqual(sources.filter((source) => source.repo === 'pasha1442/ASD-SDE-80-Karpathy'), [{
+  assert.deepEqual(withoutPins(sources.filter((source) => source.repo === 'pasha1442/ASD-SDE-80-Karpathy')), [{
     repo: 'pasha1442/ASD-SDE-80-Karpathy',
-    ref: '0d8a1ab7da54ea5fc65e6b67379d589d36a0a7f9',
     path: 'skills',
     skills: ['ste-explain'],
   }]);
   assert.equal(sources.filter((source) => source.skills.includes('ste-explain')).length, 1);
 });
 
-test('one self source pins commit 1 and the catalog selects 99 globally unique names', () => {
+test('one self source pins commit 1 and the catalog selects 85 copied names that never overlap the plugin', () => {
   const localSources = sources.filter((source) => source.repo === 'its-nix/kit');
   assert.equal(localSources.length, 1);
   assert.equal(localSources[0].ref, snapshotCommit);
@@ -409,14 +392,17 @@ test('one self source pins commit 1 and the catalog selects 99 globally unique n
   const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repository, encoding: 'utf8' }).trim();
   assert.notEqual(localSources[0].ref, head, 'self source must pin snapshot commit 1, not commit 2/HEAD');
 
-  const selected = sources.flatMap((source) => source.skills);
-  assert.equal(selected.length, 99);
-  assert.equal(new Set(selected).size, 99, 'all 99 selected skill names must be globally unique');
+  const copied = sources.filter((source) => !source.plugin).flatMap((source) => source.skills);
+  assert.equal(copied.length, 85);
+  assert.equal(new Set(copied).size, 85, 'all 85 copied skill names must be globally unique');
+  const provided = sources.find((source) => source.plugin).skills;
+  assert.equal(new Set(provided).size, provided.length, 'plugin skill names are unique');
+  assert.deepEqual(provided.filter((name) => copied.includes(name)), [], 'copies and the plugin never overlap');
 });
 
-test('capability providers bind each product and quality skill to one exact vendor commit and path', () => {
+test('capability providers bind each product and quality skill to one exact vendor and path', () => {
   const repositories = new Set(capabilityProviders.map(({ repo }) => repo));
-  assert.deepEqual(sources.filter((source) => repositories.has(source.repo)), capabilityProviders);
+  assert.deepEqual(withoutPins(sources.filter((source) => repositories.has(source.repo))), capabilityProviders);
   for (const name of capabilityProviders.flatMap(({ skills }) => skills)) {
     assert.equal(sources.filter((source) => source.skills.includes(name)).length, 1, `${name} has one owner`);
   }

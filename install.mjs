@@ -5,6 +5,8 @@ import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { pluginCommands } from './plugins.mjs';
+import { isOpencodePlugin, renderHarnessConfig } from './harness-config.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const defaultAgents = ['codex', 'opencode', 'pi', 'claude-code', 'grok', 'agy'];
@@ -20,7 +22,7 @@ const reviewedSnapshotNames = [
   'to-spec', 'writing-for-agents', 'nix-idea-to-mvp',
 ];
 const options = {
-  apply: false, skills: false, tools: false,
+  apply: false, skills: false, plugins: false, tools: false,
   instructions: false, offline: false, prefix: os.homedir(), prefixExplicit: false,
   agents: [], selectedSkills: [],
 };
@@ -36,6 +38,7 @@ When no action is specified, --skills is selected.
 
   --skills          Fetch pinned upstream skills and install them for selected agents
   --skill NAME      Install one exact skill; repeat to select a subset (default: all)
+  --plugins         Install or update the Superpowers plugin and write skill-disable config for selected agents
   --tools           Install the selected CLIs using Homebrew, npm, and uv
   --instructions    Also link AGENTS.md into supported agents' user instructions
   --agent NAME      codex, opencode, pi, claude-code, grok, agy, hermes, or all; repeat as needed
@@ -46,11 +49,13 @@ When no action is specified, --skills is selected.
 
 Examples:
   ./install.sh
-  ./install.sh --apply --skills --agent hermes --skill writing-plans
+  ./install.sh --apply --skills --agent hermes --skill grilling
   ./install.sh --apply --skills --agent codex --agent opencode
   ./install.sh --apply --tools
+  ./install.sh --apply --plugins --agent codex
 
---prefix changes skill/instruction destinations only.
+--prefix changes skill, instruction and plugin config destinations only;
+plugin commands such as \`claude plugin install\` use each agent's own home.
 Existing conflicting files and links are never replaced.`);
 }
 
@@ -58,7 +63,7 @@ function parse(args) {
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
     if (arg === '--help' || arg === '-h') { help(); return false; }
-    if (['--apply', '--skills', '--tools', '--instructions', '--offline'].includes(arg)) {
+    if (['--apply', '--skills', '--plugins', '--tools', '--instructions', '--offline'].includes(arg)) {
       options[arg.slice(2)] = true;
     } else if (arg === '--agent' || arg === '--prefix' || arg === '--skill') {
       const value = args[++index];
@@ -70,7 +75,7 @@ function parse(args) {
       else fail(`Unknown agent: ${value}`);
     } else fail(`Unknown option: ${arg}`);
   }
-  if (!options.skills && !options.tools) options.skills = true;
+  if (!options.skills && !options.plugins && !options.tools) options.skills = true;
   options.agents = [...new Set(options.agents.length ? options.agents : defaultAgents)];
   const hasHermes = options.agents.includes('hermes');
   const hasNative = options.agents.some((agent) => agent !== 'hermes');
@@ -88,8 +93,11 @@ function available(command) {
 
 function run(command, args, cwd = root) {
   console.log(`  ${command} ${args.map((value) => JSON.stringify(value)).join(' ')}`);
-  if (!options.apply) return;
-  const result = spawnSync(command, args, { cwd, stdio: 'inherit', shell: false });
+  if (options.apply) execute(command, args, cwd);
+}
+
+function execute(command, args, cwd = root, env = process.env) {
+  const result = spawnSync(command, args, { cwd, env, stdio: 'inherit', shell: false });
   if (result.error) fail(`${command}: ${result.error.message}`);
   if (result.status !== 0) fail(`${command} failed (${result.signal ?? result.status}); fix the reported error and rerun`);
 }
@@ -428,6 +436,23 @@ function readLock() {
   }
 }
 
+const sameProvenance = (entry, source) => entry.repo === source.repo && entry.ref === source.ref
+  && (entry.path ?? null) === (source.path ?? null);
+
+// Finds unmodified cached skills whose source moved in sources.json, for example after a merged pin update.
+function outdatedSkills(names, sourceBySkill, skillsRoot, lock) {
+  return names.filter((name) => {
+    const entry = lock?.skills[name];
+    if (!entry || sameProvenance(entry, sourceBySkill.get(name))) return false;
+    const directory = path.join(skillsRoot, name);
+    const { repo } = sourceBySkill.get(name);
+    if (repo !== entry.repo) fail(`Provenance mismatch: ${name} now comes from ${repo} instead of ${entry.repo}. Review it, move ${directory} aside and rerun.`);
+    validateSkillTree(directory, name);
+    if (directoryHash(directory) !== entry.sha256) fail(`Content hash mismatch for ${name}: its source moved, but the cached skill was edited. Move ${directory} aside and rerun.`);
+    return true;
+  });
+}
+
 function validateIntegrity(names, sourceBySkill, skillsRoot, lock) {
   assertRepositoryMutationPath(path.join(root, '.agents'), 'cache ancestor');
   assertRepositoryMutationPath(skillsRoot, 'cache root');
@@ -436,7 +461,7 @@ function validateIntegrity(names, sourceBySkill, skillsRoot, lock) {
     const source = sourceBySkill.get(name);
     const entry = lock.skills[name];
     if (!entry) fail(`Missing integrity lock entry for ${name}.`);
-    if (entry.repo !== source.repo || entry.ref !== source.ref || (entry.path ?? null) !== (source.path ?? null)) fail(`Integrity/provenance metadata mismatch for ${name}: expected ${sourceLabel(source)}.`);
+    if (!sameProvenance(entry, source)) fail(`Integrity/provenance metadata mismatch for ${name}: expected ${sourceLabel(source)}.`);
     const directory = path.join(skillsRoot, name);
     validateSkillTree(directory, name);
     const actual = directoryHash(directory);
@@ -494,14 +519,17 @@ function plannedRenameIdentity(target) {
   return stable;
 }
 
-function atomicWrite(file, contents, label) {
-  assertRepositoryMutationPath(file, label, { includeTarget: false });
+const assertRepositoryParent = (target, label) => assertRepositoryMutationPath(target, label, { includeTarget: false });
+
+function atomicWrite(file, contents, label, assertPath = assertRepositoryParent, mode = 0o600, assertUnchanged = () => {}) {
+  assertPath(file, label);
   const temporary = `${file}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
   try {
-    assertRepositoryMutationPath(temporary, `${label} temporary`, { includeTarget: false });
+    assertPath(temporary, `${label} temporary`);
     const fd = fs.openSync(temporary, 'wx', 0o600);
-    try { fs.writeFileSync(fd, contents); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-    assertRepositoryMutationPath(file, label, { includeTarget: false });
+    try { fs.fchmodSync(fd, mode); fs.writeFileSync(fd, contents); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    assertPath(file, label);
+    assertUnchanged();
     fs.renameSync(temporary, file);
     syncDirectory(path.dirname(file));
   } finally {
@@ -513,7 +541,7 @@ function writeLock(lock) { atomicWrite(lockPath, `${JSON.stringify(lock, null, 2
 function writeJournal(journal) { atomicWrite(journalPath, `${JSON.stringify(journal, null, 2)}\n`, 'transaction journal'); }
 
 function newJournal(previousLock) {
-  const journal = { version: 1, token: randomBytes(16).toString('hex'), previousLock, lockIdentity: null, objects: [] };
+  const journal = { version: 1, token: randomBytes(16).toString('hex'), previousLock, lockIdentity: null, objects: [], retired: [] };
   writeJournal(journal);
   return journal;
 }
@@ -553,6 +581,40 @@ function createOwnedObject(journal, base, target, create) {
   }
 }
 
+// Moves a cached skill aside so recovery can put it back. The intent is journaled before the move.
+function retireCached(journal, target, expectedHash) {
+  const identity = plannedRenameIdentity(target);
+  // The fetch took a while; an edit made meanwhile must not be replaced.
+  if (identity.treeSha256 !== expectedHash) fail(`Content hash mismatch for ${path.basename(target)}: it changed while its new revision was fetched. Move it aside and rerun.`);
+  const object = { path: path.resolve(target), backup: path.join(root, `.nixkit-fetch-${randomBytes(8).toString('hex')}`), identity };
+  assertRepositoryMutationPath(object.path, 'cache replacement');
+  journal.retired.push(object);
+  writeJournal(journal);
+  fs.renameSync(object.path, object.backup); syncDirectory(path.dirname(object.path)); syncDirectory(root);
+  maybeCrash('after-cache-retire');
+}
+
+// A changed copy in the way is the user's edit, so it moves to a folder that no cleanup touches.
+function keepEdited(target) {
+  const name = path.basename(target);
+  const kept = path.join(root, `.nixkit-kept-${name}-${randomBytes(4).toString('hex')}`);
+  fs.renameSync(target, kept); syncDirectory(root); syncDirectory(path.dirname(target));
+  console.error(`kept your edited copy of ${name} at ${kept}`);
+}
+
+function restoreRetired(object) {
+  if (!exactKeys(object, ['path', 'backup', 'identity']) || !isContained(path.join(root, '.agents/skills'), object.path)
+      || path.dirname(object.backup) !== root || !/^\.nixkit-fetch-[a-f0-9]{16}$/.test(path.basename(object.backup))) fail('Invalid transaction journal object.');
+  // No backup means that the move never happened.
+  if (!lstat(object.backup)) return;
+  assertRepositoryMutationPath(object.path, 'cache recovery');
+  // An edit inside the old copy is the user's, so only the folder itself must match.
+  const { treeSha256: _treeSha256, ...folder } = object.identity;
+  if (!sameIdentity(object.backup, folder)) fail(`Cannot restore ${object.path}; its previous copy is kept at ${object.backup}. Move ${object.path} aside and rerun.`);
+  if (lstat(object.path)) keepEdited(object.path);
+  fs.renameSync(object.backup, object.path); syncDirectory(root); syncDirectory(path.dirname(object.path));
+}
+
 function removeOwnedObject(object) {
   if (!isContained(object.base, object.path)) fail(`Unsafe recovery path outside recorded root: ${object.path}`);
   assertNoSymlinkPath(object.base, object.path, 'transaction recovery path', { includeTarget: false });
@@ -569,13 +631,16 @@ function recoverTransaction() {
   if (lstat(journalPath).isSymbolicLink() || !lstat(journalPath).isFile()) fail('Unsafe transaction journal.');
   let journal;
   try { journal = JSON.parse(fs.readFileSync(journalPath, 'utf8')); } catch (error) { fail(`Invalid transaction journal: ${error.message}`); }
-  if (!exactKeys(journal, ['version', 'token', 'previousLock', 'lockIdentity', 'objects']) || journal.version !== 1
-      || !/^[a-f0-9]{32}$/.test(journal.token) || !Array.isArray(journal.objects)
+  // Journals written before pins could move have no retired list.
+  const retired = journal?.retired ?? [];
+  if (!exactKeys({ ...journal, retired }, ['version', 'token', 'previousLock', 'lockIdentity', 'objects', 'retired']) || journal.version !== 1
+      || !Array.isArray(retired) || !/^[a-f0-9]{32}$/.test(journal.token) || !Array.isArray(journal.objects)
       || (journal.previousLock !== null && typeof journal.previousLock !== 'string')) fail('Invalid transaction journal format.');
   for (const object of [...journal.objects].reverse()) {
     if (!exactKeys(object, ['base', 'path', 'identity']) || (object.identity !== null && typeof object.identity !== 'object')) fail('Invalid transaction journal object.');
     removeOwnedObject(object);
   }
+  for (const object of retired) restoreRetired(object);
   if (journal.lockIdentity && sameIdentity(lockPath, journal.lockIdentity)) {
     if (journal.previousLock === null) fs.rmSync(lockPath, { force: true });
     else atomicWrite(lockPath, journal.previousLock, 'integrity lock');
@@ -725,10 +790,12 @@ function fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, 
   const existing = names.filter((name) => lstat(path.join(skillsRoot, name)));
   validateReviewedCache(skillsRoot, reviewed);
   let lock = readLock();
-  if (existing.length) validateIntegrity(existing, sourceBySkill, skillsRoot, lock);
-  const missing = names.filter((name) => !lstat(path.join(skillsRoot, name)));
+  const outdated = outdatedSkills(existing.filter((name) => !reviewed?.names.has(name)), sourceBySkill, skillsRoot, lock);
+  const current = existing.filter((name) => !outdated.includes(name));
+  if (current.length) validateIntegrity(current, sourceBySkill, skillsRoot, lock);
+  const missing = names.filter((name) => !current.includes(name));
   const externalMissing = missing.filter((name) => !reviewed?.names.has(name));
-  if (options.offline && externalMissing.length) fail(`Offline skill files missing: ${externalMissing.join(', ')}`);
+  if (options.offline && externalMissing.length) fail(`Offline skill files missing or outdated: ${externalMissing.join(', ')}. Their provenance does not match sources.json.`);
 
   const previousLock = lstat(lockPath) ? fs.readFileSync(lockPath, 'utf8') : null;
   const journal = newJournal(previousLock);
@@ -788,8 +855,7 @@ function fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, 
     }
     for (const name of names) {
       const source = sourceBySkill.get(name); const entry = prospective.skills[name];
-      if (!entry || entry.repo !== source.repo || entry.ref !== source.ref
-          || (entry.path ?? null) !== (source.path ?? null)) fail(`Integrity/provenance metadata mismatch for ${name}.`);
+      if (!entry || !sameProvenance(entry, source)) fail(`Integrity/provenance metadata mismatch for ${name}.`);
       if (reviewed?.names.has(name)) validateReviewedSnapshot(sourceDirectories.get(name), name, reviewed, { published: true, pathRoot: root });
       else validateSkillTree(sourceDirectories.get(name), name);
       if (directoryHash(sourceDirectories.get(name)) !== entry.sha256) fail(`Content hash mismatch for ${name}.`);
@@ -810,12 +876,14 @@ function fetchMissing(names, selectedSources, sourceBySkill, skillsRoot, links, 
         ensureRepositoryDirectory(skillsRoot);
         for (const name of missing) {
           const destination = path.join(skillsRoot, name);
+          if (outdated.includes(name)) retireCached(journal, destination, lock.skills[name].sha256);
           if (lstat(destination)) fail(`Cache destination appeared during serialized publication: ${name}`);
           const staged = sourceDirectories.get(name);
-          const planned = recordPlannedObject(journal, root, destination, plannedRenameIdentity(staged));
+          recordPlannedObject(journal, root, destination, plannedRenameIdentity(staged));
           assertRepositoryMutationPath(destination, 'cache publication', { includeTarget: false });
           fs.renameSync(staged, destination); syncDirectory(skillsRoot);
-          planned.identity = pathIdentity(destination, { fingerprint: true }); writeJournal(journal);
+          // The journal keeps the identity of the staged copy: an edit saved from here on is the user's.
+          if (process.env.NIXKIT_TEST_EDIT === destination) fs.writeFileSync(path.join(destination, 'SKILL.md'), 'edited\n');
           sourceDirectories.set(name, destination);
           if (reviewed?.names.has(name)) {
             validateReviewedSnapshot(destination, name, reviewed, { published: true, pathRoot: root });
@@ -934,6 +1002,11 @@ function finishTransaction(journal) {
     const current = JSON.parse(fs.readFileSync(journalPath, 'utf8'));
     if (current.token !== journal.token) fail('Transaction journal ownership changed before commit.');
     fs.unlinkSync(journalPath); syncDirectory(root);
+    // The install is committed, so the replaced copies are no longer needed for recovery.
+    for (const { path: target, backup, identity } of journal.retired) {
+      if (sameIdentity(backup, identity)) fs.rmSync(backup, { recursive: true, force: true });
+      else console.error(`kept ${backup}: the old copy of ${path.basename(target)} changed during the update; recover your edit from it.`);
+    }
   }
 }
 
@@ -966,39 +1039,303 @@ function commitProjectLinks(planned, journal) {
   }
 }
 
-function skillRelativeRoot(agent) {
+// Claude Code reads CLAUDE_CONFIG_DIR when it is set. An explicit --prefix keeps <prefix>/.claude.
+function claudeDirectory() {
+  const configured = process.env.CLAUDE_CONFIG_DIR;
+  if (options.prefixExplicit || !configured) return path.join(options.prefix, '.claude');
+  const home = path.resolve(os.homedir());
+  // The prefix is the canonical home, so map the directory onto it.
+  const directory = path.join(options.prefix, path.relative(home, path.resolve(configured)));
+  // On a disk that ignores case, another spelling can name a folder that other agents read.
+  const found = lstat(directory);
+  const shared = ['.agents', '.gemini/config'].map((name) => path.join(options.prefix, name));
+  return shared.find((name) => found && lstat(name)?.ino === found.ino && lstat(name).dev === found.dev) ?? directory;
+}
+
+function checkClaudeDirectory() {
+  if (!isContained(options.prefix, claudeDirectory())) fail(`CLAUDE_CONFIG_DIR (${path.resolve(process.env.CLAUDE_CONFIG_DIR)}) is outside your home; pass --prefix to choose the destination.`);
+}
+
+// The directory an agent reads user skills from.
+function skillDirectory(agent) {
+  if (agent === 'claude-code') return path.join(claudeDirectory(), 'skills');
+  if (agent === 'hermes') return path.join(options.prefix, 'skills');
   // Grok already reads ~/.agents/skills. A second link under ~/.grok/skills would shadow it.
   // AGY's app and CLI both read ~/.gemini/config/skills. The CLI-only
   // ~/.gemini/skills and ~/.gemini/antigravity-cli/skills directories take priority
   // and are not read by the app, so this installer does not write them.
-  if (agent === 'claude-code') return '.claude/skills';
-  if (agent === 'agy') return '.gemini/config/skills';
-  return '.agents/skills';
+  return path.join(options.prefix, agent === 'agy' ? '.gemini/config/skills' : '.agents/skills');
 }
 
 function instructionPath(agent) {
+  if (agent === 'claude-code') return path.join(claudeDirectory(), 'CLAUDE.md');
   const locations = {
     codex: '.codex/AGENTS.md', opencode: '.config/opencode/AGENTS.md',
-    pi: '.pi/agent/AGENTS.md', 'claude-code': '.claude/CLAUDE.md',
+    pi: '.pi/agent/AGENTS.md',
     grok: '.grok/AGENTS.md', agy: '.gemini/AGENTS.md',
   };
   return locations[agent] ? path.join(options.prefix, locations[agent]) : null;
 }
 
-function main() {
-  if (!parse(process.argv.slice(2))) return;
-  if (Number(process.versions.node.split('.')[0]) < 24) fail('Node.js 24 or newer is required.');
-  if (options.skills || options.instructions) initializeDestinationPrefix();
-  let sources;
-  try { sources = JSON.parse(fs.readFileSync(path.join(root, 'sources.json'), 'utf8')); }
-  catch (error) { fail(`Invalid sources.json: ${error.message}`); }
-  if (!Array.isArray(sources)) fail('sources.json must contain an array.');
-  for (const source of sources) {
+const fileText = (file) => {
+  try { return fs.readFileSync(file, 'utf8'); } catch { return null; }
+};
+const fileJson = (file) => {
+  try { return JSON.parse(fileText(file)); } catch { return null; }
+};
+
+// OpenCode reads opencode.json and opencode.jsonc; write to the one in use, never to a second file.
+function opencodeConfig() {
+  const json = path.join(options.prefix, '.config/opencode/opencode.json');
+  const jsonc = `${json}c`;
+  if (lstat(json) && lstat(jsonc)) fail(`${json} and ${jsonc} both exist; merge them into one file by hand.`);
+  return lstat(jsonc) ? jsonc : json;
+}
+
+// Whether each agent has the Superpowers plugin, read from files only. This only chooses between the install
+// and update commands; it never decides that a link can go. Codex is not here: its commands are always the same.
+const pluginInstalled = {
+  'claude-code': () => fileJson(path.join(claudeDirectory(), 'settings.json'))?.enabledPlugins?.['superpowers@nixkit'] === true,
+  opencode: () => {
+    const plugins = ['opencode.json', 'opencode.jsonc']
+      .flatMap((name) => fileJson(path.join(options.prefix, '.config/opencode', name))?.plugins ?? []);
+    return plugins.some((entry) => isOpencodePlugin(entry, 'obra/superpowers'));
+  },
+  // Grok's own list of installed plugins. A plugin that is turned off stays in it.
+  grok: () => Object.values(fileJson(path.join(options.prefix, '.grok/installed-plugins/registry.json'))?.repos ?? {})
+    .some((repo) => /^https:\/\/github\.com\/obra\/superpowers(?:\.git)?$/.test(repo?.kind?.url)),
+  agy: () => Boolean(lstat(path.join(options.prefix, '.gemini/config/vendor/superpowers/.git'))),
+  // Hermes installs plugins into $HERMES_HOME/plugins/<manifest name>; the prefix is HERMES_HOME.
+  hermes: () => lstat(path.join(options.prefix, 'plugins/superpowers'))?.isDirectory() ?? false,
+};
+
+function isRetiredCopy(agent, destination, name, lock) {
+  const entry = lstat(destination);
+  if (!entry) return false;
+  if (agent !== 'hermes') {
+    return entry.isSymbolicLink()
+      && path.resolve(path.dirname(destination), fs.readlinkSync(destination)) === path.join(root, '.agents/skills', name);
+  }
+  if (entry.isSymbolicLink() || !entry.isDirectory() || !lock?.skills[name]) return false;
+  try { return directoryHash(destination) === lock.skills[name].sha256; } catch { return false; }
+}
+
+// Claude Code also reads the links that --skills puts in this checkout.
+const skillDirectories = (agent) => [skillDirectory(agent), ...(agent === 'claude-code' ? [path.join(root, '.claude/skills')] : [])];
+
+// Splits the agent's existing skill paths for plugin skills into NixKit-installed copies and the user's own.
+export function retiredLinks(agent, names) {
+  const lock = agent === 'hermes' ? readLock() : null;
+  const remove = []; const keep = [];
+  for (const destination of skillDirectories(agent).flatMap((directory) => names.map((name) => path.join(directory, name)))) {
+    const name = path.basename(destination);
+    if (lstat(destination)) (isRetiredCopy(agent, destination, name, lock) ? remove : keep).push(destination);
+  }
+  return { remove, keep };
+}
+
+function checkRetirable(destination) {
+  if (isContained(root, destination)) assertRepositoryParent(destination, 'project skill link');
+  else checkSafeDestination(destination);
+}
+
+function removeRetired(agent, destinations) {
+  const lock = agent === 'hermes' ? readLock() : null;
+  for (const destination of destinations) {
+    checkRetirable(destination);
+    if (!isRetiredCopy(agent, destination, path.basename(destination), lock)) fail(`${destination} changed during installation; rerun.`);
+    fs.rmSync(destination, { recursive: agent === 'hermes', force: true });
+    syncDirectory(path.dirname(destination));
+  }
+}
+
+function keptWarning(destination) {
+  const entry = lstat(destination);
+  if (entry?.isSymbolicLink()) {
+    const target = path.resolve(path.dirname(destination), fs.readlinkSync(destination));
+    if (target.endsWith(path.join(path.sep, '.agents/skills', path.basename(destination)))) {
+      return `kept ${destination}: links to another NixKit checkout (${target})`;
+    }
+  }
+  return `kept ${destination}: not a NixKit link`;
+}
+
+function readHarnessConfig(file) {
+  checkSafeDestination(file);
+  const entry = lstat(file);
+  if (!entry) return null;
+  if (entry.isSymbolicLink() || !entry.isFile()) fail(`Refusing to replace ${file}: it must be a regular file, not a symlink. Merge the Superpowers settings by hand.`);
+  return fs.readFileSync(file, 'utf8');
+}
+
+// Returns the agent's config file, its current and new text, and any skills left to turn off by hand.
+function pendingHarnessConfig(agent, plugin) {
+  // Rendering from an empty config only names the agent's config file.
+  const settings = {
+    ...(agent === 'claude-code' && { claudeDir: claudeDirectory() }),
+    ...(agent === 'opencode' && { opencodeFile: opencodeConfig() }),
+  };
+  const file = renderHarnessConfig(agent, null, plugin, options.prefix, settings)?.file;
+  if (!file) return null;
+  const current = readHarnessConfig(file);
+  return { current, ...renderHarnessConfig(agent, current, plugin, options.prefix, settings) };
+}
+
+// Without --prefix, a run must stop if the agent itself would read another folder than the one NixKit writes.
+function checkAgentHome(agent) {
+  if (options.prefixExplicit) return;
+  const homes = {
+    codex: { CODEX_HOME: '.codex' }, grok: { GROK_HOME: '.grok' },
+    opencode: { XDG_CONFIG_HOME: '.config', OPENCODE_CONFIG_DIR: '.config/opencode', OPENCODE_CONFIG: '.config/opencode/opencode.json' },
+  };
+  for (const [key, usual] of Object.entries(homes[agent] ?? {})) {
+    const value = process.env[key];
+    if (value && path.resolve(value) !== path.join(path.resolve(os.homedir()), usual)) fail(`${key} points at another folder (${value}); unset it for this run, or pass --prefix to choose the home.`);
+  }
+}
+
+// The command must install in the home whose links and config this run changes, whatever the caller's
+// environment points at. Without --prefix, Claude Code keeps the CLAUDE_CONFIG_DIR that was resolved.
+function pluginEnvironment(agent) {
+  const env = { ...process.env };
+  // Git must act on the folder it is given, also inside a Git hook.
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_PREFIX']) delete env[key];
+  if (agent === 'hermes') return { ...env, HERMES_HOME: options.prefix };
+  env.HOME = options.prefix;
+  const elsewhere = ['CODEX_HOME', 'GROK_HOME', 'XDG_CONFIG_HOME', 'OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'OPENCODE_CONFIG_CONTENT'];
+  if (options.prefixExplicit) elsewhere.push('CLAUDE_CONFIG_DIR', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME');
+  for (const key of elsewhere) delete env[key];
+  // The caller's value may be relative to another folder.
+  if (env.CLAUDE_CONFIG_DIR) env.CLAUDE_CONFIG_DIR = claudeDirectory();
+  return env;
+}
+
+function runPluginCommand(agent, argv) {
+  console.log(`run: ${argv.join(' ')}`);
+  if (options.apply && process.env.NIXKIT_PLUGIN_RUNNER !== 'echo') execute(argv[0], argv.slice(1), root, pluginEnvironment(agent));
+}
+
+// AGY's plugin is a plain clone that NixKit pulls, so it must be that clone and nothing else.
+function checkVendorClone(plugin) {
+  const vendor = path.join(options.prefix, '.gemini/config/vendor', plugin.plugin.split('/').pop());
+  checkSafeDestination(vendor);
+  if (!lstat(vendor)) return;
+  const url = `https://github.com/${plugin.plugin}`;
+  const gitDirectory = path.join(vendor, '.git');
+  const real = [vendor, gitDirectory].every((directory) => lstat(directory)?.isDirectory());
+  const git = (...args) => spawnSync('git', ['-C', vendor, ...args], { encoding: 'utf8', env: pluginEnvironment('agy') }).stdout?.trim();
+  // Git looks in the parent folders when this one is not a whole repository.
+  const whole = real && git('rev-parse', '--absolute-git-dir') === fs.realpathSync(gitDirectory);
+  const origin = whole && git('config', '--local', '--get', 'remote.origin.url');
+  if (origin !== url && origin !== `${url}.git`) fail(`${vendor} is not a clone of ${url}; move it aside.`);
+}
+
+const shellQuoted = (text) => `'${text.replaceAll("'", `'\\''`)}'`;
+
+// Agents that read this skill directory and are not selected. Whether they have the plugin
+// cannot be read safely from their config, so their shared links stay.
+function waitingReaders(directory) {
+  return defaultAgents.filter((reader) => !options.agents.includes(reader) && skillDirectories(reader).includes(directory));
+}
+
+// Plans every selected agent and fails, listing each problem, before anything changes.
+function planPlugins(plugin) {
+  const seen = new Set();
+  const plans = []; const problems = [];
+  const executes = options.apply && process.env.NIXKIT_PLUGIN_RUNNER !== 'echo';
+  for (const agent of options.agents) {
+    const { remove, keep } = retiredLinks(agent, plugin.skills);
+    // Several agents share ~/.agents/skills; handle each path once.
+    const kept = keep.filter((destination) => !seen.has(destination)).map(keptWarning);
+    let retired = remove.filter((destination) => !seen.has(destination));
+    for (const destination of [...keep, ...remove]) seen.add(destination);
+    // Not yet confirmed in AGY itself: that it loads the skills named in its personal skills.json. So links in
+    // the folder AGY reads stay, also when another agent shares that folder.
+    const forAgy = retired.filter((destination) => path.dirname(destination) === skillDirectory('agy'));
+    kept.push(...forAgy.map((destination) => `kept ${destination}: remove it once AGY lists this skill from vendor/superpowers`));
+    retired = retired.filter((destination) => !forAgy.includes(destination));
+    retired = retired.filter((destination) => {
+      const waiting = agent === 'hermes' ? [] : waitingReaders(path.dirname(destination));
+      if (waiting.length) kept.push(`kept ${destination}: still used by ${waiting.join(', ')}`);
+      return !waiting.length;
+    });
+    const commands = pluginCommands(agent, plugin, {
+      installed: pluginInstalled[agent]?.() ?? false,
+      prefix: options.prefix,
+    });
+    if (executes) {
+      // These two may have no command of their own here, but a missing agent never loads the plugin.
+      for (const command of new Set([...commands.map(([name]) => name), ...(['opencode', 'agy'].includes(agent) ? [agent] : [])])) {
+        if (!available(command)) problems.push(`${agent}: ${command} is not installed or not on PATH`);
+      }
+    }
+    let config = null;
+    try { checkAgentHome(agent); retired.forEach(checkRetirable); if (agent === 'agy') checkVendorClone(plugin); }
+    catch (error) { problems.push(`${agent}: ${error.message}`); }
+    try { config = pendingHarnessConfig(agent, plugin); }
+    catch (error) { problems.push(`${agent}: ${error.message}`); }
+    plans.push({ agent, kept, retired, commands, config });
+  }
+  if (problems.length) fail(`Nothing was changed. Fix these and rerun --plugins:\n  ${problems.join('\n  ')}`);
+  return plans;
+}
+
+// For each agent: run the plugin commands, then write the config. Old copies go only after every
+// agent has its replacement, so a failed command leaves them all working.
+function installPlugins(plugin) {
+  console.log(`Superpowers plugin for: ${options.agents.join(', ')}`);
+  const plans = planPlugins(plugin);
+  for (const { agent, kept, commands, config: planned } of plans) {
+    for (const warning of kept) console.error(warning);
+    for (const argv of commands) runPluginCommand(agent, argv);
+    // The plugin commands may have edited the same file, so render it again.
+    const config = options.apply ? pendingHarnessConfig(agent, plugin) : planned;
+    if (config?.manual) console.error(`${config.file} has its own skills settings. Turn these off there by hand: ${config.manual.join(', ')}`);
+    if (!config || config.text === config.current) continue;
+    console.log(`write: ${config.file}`);
+    if (options.apply) {
+      ensureSafeDirectory(path.dirname(config.file));
+      const existing = lstat(config.file);
+      atomicWrite(config.file, config.text, 'harness config', checkSafeDestination, existing ? portableMode(existing) : 0o600, () => {
+        if (process.env.NIXKIT_TEST_EDIT === config.file) fs.writeFileSync(config.file, 'edited\n');
+        if (readHarnessConfig(config.file) !== config.current) fail(`${config.file} changed while it was being updated; rerun.`);
+      });
+    }
+  }
+  for (const { agent, retired } of plans) {
+    for (const destination of retired) console.log(`remove: ${destination}`);
+    if (options.apply) removeRetired(agent, retired);
+  }
+  // Links in homes that this run did not select may still point into the checkout's cache.
+  const cache = path.join(root, '.agents/skills');
+  const present = plugin.skills.filter((name) => lstat(path.join(cache, name)));
+  let lock = null;
+  if (present.length) try { lock = readLock(); } catch { /* Then no copy counts as unchanged. */ }
+  const cached = present.filter((name) => {
+    try { return directoryHash(path.join(cache, name)) === lock.skills[name].sha256; } catch { return false; }
+  });
+  for (const name of present) if (!cached.includes(name)) console.error(`${path.join(cache, name)}: ${name} is not an unchanged NixKit copy, so check it by hand. Agents started in this checkout still find it.`);
+  if (!cached.length) return;
+  const directories = [...defaultAgents.flatMap(skillDirectories), path.join(options.prefix, '.claude/skills')];
+  const linked = directories.some((directory) => cached.some((name) => isRetiredCopy('', path.join(directory, name), name)));
+  console.error(`kept the old copies in ${cache}: ${cached.join(', ')}. Agents started in this checkout still find them. ${linked
+    ? 'Links in this home still use them, so leave them for now.'
+    : `When no other home links to them, remove them:\n  rm -r ${cached.map((name) => shellQuoted(path.join(cache, name))).join(' ')}`}`);
+}
+
+export const skillNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+export function validateSources(sources) {
+  const isPlugin = (source) => source && typeof source === 'object' && Object.hasOwn(source, 'plugin');
+  const copies = sources.filter((source) => !isPlugin(source));
+  const plugins = sources.filter(isPlugin);
+  if (plugins.length > 1) fail('sources.json may have only one plugin entry.');
+  for (const source of copies) {
     const github = exactKeys(source, ['repo', 'ref', 'skills']) || exactKeys(source, ['repo', 'ref', 'path', 'skills']);
     const local = exactKeys(source, ['local', 'skills']);
     if (!github && !local) fail('Each source must be exactly {repo,ref,skills}, {repo,ref,path,skills}, or {local,skills}.');
     if (!Array.isArray(source.skills) || source.skills.length === 0
-        || !source.skills.every((name) => typeof name === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name))) fail('Invalid skill name in sources.json');
+        || !source.skills.every((name) => typeof name === 'string' && skillNamePattern.test(name))) fail('Invalid skill name in sources.json');
     if (github && (!/^[\w.-]+\/[\w.-]+$/.test(source.repo) || !/^[a-f0-9]{40}$/.test(source.ref)
         || (Object.hasOwn(source, 'path') && !validRepositoryPath(source.path)))) fail('Each GitHub source needs a repository, full commit SHA, and optional normalized repository path.');
     if (local) {
@@ -1010,6 +1347,41 @@ function main() {
       for (const name of source.skills) validateLocalSkillTree(path.join(localRoot, name), name);
     }
   }
+  let plugin = null;
+  if (plugins.length) {
+    plugin = plugins[0];
+    if (!exactKeys(plugin, ['plugin', 'skills', 'disabled', 'observed'])) fail('The plugin entry must be exactly {plugin,skills,disabled,observed}.');
+    if (plugin.plugin !== 'obra/superpowers') fail(`Unsupported plugin: ${plugin.plugin}`);
+    for (const key of ['skills', 'disabled']) {
+      if (!Array.isArray(plugin[key]) || !plugin[key].every((name) => typeof name === 'string' && skillNamePattern.test(name))) fail(`Invalid ${key} names in the plugin entry.`);
+    }
+    if (plugin.skills.length === 0 || plugin.skills.length !== new Set(plugin.skills).size) fail('Plugin skills must be a non-empty list of unique names.');
+    for (const name of plugin.disabled) if (!plugin.skills.includes(name)) fail(`The disabled skill ${name} is not in skills.`);
+    if (plugin.disabled.length !== new Set(plugin.disabled).size) fail('Duplicate disabled skill in the plugin entry.');
+    if (typeof plugin.observed !== 'string' || !/^[a-f0-9]{40}$/.test(plugin.observed)) fail('The plugin observed must be a 40-character commit.');
+    const copied = new Set(copies.flatMap((source) => source.skills));
+    for (const name of plugin.skills) if (copied.has(name)) fail(`Skill ${name} is provided by both a copy entry and the plugin.`);
+  }
+  return { copies, plugin };
+}
+
+function main() {
+  if (!parse(process.argv.slice(2))) return;
+  if (Number(process.versions.node.split('.')[0]) < 24) fail('Node.js 24 or newer is required.');
+  if (options.skills || options.instructions || options.plugins) initializeDestinationPrefix();
+  let sources;
+  try { sources = JSON.parse(fs.readFileSync(path.join(root, 'sources.json'), 'utf8')); }
+  catch (error) { fail(`Invalid sources.json: ${error.message}`); }
+  if (!Array.isArray(sources)) fail('sources.json must contain an array.');
+  const validated = validateSources(sources);
+  sources = validated.copies;
+  if (options.plugins && !validated.plugin) fail('sources.json has no plugin entry for --plugins.');
+  // Plugin skills install through the plugin, so copy installs skip those selectors.
+  const pluginNames = new Set(validated.plugin?.skills ?? []);
+  for (const name of options.selectedSkills) {
+    if (pluginNames.has(name)) console.error(`${name} comes from the Superpowers plugin; use --plugins`);
+  }
+  const copySelected = options.selectedSkills.filter((name) => !pluginNames.has(name));
   const reviewed = readReviewedSnapshots(sources);
   for (const name of reviewed.names) {
     validateReviewedSnapshot(path.join(root, 'skills', name), name, reviewed, { pathRoot: root });
@@ -1018,9 +1390,9 @@ function main() {
   if (allNames.length !== new Set(allNames).size) fail('Duplicate skill name in sources.json');
   for (const name of options.selectedSkills) if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) fail(`Malformed skill selector: ${name}`);
   if (options.selectedSkills.length !== new Set(options.selectedSkills).size) fail('Duplicate --skill selector.');
-  const unknown = options.selectedSkills.filter((name) => !allNames.includes(name));
+  const unknown = copySelected.filter((name) => !allNames.includes(name));
   if (unknown.length) fail(`Unknown skill: ${unknown.join(', ')}`);
-  const names = options.selectedSkills.length ? options.selectedSkills : allNames;
+  const names = options.selectedSkills.length ? copySelected : allNames;
   const selectedSet = new Set(names);
   const selectedSources = sources.map((source) => ({ ...source, skills: source.skills.filter((name) => selectedSet.has(name)) })).filter((source) => source.skills.length);
   const sourceBySkill = new Map(sources.flatMap((source) => source.skills.map((name) => [name, source])));
@@ -1040,8 +1412,9 @@ function main() {
     return Object.hasOwn(source, 'local') ? path.join(root, source.local, name) : path.join(skillsRoot, name);
   };
   const skillExists = (name) => lstat(path.join(skillsRoot, name, 'SKILL.md'))?.isFile() ?? false;
+  if ((options.skills || options.plugins || options.instructions) && options.agents.includes('claude-code')) checkClaudeDirectory();
   const nativeAgents = options.agents.filter((agent) => agent !== 'hermes');
-  const nativeDestinations = [...new Set(nativeAgents.map((agent) => path.join(options.prefix, skillRelativeRoot(agent))))];
+  const nativeDestinations = [...new Set(nativeAgents.map(skillDirectory))];
   const hermesDestination = options.agents.includes('hermes') ? path.join(options.prefix, 'skills') : null;
   const links = [];
   const copies = [];
@@ -1103,6 +1476,9 @@ function main() {
     }
   }
 
+  // A plugin problem must stop a combined run before the skills or tools change anything.
+  if (options.plugins) planPlugins(validated.plugin);
+
   const performTools = () => {
     if (!options.tools) return;
     run('brew', ['install', 'git', 'gh', 'ripgrep', 'fd', 'jq', 'uv', 'ffmpeg', 'yt-dlp']);
@@ -1129,6 +1505,8 @@ function main() {
         preflightDestinations(links, copies, new Map(), transaction.destinationLock, reviewed);
         commitDestinations(links, copies, transaction.destinationLock, transaction.journal, reviewed);
         commitProjectLinks(projectLinks, transaction.journal);
+        // Still inside the transaction, so a failed plugin command also restores the skills.
+        if (options.plugins) installPlugins(validated.plugin);
         finishTransaction(transaction.journal);
       } catch (error) {
         if (lstat(journalPath)) recoverTransaction();
@@ -1142,6 +1520,10 @@ function main() {
       try { commitDestinations(links, [], { skills: {} }, journal, reviewed); finishTransaction(journal); }
       catch (error) { if (lstat(journalPath)) recoverTransaction(); throw error; }
     });
+  }
+  if (options.plugins && !(options.apply && options.skills)) {
+    if (options.apply) withLockGuard(() => installPlugins(validated.plugin));
+    else installPlugins(validated.plugin);
   }
   if (options.apply) console.log('Selected actions completed. Restart active agents to discover added skills.');
 }

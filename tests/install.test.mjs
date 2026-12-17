@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { guardIsActive } from '../install.mjs';
 
@@ -42,6 +42,7 @@ function directoryHash(directory) {
   return hash.digest('hex');
 }
 
+const homeVariables = Object.fromEntries(['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GROK_HOME', 'XDG_CONFIG_HOME'].map((key) => [key, undefined]));
 function fixture(t, {
   cached = true, skills = ['sample-skill'], locked = cached, selectFixtureSkills = true,
 } = {}) {
@@ -52,7 +53,7 @@ function fixture(t, {
   const bin = path.join(base, 'bin');
   const log = path.join(base, 'commands.jsonl');
   fs.mkdirSync(root); fs.mkdirSync(bin);
-  fs.copyFileSync(path.join(repository, 'install.mjs'), path.join(root, 'install.mjs'));
+  for (const file of ['install.mjs', 'plugins.mjs', 'harness-config.mjs']) fs.copyFileSync(path.join(repository, file), path.join(root, file));
   fs.writeFileSync(path.join(root, 'AGENTS.md'), 'Shared fixture instructions.\n');
   fs.cpSync(path.join(repository, 'skills'), path.join(root, 'skills'), { recursive: true });
   fs.writeFileSync(path.join(root, 'sources.json'), JSON.stringify([
@@ -91,7 +92,8 @@ function fixture(t, {
   function run(args = [], environment = {}) {
     return spawnSync(process.execPath, [path.join(root, 'install.mjs'), ...selectSkills(args)], {
       cwd: root, encoding: 'utf8',
-      env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, HARNESS_TEST_LOG: log, ...environment },
+      // The caller's own Claude config dir must not leak into fixture runs.
+      env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, HARNESS_TEST_LOG: log, ...homeVariables, ...environment },
     });
   }
   function runWithUmask(args, mask) {
@@ -308,7 +310,7 @@ test('repository subpath is used for fetch and bound in the integrity lock', (t)
   fs.writeFileSync(sourceFile, JSON.stringify(sources));
   const mismatch = f.run(['--apply', '--offline', '--agent', 'codex', '--prefix', f.prefix]);
   assert.notEqual(mismatch.status, 0);
-  assert.match(mismatch.stderr, /integrity\/provenance metadata mismatch/i);
+  assert.match(mismatch.stderr, /outdated: sample-skill\. Their provenance does not match/);
 });
 
 test('shared repository path preview selects only requested names without acquiring', (t) => {
@@ -1451,4 +1453,817 @@ test('schema-v2 upstream lock remains unchanged beside a first local install', (
   assert.equal(JSON.parse(before).version, 2);
   assert.equal(directoryHash(path.join(f.prefix, 'skills/watch')), directoryHash(localSkill));
   assert.equal(directoryHash(path.join(f.prefix, 'skills/sample-skill')), directoryHash(f.skill));
+});
+
+const pluginEntry = {
+  plugin: 'obra/superpowers', skills: ['brainstorming', 'writing-plans'],
+  disabled: ['writing-plans'], observed: 'a'.repeat(40),
+};
+
+const grokRegistry = (url) => JSON.stringify({ version: 1, repos: { 'superpowers-5993746a': { kind: { type: 'Git', url }, plugins: { superpowers: {} } } } });
+
+// The AGY plugin folder as a real clone has it.
+function cloneOf(url, folder) {
+  fs.mkdirSync(folder, { recursive: true });
+  for (const args of [['init', '-q'], ['remote', 'add', 'origin', url]]) execFileSync('git', args, { cwd: folder });
+}
+
+function pluginFixture(t) {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.root, 'sources.json'), JSON.stringify([
+    reviewedSource(),
+    { repo: 'example/skills', ref: '1'.repeat(40), skills: ['sample-skill'] },
+    pluginEntry,
+  ]));
+  // The retired pinned copy of a Superpowers skill, still in the cache and the lock.
+  const cached = path.join(f.root, '.agents/skills/brainstorming');
+  fs.mkdirSync(cached, { recursive: true });
+  fs.writeFileSync(path.join(cached, 'SKILL.md'), '---\nname: brainstorming\ndescription: Old copy.\n---\n');
+  const lockPath = path.join(f.root, 'skills-lock.json');
+  const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+  lock.skills.brainstorming = { repo: 'obra/superpowers', ref: '2'.repeat(40), sha256: directoryHash(cached) };
+  fs.writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`);
+  const lockEntries = () => Object.keys(JSON.parse(fs.readFileSync(lockPath, 'utf8')).skills);
+  const linkRetired = (relative = '.agents/skills') => {
+    const link = path.join(f.prefix, relative, 'brainstorming');
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.symlinkSync(cached, link);
+    return link;
+  };
+  const echo = (args, environment = {}) => f.run(args, { NIXKIT_PLUGIN_RUNNER: 'echo', ...environment });
+  return { ...f, cached, lockEntries, linkRetired, echo };
+}
+
+// Every agent that reads ~/.agents/skills.
+const sharedReaders = ['codex', 'opencode', 'pi', 'grok'].flatMap((agent) => ['--agent', agent]);
+
+function treeSnapshot(directory) {
+  const entries = [];
+  function visit(current) {
+    for (const name of fs.readdirSync(current).sort()) {
+      const absolute = path.join(current, name); const entry = fs.lstatSync(absolute);
+      if (entry.isSymbolicLink()) entries.push([absolute, 'link', fs.readlinkSync(absolute)]);
+      else if (entry.isDirectory()) { entries.push([absolute, 'dir']); visit(absolute); }
+      else entries.push([absolute, 'file', fs.readFileSync(absolute, 'utf8')]);
+    }
+  }
+  visit(directory);
+  return entries;
+}
+
+test('--plugins dry run prints commands and config files and writes nothing', (t) => {
+  const f = pluginFixture(t); f.mock('codex');
+  const link = f.linkRetired();
+  fs.mkdirSync(path.join(f.prefix, '.codex'));
+  fs.writeFileSync(path.join(f.prefix, '.codex/config.toml'), 'model = "gpt-5"\n');
+  const before = treeSnapshot(f.prefix); const lockBefore = f.lockEntries();
+  const result = f.run(['--plugins', ...sharedReaders, '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Preview only/);
+  assert.match(result.stdout, /^run: codex plugin marketplace add its-nix\/kit$/m);
+  assert.match(result.stdout, /^run: codex plugin add superpowers@nixkit$/m);
+  assert.ok(result.stdout.includes(`remove: ${link}\n`));
+  assert.ok(result.stdout.includes(`write: ${path.join(f.prefix, '.codex/config.toml')}\n`));
+  assert.deepEqual(treeSnapshot(f.prefix), before);
+  assert.deepEqual(f.lockEntries(), lockBefore);
+  assert.deepEqual(f.commands(), []);
+});
+
+test('--plugins --apply removes NixKit links to retired Superpowers copies', (t) => {
+  const f = pluginFixture(t);
+  const link = f.linkRetired();
+  const claudeLink = f.linkRetired('.claude/skills');
+  const result = f.echo(['--plugins', '--apply', ...sharedReaders, '--agent', 'claude-code', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.existsSync(link), false);
+  assert.equal(fs.existsSync(claudeLink), false);
+  // The lock is shared with Hermes runs, so the retired entry stays, and a stale entry is harmless.
+  assert.ok(f.lockEntries().includes('brainstorming'));
+  assert.ok(fs.existsSync(f.cached));
+  const skills = f.run(['--apply', '--offline', '--agent', 'codex', '--prefix', f.prefix]);
+  assert.equal(skills.status, 0, skills.stderr);
+  assert.equal(fs.realpathSync(path.join(f.prefix, '.agents/skills/sample-skill')), f.skill);
+});
+
+test('a native --plugins run leaves the lock entry a later Hermes run needs', (t) => {
+  const f = pluginFixture(t);
+  f.linkRetired();
+  const hermesHome = path.join(f.base, 'hermes home');
+  const copy = path.join(hermesHome, 'skills/brainstorming');
+  fs.mkdirSync(path.dirname(copy), { recursive: true });
+  fs.cpSync(f.cached, copy, { recursive: true });
+  assert.equal(f.echo(['--plugins', '--apply', '--agent', 'codex', '--prefix', f.prefix]).status, 0);
+  const hermes = f.echo(['--plugins', '--apply', '--agent', 'hermes', '--prefix', hermesHome]);
+  assert.equal(hermes.status, 0, hermes.stderr);
+  assert.equal(fs.existsSync(copy), false);
+  assert.equal(hermes.stderr.includes(`kept ${copy}`), false, hermes.stderr);
+});
+
+test('--plugins preflight stops before any change and lists every failing agent', (t) => {
+  const f = pluginFixture(t); f.mock('codex');
+  const link = f.linkRetired();
+  fs.mkdirSync(path.join(f.prefix, '.config/opencode'), { recursive: true });
+  fs.writeFileSync(path.join(f.prefix, '.config/opencode/opencode.json'), '{ // comment\n}\n');
+  const before = treeSnapshot(f.prefix);
+  const result = f.run(['--plugins', '--apply', '--agent', 'codex', '--agent', 'claude-code', '--agent', 'opencode', '--prefix', f.prefix],
+    { PATH: f.bin });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Nothing was changed/);
+  assert.match(result.stderr, /claude-code: claude is not installed/);
+  assert.match(result.stderr, /opencode: .*opencode\.json.*has comments/);
+  assert.equal(result.stderr.includes('codex:'), false, result.stderr);
+  assert.deepEqual(treeSnapshot(f.prefix), before);
+  assert.equal(fs.readlinkSync(link), f.cached);
+  assert.deepEqual(f.commands(), []);
+});
+
+test('--plugins keeps a link into another NixKit checkout and names its target', (t) => {
+  const f = pluginFixture(t);
+  const other = path.join(f.base, 'other checkout/.agents/skills/brainstorming');
+  const link = path.join(f.prefix, '.agents/skills/brainstorming');
+  fs.mkdirSync(path.dirname(link), { recursive: true }); fs.symlinkSync(other, link);
+  const result = f.echo(['--plugins', '--apply', '--agent', 'codex', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.stderr.includes(`kept ${link}: links to another NixKit checkout (${other})\n`), result.stderr);
+  assert.equal(fs.readlinkSync(link), other);
+});
+
+test('--plugins keeps an existing config file mode', (t) => {
+  const f = pluginFixture(t);
+  const config = path.join(f.prefix, '.codex/config.toml');
+  fs.mkdirSync(path.dirname(config), { recursive: true });
+  fs.writeFileSync(config, 'model = "gpt-5"\n'); fs.chmodSync(config, 0o644);
+  assert.equal(f.echo(['--plugins', '--apply', '--agent', 'codex', '--prefix', f.prefix]).status, 0);
+  assert.match(fs.readFileSync(config, 'utf8'), /nixkit superpowers/);
+  assert.equal(fs.statSync(config).mode & 0o777, 0o644);
+});
+
+test('--plugins --apply keeps a user\'s own brainstorming folder and warns', (t) => {
+  const f = pluginFixture(t);
+  const own = path.join(f.prefix, '.agents/skills/brainstorming');
+  fs.mkdirSync(own, { recursive: true }); fs.writeFileSync(path.join(own, 'SKILL.md'), 'mine');
+  const elsewhere = path.join(f.prefix, '.claude/skills/brainstorming');
+  fs.mkdirSync(path.dirname(elsewhere), { recursive: true }); fs.symlinkSync(f.base, elsewhere);
+  const result = f.echo(['--plugins', '--apply', '--agent', 'codex', '--agent', 'claude-code', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /kept .*\.agents\/skills\/brainstorming: not a NixKit link/);
+  assert.match(result.stderr, /kept .*\.claude\/skills\/brainstorming: not a NixKit link/);
+  assert.equal(fs.readFileSync(path.join(own, 'SKILL.md'), 'utf8'), 'mine');
+  assert.equal(fs.readlinkSync(elsewhere), f.base);
+  assert.ok(f.lockEntries().includes('brainstorming'));
+});
+
+test('--plugins --apply writes the harness config', (t) => {
+  const f = pluginFixture(t);
+  fs.mkdirSync(path.join(f.prefix, '.codex'), { recursive: true });
+  fs.writeFileSync(path.join(f.prefix, '.codex/config.toml'), 'model = "gpt-5"\n');
+  const result = f.echo(['--plugins', '--apply', '--agent', 'codex', '--agent', 'claude-code', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(path.join(f.prefix, '.codex/config.toml'), 'utf8'),
+    'model = "gpt-5"\n# >>> nixkit superpowers\n[[skills.config]]\nname = "superpowers:writing-plans"\nenabled = false\n# <<< nixkit superpowers\n');
+  const settings = JSON.parse(fs.readFileSync(path.join(f.prefix, '.claude/settings.json'), 'utf8'));
+  assert.deepEqual(settings.permissions.deny, ['Skill(superpowers:writing-plans)']);
+  // A second run leaves the config unchanged.
+  assert.equal(f.echo(['--plugins', '--apply', '--agent', 'codex', '--prefix', f.prefix]).status, 0);
+  assert.match(fs.readFileSync(path.join(f.prefix, '.codex/config.toml'), 'utf8'), /^model = "gpt-5"\n# >>> nixkit superpowers\n[^]*# <<< nixkit superpowers\n$/);
+});
+
+test('--plugins runs commands through the default runner, or echoes them with NIXKIT_PLUGIN_RUNNER=echo', (t) => {
+  const f = pluginFixture(t); f.mock('codex');
+  const echoed = f.echo(['--plugins', '--apply', '--agent', 'codex', '--prefix', f.prefix]);
+  assert.equal(echoed.status, 0, echoed.stderr);
+  assert.match(echoed.stdout, /^run: codex plugin marketplace add its-nix\/kit$/m);
+  assert.deepEqual(f.commands(), []);
+  const ran = f.run(['--plugins', '--apply', '--agent', 'codex', '--prefix', f.prefix]);
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.deepEqual(f.commands().map(({ args }) => args), [
+    ['plugin', 'marketplace', 'add', 'its-nix/kit'], ['plugin', 'marketplace', 'upgrade', 'nixkit'], ['plugin', 'add', 'superpowers@nixkit'],
+  ]);
+  const g = pluginFixture(t); g.mock('codex', { fail: true });
+  const link = g.linkRetired();
+  const failed = g.run(['--plugins', '--apply', '--agent', 'codex', '--prefix', g.prefix]);
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stderr, /codex failed \(42\)/);
+  assert.equal(fs.existsSync(path.join(g.prefix, '.codex/config.toml')), false);
+  assert.equal(fs.readlinkSync(link), g.cached);
+});
+
+test('--plugins detects an installed plugin from each harness config file', (t) => {
+  const cases = [
+    ['claude-code', '.claude/settings.json', JSON.stringify({ enabledPlugins: { 'superpowers@nixkit': true } }), 'claude plugin update superpowers@nixkit'],
+    ['grok', '.grok/installed-plugins/registry.json', grokRegistry('https://github.com/obra/superpowers'), 'grok plugin update superpowers'],
+    ['agy', '.gemini/config/vendor/superpowers/mine', '', 'git -C VENDOR pull --ff-only https://github.com/obra/superpowers HEAD'],
+    ['hermes', 'plugins/superpowers/plugin.yaml', 'name: superpowers\n', 'hermes -p default plugins update superpowers'],
+  ];
+  for (const [agent, relative, contents, command] of cases) {
+    const f = pluginFixture(t);
+    const absent = f.run(['--plugins', '--agent', agent, '--prefix', f.prefix]);
+    assert.equal(absent.status, 0, absent.stderr);
+    assert.equal(absent.stdout.includes(`run: ${command.replace('VENDOR', '')}`), false, agent);
+    fs.mkdirSync(path.dirname(path.join(f.prefix, relative)), { recursive: true });
+    fs.writeFileSync(path.join(f.prefix, relative), contents);
+    if (agent === 'agy') cloneOf('https://github.com/obra/superpowers', path.dirname(path.join(f.prefix, relative)));
+    const present = f.run(['--plugins', '--agent', agent, '--prefix', f.prefix]);
+    assert.equal(present.status, 0, present.stderr);
+    const expected = command.replace('VENDOR', path.join(f.prefix, '.gemini/config/vendor/superpowers'));
+    assert.ok(present.stdout.includes(`run: ${expected}\n`), `${agent}: ${present.stdout}`);
+  }
+});
+
+test('--plugins --apply removes a Hermes copy only when it matches the locked hash', (t) => {
+  const f = pluginFixture(t);
+  const copy = path.join(f.prefix, 'skills/brainstorming');
+  fs.mkdirSync(path.dirname(copy), { recursive: true });
+  fs.cpSync(f.cached, copy, { recursive: true });
+  const changed = path.join(f.prefix, 'skills/writing-plans');
+  fs.mkdirSync(changed); fs.writeFileSync(path.join(changed, 'SKILL.md'), 'edited');
+  const result = f.echo(['--plugins', '--apply', '--agent', 'hermes', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.existsSync(copy), false);
+  assert.match(result.stderr, /kept .*skills\/writing-plans: not a NixKit link/);
+  assert.equal(fs.readFileSync(path.join(changed, 'SKILL.md'), 'utf8'), 'edited');
+  assert.match(fs.readFileSync(path.join(f.prefix, 'config.yaml'), 'utf8'), /disabled: \["superpowers:writing-plans"\]/);
+});
+
+test('a --skill selector naming a plugin skill points at --plugins', (t) => {
+  const f = pluginFixture(t);
+  const result = f.run(['--prefix', f.prefix, '--skill', 'sample-skill', '--skill', 'brainstorming']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, 'brainstorming comes from the Superpowers plugin; use --plugins\n');
+});
+
+test('--plugins fails without a plugin entry and with mixed Hermes and native agents', (t) => {
+  const f = fixture(t);
+  const missing = f.run(['--plugins', '--agent', 'codex', '--prefix', f.prefix]);
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /no plugin entry/);
+  const g = pluginFixture(t);
+  const mixed = g.echo(['--plugins', '--apply', '--agent', 'hermes', '--agent', 'codex', '--prefix', g.prefix]);
+  assert.notEqual(mixed.status, 0);
+  assert.match(mixed.stderr, /Hermes and native agent targets cannot be mixed/);
+  assert.equal(fs.existsSync(g.prefix), false);
+});
+
+test('--plugins keeps a shared link until every agent that reads it is selected', (t) => {
+  const f = pluginFixture(t);
+  const link = f.linkRetired();
+  // Another agent's config may only look as if it loads the plugin, so it never counts.
+  fs.mkdirSync(path.join(f.prefix, '.grok'), { recursive: true });
+  fs.writeFileSync(path.join(f.prefix, '.grok/config.toml'), 'note = """\n[plugins]\nenabled = ["superpowers"]\n"""\n');
+  const run = (...agents) => f.echo(['--plugins', '--apply', ...agents.flatMap((name) => ['--agent', name]), '--prefix', f.prefix]);
+  const some = run('codex', 'opencode', 'pi');
+  assert.equal(some.status, 0, some.stderr);
+  assert.ok(some.stderr.includes(`kept ${link}: still used by grok\n`), some.stderr);
+  assert.equal(fs.readlinkSync(link), f.cached);
+  const all = run('codex', 'opencode', 'pi', 'grok');
+  assert.equal(all.status, 0, all.stderr);
+  assert.equal(fs.existsSync(link), false);
+});
+
+test('a Claude Code folder outside the home stops only a run that writes there', (t) => {
+  const f = pluginFixture(t);
+  const environment = { HOME: f.prefix, CLAUDE_CONFIG_DIR: path.join(f.base, 'elsewhere') };
+  fs.mkdirSync(f.prefix, { recursive: true });
+  const other = f.run(['--plugins', '--agent', 'codex'], environment);
+  assert.equal(other.status, 0, other.stderr);
+  const tools = f.run(['--tools'], environment);
+  assert.equal(tools.status, 0, tools.stderr);
+  const claude = f.run(['--plugins', '--agent', 'claude-code'], environment);
+  assert.notEqual(claude.status, 0);
+  assert.match(claude.stderr, /is outside your home; pass --prefix/);
+});
+
+test('--plugins prints the command that removes old copies only when this home no longer links to them', (t) => {
+  const f = pluginFixture(t);
+  f.linkRetired();
+  const run = (...agents) => f.echo(['--plugins', '--apply', ...agents, '--prefix', f.prefix]);
+  const some = run('--agent', 'codex');
+  assert.equal(some.status, 0, some.stderr);
+  assert.match(some.stderr, /Links in this home still use them/);
+  assert.doesNotMatch(some.stderr, /rm -r/);
+  const all = run(...sharedReaders);
+  assert.equal(all.status, 0, all.stderr);
+  assert.ok(all.stderr.includes(`rm -r '${f.cached}'`), all.stderr);
+});
+
+test('--plugins keeps old AGY links in a folder that Claude Code shares, in either order', (t) => {
+  for (const agents of [['claude-code', 'agy'], ['agy', 'claude-code']]) {
+    const f = pluginFixture(t);
+    const link = f.linkRetired('.gemini/config/skills');
+    const result = f.echo(['--plugins', '--apply', ...agents.flatMap((name) => ['--agent', name])], {
+      HOME: f.prefix, CLAUDE_CONFIG_DIR: path.join(f.prefix, '.gemini/config'),
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fs.readlinkSync(link), f.cached);
+    assert.match(result.stderr, /remove it once AGY lists this skill/);
+  }
+});
+
+test('--plugins offers no cleanup while the usual Claude folder still links to the old copies', (t) => {
+  const f = pluginFixture(t);
+  f.linkRetired('.claude/skills');
+  const result = f.echo(['--plugins', '--apply', '--agent', 'claude-code'], { HOME: f.prefix, CLAUDE_CONFIG_DIR: path.join(f.prefix, '.claude-work') });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /Links in this home still use them/);
+});
+
+test('--plugins needs AGY itself, not only Git', (t) => {
+  const f = pluginFixture(t);
+  const node = path.join(f.base, 'node only'); fs.mkdirSync(node); fs.symlinkSync(process.execPath, path.join(node, 'node'));
+  const result = f.run(['--plugins', '--apply', '--agent', 'agy', '--prefix', f.prefix], { PATH: `${node}:/usr/bin:/bin` });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /agy: agy is not installed or not on PATH/);
+  assert.doesNotMatch(result.stdout, /^run:/m);
+});
+
+test('--skills links into the folder that CLAUDE_CONFIG_DIR names', (t) => {
+  const f = fixture(t);
+  fs.mkdirSync(f.prefix, { recursive: true });
+  const result = f.run(['--apply', '--offline', '--skills', '--agent', 'claude-code'], { HOME: f.prefix, CLAUDE_CONFIG_DIR: path.join(f.prefix, '.claude-work') });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readlinkSync(path.join(f.prefix, '.claude-work/skills/sample-skill')), f.skill);
+  assert.equal(fs.existsSync(path.join(f.prefix, '.claude')), false);
+});
+
+test('a failed plugin command in a combined run restores the skills that moved', (t) => {
+  const f = movedPinFixture(t);
+  const sources = path.join(f.root, 'sources.json');
+  fs.writeFileSync(sources, JSON.stringify([...JSON.parse(fs.readFileSync(sources, 'utf8')), pluginEntry]));
+  f.mock('codex', { fail: true });
+  const failed = f.run([...f.args, '--skills', '--plugins']);
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stderr, /codex failed/);
+  assert.equal(fs.readFileSync(f.document, 'utf8'), f.oldText);
+  assert.equal(f.lockText(), f.oldLock);
+  assert.deepEqual(f.leftovers(), []);
+  f.mock('codex');
+  const ran = f.run([...f.args, '--skills', '--plugins']);
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal(fs.readFileSync(f.document, 'utf8'), 'upstream fixture');
+  assert.deepEqual(f.leftovers(), []);
+});
+
+test('--plugins removes the checkout links of Claude Code even when its home folder is shared', (t) => {
+  const f = pluginFixture(t);
+  const home = f.linkRetired();
+  const checkout = path.join(f.root, '.claude/skills/brainstorming');
+  fs.mkdirSync(path.dirname(checkout), { recursive: true });
+  fs.symlinkSync('../../.agents/skills/brainstorming', checkout);
+  const result = f.echo(['--plugins', '--apply', '--agent', 'claude-code'], { HOME: f.prefix, CLAUDE_CONFIG_DIR: path.join(f.prefix, '.agents') });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readlinkSync(home), f.cached);
+  assert.equal(fs.lstatSync(checkout, { throwIfNoEntry: false }), undefined);
+});
+
+test('a failed run restores the old skill and lock, and keeps an edit made to the new copy', (t) => {
+  const f = movedPinFixture(t);
+  f.mock('brew', { fail: true, body: `fs.writeFileSync(${JSON.stringify(f.document)}, 'late edit');\n` });
+  const result = f.run([...f.args, '--skills', '--tools']);
+  assert.notEqual(result.status, 0);
+  assert.equal(fs.readFileSync(f.document, 'utf8'), f.oldText);
+  assert.equal(f.lockText(), f.oldLock);
+  const kept = /kept your edited copy of sample-skill at (\S.*)$/m.exec(result.stderr)?.[1];
+  assert.ok(kept, result.stderr);
+  assert.equal(fs.readFileSync(path.join(kept, 'SKILL.md'), 'utf8'), 'late edit');
+  assert.equal(fs.existsSync(path.join(f.root, '.nixkit-transaction.json')), false);
+});
+
+test('an edit saved while a moved pin is published survives the rollback', (t) => {
+  const f = movedPinFixture(t);
+  const result = f.run(f.args, { NIXKIT_TEST_EDIT: f.skill });
+  assert.notEqual(result.status, 0);
+  assert.equal(fs.readFileSync(f.document, 'utf8'), f.oldText);
+  assert.equal(f.lockText(), f.oldLock);
+  const kept = /kept your edited copy of sample-skill at (\S.*)$/m.exec(result.stderr)?.[1];
+  assert.equal(fs.readFileSync(path.join(kept, 'SKILL.md'), 'utf8'), 'edited\n');
+});
+
+test('--plugins never offers to delete an old copy that was edited', (t) => {
+  const f = pluginFixture(t);
+  fs.writeFileSync(path.join(f.cached, 'SKILL.md'), 'my edit');
+  const result = f.echo(['--plugins', '--apply', '--agent', 'codex', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stderr, /rm -r/);
+  assert.match(result.stderr, /brainstorming is not an unchanged NixKit copy, so check it by hand/);
+});
+
+test('--instructions follows CLAUDE_CONFIG_DIR like --skills does', (t) => {
+  const f = fixture(t);
+  fs.mkdirSync(f.prefix, { recursive: true });
+  const result = f.run(['--apply', '--instructions', '--agent', 'claude-code'], { HOME: f.prefix, CLAUDE_CONFIG_DIR: path.join(f.prefix, '.claude-work') });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(fs.lstatSync(path.join(f.prefix, '.claude-work/CLAUDE.md')).isSymbolicLink());
+  assert.equal(fs.existsSync(path.join(f.prefix, '.claude')), false);
+});
+
+test('--plugins needs OpenCode itself before it removes a link OpenCode reads', (t) => {
+  for (const listed of [false, true]) {
+    const f = pluginFixture(t);
+    for (const name of ['codex', 'grok', 'npx']) f.mock(name);
+    const link = f.linkRetired();
+    const config = path.join(f.prefix, '.config/opencode/opencode.json');
+    fs.mkdirSync(path.dirname(config), { recursive: true });
+    fs.writeFileSync(config, JSON.stringify({ plugins: listed ? ['superpowers@git+https://github.com/obra/superpowers.git'] : [] }));
+    const node = path.join(f.base, 'node only'); fs.mkdirSync(node); fs.symlinkSync(process.execPath, path.join(node, 'node'));
+    const result = f.run(['--plugins', '--apply', ...sharedReaders, '--prefix', f.prefix], { PATH: `${f.bin}:${node}:/usr/bin:/bin` });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /opencode: opencode is not installed or not on PATH/);
+    assert.equal(fs.readlinkSync(link), f.cached);
+  }
+});
+
+test('--plugins gives its commands one absolute Claude folder and no inherited Git folder', (t) => {
+  const f = pluginFixture(t);
+  fs.mkdirSync(f.prefix, { recursive: true });
+  f.mock('claude', { body: `fs.appendFileSync(process.env.HARNESS_TEST_LOG, JSON.stringify({env:['CLAUDE_CONFIG_DIR','GIT_DIR','GIT_WORK_TREE'].map((key)=>process.env[key]??null)})+'\\n');\n` });
+  const result = f.run(['--plugins', '--apply', '--agent', 'claude-code'], {
+    HOME: f.prefix, CLAUDE_CONFIG_DIR: path.relative(f.root, path.join(f.prefix, '.claude-work')), GIT_DIR: '/elsewhere/.git', GIT_WORK_TREE: '/elsewhere',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const environments = f.commands().filter((entry) => entry.env).map((entry) => entry.env);
+  assert.equal(environments.length, 2);
+  for (const environment of environments) assert.deepEqual(environment, [fs.realpathSync(path.join(f.prefix, '.claude-work')), null, null]);
+});
+
+test('--plugins stops when the agent reads its config somewhere else', (t) => {
+  const f = pluginFixture(t);
+  fs.mkdirSync(f.prefix, { recursive: true });
+  for (const [agent, key] of [['codex', 'CODEX_HOME'], ['grok', 'GROK_HOME'], ['opencode', 'XDG_CONFIG_HOME'], ['opencode', 'OPENCODE_CONFIG_DIR']]) {
+    const run = (value, ...rest) => f.run(['--plugins', '--agent', agent, ...rest], { HOME: f.prefix, [key]: value });
+    const stopped = run(path.join(f.prefix, 'work'));
+    assert.notEqual(stopped.status, 0, key);
+    assert.ok(stopped.stderr.includes(`${agent}: ${key} points at another folder`), stopped.stderr);
+    assert.equal(run(path.join(f.prefix, 'work'), '--prefix', f.prefix).status, 0, key);
+  }
+  const usual = f.run(['--plugins', '--agent', 'codex'], { HOME: f.prefix, CODEX_HOME: path.join(f.prefix, '.codex') });
+  assert.equal(usual.status, 0, usual.stderr);
+});
+
+test('--plugins keeps old AGY links', (t) => {
+  const f = pluginFixture(t);
+  const link = f.linkRetired('.gemini/config/skills');
+  const result = f.echo(['--plugins', '--apply', '--agent', 'agy', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readlinkSync(link), f.cached);
+  assert.ok(result.stderr.includes(`kept ${link}: remove it once AGY lists this skill from vendor/superpowers\n`), result.stderr);
+});
+
+test('--plugins ignores a damaged copy lock that it does not need', (t) => {
+  const f = pluginFixture(t);
+  fs.writeFileSync(path.join(f.root, 'skills-lock.json'), '{"version":');
+  const result = f.echo(['--plugins', '--apply', '--agent', 'codex', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('--plugins uses CLAUDE_CONFIG_DIR without --prefix and <prefix>/.claude with it', (t) => {
+  const f = pluginFixture(t);
+  const home = f.prefix;
+  const configDir = path.join(home, '.claude-work');
+  const link = f.linkRetired('.claude-work/skills');
+  fs.writeFileSync(path.join(configDir, 'settings.json'), JSON.stringify({ enabledPlugins: { 'superpowers@nixkit': true } }));
+  const result = f.echo(['--plugins', '--apply', '--agent', 'claude-code'], { HOME: home, CLAUDE_CONFIG_DIR: configDir });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^run: claude plugin update superpowers@nixkit$/m);
+  assert.equal(fs.existsSync(link), false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(configDir, 'settings.json'), 'utf8')).permissions.deny, ['Skill(superpowers:writing-plans)']);
+  assert.equal(fs.existsSync(path.join(home, '.claude')), false);
+  const explicit = f.echo(['--plugins', '--apply', '--agent', 'claude-code', '--prefix', home], { HOME: home, CLAUDE_CONFIG_DIR: configDir });
+  assert.equal(explicit.status, 0, explicit.stderr);
+  assert.match(explicit.stdout, /^run: claude plugin install superpowers@nixkit --scope user$/m);
+  assert.ok(fs.existsSync(path.join(home, '.claude/settings.json')));
+});
+
+test('--plugins detects an OpenCode plugin listed as an object', (t) => {
+  const f = pluginFixture(t);
+  const config = path.join(f.prefix, '.config/opencode/opencode.json');
+  fs.mkdirSync(path.dirname(config), { recursive: true });
+  fs.writeFileSync(config, JSON.stringify({ plugins: [{ package: 'superpowers@git+https://github.com/obra/superpowers.git' }] }));
+  const result = f.run(['--plugins', '--agent', 'opencode', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stdout, /^run:/m);
+});
+
+test('--plugins uses an existing opencode.jsonc and refuses two OpenCode configs', (t) => {
+  const f = pluginFixture(t);
+  const directory = path.join(f.prefix, '.config/opencode');
+  fs.mkdirSync(directory, { recursive: true });
+  const jsonc = path.join(directory, 'opencode.jsonc'); const json = path.join(directory, 'opencode.json');
+  fs.writeFileSync(jsonc, '{"theme":"dark"}\n');
+  const run = () => f.echo(['--plugins', '--apply', '--agent', 'opencode', '--prefix', f.prefix]);
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.existsSync(json), false);
+  const config = JSON.parse(fs.readFileSync(jsonc, 'utf8'));
+  assert.equal(config.theme, 'dark');
+  assert.equal(config.permissions[0].resource, 'writing-plans');
+  assert.doesNotMatch(run().stdout, /^run:/m);
+  fs.writeFileSync(json, '{}\n');
+  const both = run();
+  assert.notEqual(both.status, 0);
+  assert.match(both.stderr, /opencode: .*opencode\.json and .*opencode\.jsonc both exist/);
+  fs.rmSync(json); fs.writeFileSync(jsonc, '{ // mine\n}\n');
+  const commented = run();
+  assert.notEqual(commented.status, 0);
+  assert.match(commented.stderr, /opencode\.jsonc has comments/);
+  assert.equal(fs.existsSync(json), false);
+});
+
+// A cached skill whose pin then moves in sources.json, as a merged daily update leaves it.
+function movedPinFixture(t) {
+  const f = fixture(t);
+  const args = ['--apply', '--agent', 'codex', '--prefix', f.prefix];
+  const first = f.run([...args, '--offline']);
+  assert.equal(first.status, 0, first.stderr);
+  fs.writeFileSync(path.join(f.root, 'sources.json'), JSON.stringify([
+    reviewedSource(), { repo: 'example/skills', ref: '2'.repeat(40), skills: ['sample-skill'] },
+  ]));
+  f.mock('npx', { fetch: true });
+  const document = path.join(f.skill, 'SKILL.md');
+  const lockText = () => fs.readFileSync(path.join(f.root, 'skills-lock.json'), 'utf8');
+  const leftovers = () => fs.readdirSync(f.root).filter((name) => /^\.nixkit-|^skills-lock\.json\./.test(name));
+  return { ...f, args, document, lockText, leftovers, oldText: fs.readFileSync(document, 'utf8'), oldLock: lockText() };
+}
+
+test('rerunning the installer applies a moved pin to the cache, the lock and existing links', (t) => {
+  const f = movedPinFixture(t);
+  const result = f.run(f.args);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(JSON.stringify(f.commands()[0].args), /example\/skills\/tree\/2{40}/);
+  assert.equal(fs.readFileSync(path.join(f.prefix, '.agents/skills/sample-skill/SKILL.md'), 'utf8'), 'upstream fixture');
+  const entry = JSON.parse(f.lockText()).skills['sample-skill'];
+  assert.equal(entry.ref, '2'.repeat(40));
+  assert.equal(entry.sha256, directoryHash(f.skill));
+  assert.deepEqual(f.leftovers(), []);
+});
+
+test('a moved pin never replaces a cached skill that was edited', (t) => {
+  const f = movedPinFixture(t);
+  fs.writeFileSync(f.document, 'my edit');
+  const result = f.run(f.args);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Content hash mismatch for sample-skill/);
+  assert.equal(fs.readFileSync(f.document, 'utf8'), 'my edit');
+  assert.equal(f.lockText(), f.oldLock);
+  assert.deepEqual(f.commands(), []);
+});
+
+test('a skill that now comes from another repository is not replaced by itself', (t) => {
+  const f = movedPinFixture(t);
+  const sources = path.join(f.root, 'sources.json');
+  fs.writeFileSync(sources, fs.readFileSync(sources, 'utf8').replace('example/skills', 'other/skills'));
+  const result = f.run(f.args);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /sample-skill now comes from other\/skills instead of example\/skills/);
+  assert.equal(fs.readFileSync(f.document, 'utf8'), f.oldText);
+  assert.equal(f.lockText(), f.oldLock);
+  assert.deepEqual(f.commands(), []);
+  // The message's own advice works.
+  fs.renameSync(f.skill, path.join(f.base, 'aside'));
+  const moved = f.run(f.args);
+  assert.equal(moved.status, 0, moved.stderr);
+  assert.equal(JSON.parse(f.lockText()).skills['sample-skill'].repo, 'other/skills');
+});
+
+test('a moved pin needs the network, and a failed fetch keeps the old skill', (t) => {
+  const f = movedPinFixture(t);
+  const offline = f.run([...f.args, '--offline']);
+  assert.notEqual(offline.status, 0);
+  assert.match(offline.stderr, /Offline skill files missing or outdated: sample-skill/);
+  f.mock('npx', { fail: true });
+  assert.notEqual(f.run(f.args).status, 0);
+  assert.equal(fs.readFileSync(f.document, 'utf8'), f.oldText);
+  assert.equal(f.lockText(), f.oldLock);
+  assert.deepEqual(f.leftovers(), []);
+});
+
+for (const point of ['after-cache-retire', 'after-cache-publish', 'after-lock-publish']) {
+  test(`a moved pin interrupted ${point} restores the old skill and then applies`, (t) => {
+    const f = movedPinFixture(t);
+    assert.notEqual(f.run(f.args, { NIXKIT_TEST_CRASH: point }).status, 0);
+    assert.ok(f.leftovers().includes('.nixkit-transaction.json'));
+    // The recovering run cannot fetch, so what it leaves behind is the restored state.
+    f.mock('npx', { fail: true });
+    assert.notEqual(f.run(f.args).status, 0);
+    assert.equal(fs.readFileSync(f.document, 'utf8'), f.oldText);
+    assert.equal(f.lockText(), f.oldLock);
+    f.mock('npx', { fetch: true });
+    const result = f.run(f.args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fs.readFileSync(f.document, 'utf8'), 'upstream fixture');
+    assert.deepEqual(f.leftovers(), []);
+  });
+}
+
+test('--plugins keeps shared links when a later agent fails to install', (t) => {
+  const f = pluginFixture(t);
+  f.mock('codex'); f.mock('opencode'); f.mock('grok', { fail: true });
+  const link = f.linkRetired();
+  const failed = f.run(['--plugins', '--apply', ...sharedReaders, '--prefix', f.prefix]);
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stderr, /grok failed \(42\)/);
+  assert.equal(fs.readlinkSync(link), f.cached);
+  f.mock('grok');
+  const result = f.run(['--plugins', '--apply', ...sharedReaders, '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.existsSync(link), false);
+});
+
+test('--plugins removes the checkout\'s own Claude link and names the retired cache', (t) => {
+  const f = pluginFixture(t);
+  const link = path.join(f.root, '.claude/skills/brainstorming');
+  fs.mkdirSync(path.dirname(link), { recursive: true });
+  fs.symlinkSync('../../.agents/skills/brainstorming', link);
+  const mine = path.join(f.root, '.claude/skills/writing-plans');
+  fs.symlinkSync(f.base, mine);
+  const codex = f.echo(['--plugins', '--apply', '--agent', 'codex', '--prefix', f.prefix]);
+  assert.equal(codex.status, 0, codex.stderr);
+  assert.ok(fs.lstatSync(link).isSymbolicLink(), 'only Claude Code reads this link');
+  const claude = f.echo(['--plugins', '--apply', '--agent', 'claude-code', '--prefix', f.prefix]);
+  assert.equal(claude.status, 0, claude.stderr);
+  assert.equal(fs.lstatSync(link, { throwIfNoEntry: false }), undefined);
+  assert.equal(fs.readlinkSync(mine), f.base);
+  assert.ok(claude.stderr.includes(`kept the old copies in ${path.dirname(f.cached)}: brainstorming.`), claude.stderr);
+  assert.ok(fs.existsSync(f.cached));
+});
+
+test('--plugins points the hermes command at the selected profile', (t) => {
+  const body = `fs.appendFileSync(process.env.HARNESS_TEST_LOG, JSON.stringify({home:process.env.HERMES_HOME})+'\\n');\n`;
+  for (const [directory, flags] of [['hermes root', ['-p', 'default']], ['hermes root/profiles/work', []]]) {
+    const f = pluginFixture(t); f.mock('hermes', { body });
+    const home = path.join(f.base, directory);
+    fs.mkdirSync(home, { recursive: true });
+    const result = f.run(['--plugins', '--apply', '--agent', 'hermes', '--prefix', home], { HERMES_HOME: '/elsewhere' });
+    assert.equal(result.status, 0, result.stderr);
+    const [command, environment] = f.commands();
+    // A root home would otherwise follow the active profile that `hermes profile use` saved.
+    assert.deepEqual(command.args, [...flags, 'plugins', 'install', 'obra/superpowers', '--enable']);
+    assert.equal(environment.home, home);
+  }
+});
+
+test('--plugins refuses an AGY vendor folder that is not a Superpowers clone', (t) => {
+  const cases = {
+    'another origin': (vendor) => {
+      cloneOf('https://github.com/someone/else', vendor);
+    },
+    'an incomplete clone inside another checkout': (vendor, base) => {
+      cloneOf('https://github.com/someone/else', base);
+      fs.mkdirSync(path.join(vendor, '.git'), { recursive: true });
+      fs.writeFileSync(path.join(vendor, '.git/config'), '[remote "origin"]\n\turl = https://github.com/obra/superpowers\n');
+    },
+    'a link to another checkout': (vendor, base) => {
+      const elsewhere = path.join(base, 'elsewhere');
+      fs.mkdirSync(path.join(elsewhere, '.git'), { recursive: true });
+      fs.writeFileSync(path.join(elsewhere, '.git/config'), '[remote "origin"]\n\turl = https://github.com/obra/superpowers\n');
+      fs.symlinkSync(elsewhere, vendor);
+    },
+    'a worktree file': (vendor) => { fs.mkdirSync(vendor); fs.writeFileSync(path.join(vendor, '.git'), 'gitdir: /elsewhere\n'); },
+    'a folder without Git': (vendor) => { fs.mkdirSync(vendor); fs.writeFileSync(path.join(vendor, 'mine'), 'keep'); },
+  };
+  for (const [label, create] of Object.entries(cases)) {
+    const f = pluginFixture(t);
+    const vendor = path.join(f.prefix, '.gemini/config/vendor/superpowers');
+    fs.mkdirSync(path.dirname(vendor), { recursive: true });
+    create(vendor, f.base);
+    const result = f.echo(['--plugins', '--apply', '--agent', 'agy', '--prefix', f.prefix]);
+    assert.notEqual(result.status, 0, label);
+    assert.ok(result.stderr.includes(`agy: ${vendor} is not a clone of https://github.com/obra/superpowers`), `${label}: ${result.stderr}`);
+    assert.doesNotMatch(result.stdout, /^run:/m, label);
+  }
+});
+
+test('a moved pin keeps an edit made while the new revision is fetched', (t) => {
+  const f = movedPinFixture(t);
+  f.mock('npx', { fetch: true, body: `fs.writeFileSync(${JSON.stringify(f.document)}, 'my edit');\n` });
+  const result = f.run(f.args);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Content hash mismatch for sample-skill/);
+  assert.equal(fs.readFileSync(f.document, 'utf8'), 'my edit');
+  assert.equal(f.lockText(), f.oldLock);
+});
+
+test('a replaced copy that changes before cleanup is kept and named', (t) => {
+  const f = movedPinFixture(t);
+  // The tools step runs after the replacement, which is where a late save would land.
+  f.mock('brew', { body: `
+for (const name of fs.readdirSync(process.cwd()).filter((entry) => entry.startsWith('.nixkit-fetch-'))) {
+  const file = path.join(process.cwd(), name, 'SKILL.md');
+  if (fs.existsSync(file)) fs.writeFileSync(file, 'late edit');
+}
+` });
+  for (const name of ['npm', 'uv', 'agent-browser']) f.mock(name);
+  const result = f.run([...f.args, '--skills', '--tools']);
+  assert.equal(result.status, 0, result.stderr);
+  const kept = /kept (\S.*\.nixkit-fetch-[a-f0-9]+): /.exec(result.stderr)?.[1];
+  assert.ok(kept, result.stderr);
+  assert.equal(fs.readFileSync(path.join(kept, 'SKILL.md'), 'utf8'), 'late edit');
+});
+
+test('--plugins runs each native command in the home that the prefix names', (t) => {
+  const f = pluginFixture(t);
+  const body = `fs.appendFileSync(process.env.HARNESS_TEST_LOG, JSON.stringify({env:['HOME','CLAUDE_CONFIG_DIR','CODEX_HOME','GROK_HOME','XDG_CONFIG_HOME','XDG_DATA_HOME','OPENCODE_CONFIG'].map((key)=>process.env[key]??null)})+'\\n');\n`;
+  for (const name of ['claude', 'codex', 'grok']) f.mock(name, { body });
+  const result = f.run(['--plugins', '--apply', '--agent', 'claude-code', '--agent', 'codex', '--agent', 'grok', '--prefix', f.prefix], {
+    HOME: f.base, CLAUDE_CONFIG_DIR: path.join(f.base, 'live'), CODEX_HOME: '/live', GROK_HOME: '/live', XDG_CONFIG_HOME: '/live',
+    XDG_DATA_HOME: '/live', OPENCODE_CONFIG: '/live/opencode.json',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const environments = f.commands().filter((entry) => entry.env).map((entry) => entry.env);
+  assert.equal(environments.length, 6);
+  for (const environment of environments) assert.deepEqual(environment, [f.prefix, null, null, null, null, null, null]);
+});
+
+test('--plugins does not count a plugin that is turned off as installed', (t) => {
+  const cases = [
+    ['claude-code', '.claude/settings.json', JSON.stringify({ enabledPlugins: { 'superpowers@nixkit': false } }), 'claude plugin install superpowers@nixkit --scope user'],
+    ['codex', '.codex/config.toml', '[plugins."superpowers@nixkit"]\nenabled = false # off\n', 'codex plugin add superpowers@nixkit'],
+    ['grok', '.grok/installed-plugins/registry.json', grokRegistry('https://github.com/obra/superpowers'), 'grok plugin enable superpowers'],
+    ['grok', '.grok/installed-plugins/registry.json', grokRegistry('https://github.com/else/superpowers'), 'grok plugin install obra/superpowers --trust'],
+  ];
+  for (const [agent, relative, contents, command] of cases) {
+    const f = pluginFixture(t);
+    const file = path.join(f.prefix, relative);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, contents);
+    const result = f.run(['--plugins', '--agent', agent, '--prefix', f.prefix]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.stdout.includes(`run: ${command}\n`), `${agent}: ${result.stdout}`);
+  }
+});
+
+test('a plugin problem stops a combined run before any skill is installed', (t) => {
+  const f = pluginFixture(t);
+  const config = path.join(f.prefix, '.config/opencode/opencode.json');
+  fs.mkdirSync(path.dirname(config), { recursive: true });
+  fs.writeFileSync(config, '{ // mine\n}\n');
+  const before = treeSnapshot(f.prefix);
+  const result = f.echo(['--apply', '--offline', '--skills', '--plugins', '--agent', 'opencode', '--prefix', f.prefix]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Nothing was changed/);
+  assert.deepEqual(treeSnapshot(f.prefix), before);
+});
+
+test('a failed run puts back a replaced copy that was edited meanwhile', (t) => {
+  const f = movedPinFixture(t);
+  f.mock('brew', { fail: true, body: `
+for (const name of fs.readdirSync(process.cwd()).filter((entry) => entry.startsWith('.nixkit-fetch-'))) {
+  const file = path.join(process.cwd(), name, 'SKILL.md');
+  if (fs.existsSync(file)) fs.writeFileSync(file, 'late edit');
+}
+` });
+  assert.notEqual(f.run([...f.args, '--skills', '--tools']).status, 0);
+  assert.equal(fs.readFileSync(f.document, 'utf8'), 'late edit');
+  assert.equal(f.lockText(), f.oldLock);
+  assert.deepEqual(f.leftovers(), []);
+});
+
+test('--plugins checks the links it will remove before it changes anything', (t) => {
+  const f = pluginFixture(t);
+  const real = path.join(f.base, 'real skills');
+  fs.mkdirSync(real);
+  fs.symlinkSync(f.cached, path.join(real, 'brainstorming'));
+  fs.mkdirSync(path.join(f.prefix, '.claude'), { recursive: true });
+  fs.symlinkSync(real, path.join(f.prefix, '.claude/skills'));
+  const result = f.echo(['--plugins', '--apply', '--agent', 'claude-code', '--prefix', f.prefix]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Nothing was changed/);
+  assert.doesNotMatch(result.stdout, /^run:/m);
+  assert.equal(fs.existsSync(path.join(f.prefix, '.claude/settings.json')), false);
+});
+
+test('--plugins names the skills to turn off by hand when a config has its own skills settings', (t) => {
+  const f = pluginFixture(t);
+  const config = path.join(f.prefix, '.grok/config.toml');
+  fs.mkdirSync(path.dirname(config), { recursive: true });
+  fs.writeFileSync(config, '[skills]\nmine = true\n');
+  const result = f.echo(['--plugins', '--apply', '--agent', 'grok', '--prefix', f.prefix]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(config, 'utf8'), '[skills]\nmine = true\n');
+  assert.ok(result.stderr.includes(`${config} has its own skills settings. Turn these off there by hand: writing-plans, superpowers:writing-plans\n`), result.stderr);
+});
+
+test('--plugins keeps shared links when CLAUDE_CONFIG_DIR is the shared folder, in any spelling', (t) => {
+  for (const [folder, reason] of [['.agents', /still used by codex, opencode, pi, grok\n/], ['.gemini/config', /once AGY lists this skill/]]) {
+    for (const name of [folder, folder.toUpperCase()]) {
+      const f = pluginFixture(t);
+      const link = f.linkRetired(`${folder}/skills`);
+      const configured = path.join(f.prefix, name);
+      if (!fs.existsSync(configured)) continue; // This disk tells upper and lower case apart.
+      const result = f.echo(['--plugins', '--apply', '--agent', 'claude-code'], { HOME: f.prefix, CLAUDE_CONFIG_DIR: configured });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stderr, reason);
+      assert.equal(fs.readlinkSync(link), f.cached);
+    }
+  }
+});
+
+test('--plugins does not overwrite a config edited while it runs', (t) => {
+  const f = pluginFixture(t);
+  const config = path.join(f.prefix, '.codex/config.toml');
+  fs.mkdirSync(path.dirname(config), { recursive: true });
+  fs.writeFileSync(config, 'model = "old"\n');
+  const result = f.echo(['--plugins', '--apply', '--agent', 'codex', '--prefix', f.prefix], { NIXKIT_TEST_EDIT: config });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /config\.toml changed while it was being updated/);
+  assert.equal(fs.readFileSync(config, 'utf8'), 'edited\n');
 });

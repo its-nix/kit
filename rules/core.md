@@ -80,3 +80,18 @@ Things that change together live together. Modules reach into each other as litt
 Violation: a change that edits many distant modules for one idea, or one that reaches into another
 module's internals.
 Instead: move the related code together and use the module's public interface.
+
+### A-9 State assumptions and ask
+Say what you assume before you build on it. When the request is unclear, ask instead of choosing silently.
+Violation: the change rests on a guess about intent that appears nowhere in the request, the code or the description.
+Instead: write the assumption down, or ask the one question that settles it.
+
+### A-10 Touch only what the request needs
+Every changed line traces to the request. Clean up what your own change made unused, and nothing else.
+Violation: a diff that reformats, renames or rewrites code unrelated to the request.
+Instead: leave unrelated code alone, and mention what you noticed.
+
+### A-11 Turn the task into checks
+Turn the request into checks that can pass or fail, then repeat the change and the checks until they pass.
+Violation: work reported as done with no check that shows the request is met.
+Instead: name the check first, run it, and fix until it passes.

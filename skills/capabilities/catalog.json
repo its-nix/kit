@@ -10,6 +10,10 @@
     { "id": "growth", "title": "Business growth" },
     { "id": "quality", "title": "Engineering quality" }
   ],
+  "plugin_skills": [
+    "receiving-code-review", "requesting-code-review", "test-driven-development",
+    "verification-before-completion"
+  ],
   "capabilities": [
     {
       "id": "saas-starter",
