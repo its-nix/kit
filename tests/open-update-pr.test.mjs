@@ -13,7 +13,7 @@ function fixture(t) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'nixkit-update-pr-'));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const work = path.join(base, 'work');
-  const env = { PATH: `${path.join(base, 'bin')}:${process.env.PATH}`, HOME: base, GIT_CONFIG_NOSYSTEM: '1', FLAGGED: 'false', REPORT: path.join(base, 'report.md'), CALLS: path.join(base, 'calls') };
+  const env = { PATH: `${path.join(base, 'bin')}:${process.env.PATH}`, HOME: base, GIT_CONFIG_NOSYSTEM: '1', REPORT: path.join(base, 'report.md'), CALLS: path.join(base, 'calls') };
   const git = (...args) => {
     const result = spawnSync('git', args, { cwd: work, env, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
@@ -37,11 +37,11 @@ function fixture(t) {
   person('sources.json', 'old\n');
   git('push', '-q', 'origin', 'main');
   // One daily run: a fresh checkout of main whose pins have moved.
-  const run = (pins) => {
+  const run = (pins, flagged = 'false') => {
     git('switch', '-q', '--detach', 'origin/main');
     for (const name of git('branch', '--list', 'bot/*', '--format=%(refname:short)').split('\n').filter(Boolean)) git('branch', '-qD', name);
     for (const file of ['sources.json', ...marketplaces]) fs.writeFileSync(path.join(work, file), pins);
-    return spawnSync('bash', [script], { cwd: work, env, encoding: 'utf8' });
+    return spawnSync('bash', [script], { cwd: work, env: { ...env, FLAGGED: flagged }, encoding: 'utf8' });
   };
   const remote = () => git('ls-remote', 'origin', 'refs/heads/bot/*').split(/\s+/);
   return { git, person, run, remote, calls: () => fs.readFileSync(env.CALLS, 'utf8') };
@@ -84,6 +84,25 @@ test("a retry stops and keeps the branch when a person has committed to it", (t)
   assert.match(retry.stdout, /::error::.*commit that is not the bot's/);
   assert.equal(f.remote()[0], edited);
   assert.equal(f.calls(), calls);
+});
+
+test('a flagged update gets the needs:review label and an ordinary one does not', (t) => {
+  const f = fixture(t);
+  assert.equal(f.run('new 1\n').status, 0);
+  assert.doesNotMatch(f.calls(), /needs:review/);
+  const flagged = f.run('new 2\n', 'true');
+  assert.equal(flagged.status, 0, flagged.stderr);
+  assert.match(f.calls(), /^pr edit .*--add-label needs:review$/m);
+});
+
+test('a flagged run fails and shows the report when no pin moved', (t) => {
+  const f = fixture(t);
+  const flagged = f.run('old\n', 'true');
+  assert.equal(flagged.status, 1);
+  assert.match(flagged.stdout, /^report$/m);
+  assert.match(flagged.stdout, /::error::.*no skill pin moved/);
+  assert.equal(f.calls(), '');
+  assert.equal(f.run('old\n').status, 0);
 });
 
 test('the workflow always starts from the newest main', () => {

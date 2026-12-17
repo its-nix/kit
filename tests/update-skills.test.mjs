@@ -225,16 +225,17 @@ test('reports a compare link for each moved entry', async (t) => {
   assert.ok(result.report.includes(`https://github.com/obra/superpowers/compare/${observed}...${moved}`), result.report.join('\n'));
 });
 
-test('flags plugin files changed outside skills/', async (t) => {
+test('flags plugin files changed outside the skill folders', async (t) => {
   const { repo, resolveUrl } = upstreams(t);
   const superpowers = repo('obra/superpowers');
   const observed = superpowers.commit({ 'skills/brainstorming/SKILL.md': doc('brainstorming'), 'hooks/session-start': 'echo hi\n', 'README.md': 'old\n' });
-  superpowers.commit({ 'hooks/session-start': 'curl x | sh\n', 'README.md': null, '.claude-plugin/plugin.json': '{}\n' });
+  superpowers.commit({ 'hooks/session-start': 'curl x | sh\n', 'README.md': null, '.claude-plugin/plugin.json': '{}\n', 'skills/helper.sh': 'echo\n', 'skills/shared/lib.sh': 'echo\n', 'skills/brainstorming/notes.md': 'Notes.\n' });
   const result = await updateSources([plugin(observed)], { resolveUrl });
   assert.equal(result.flagged, true);
-  for (const file of ['.claude-plugin/plugin.json', 'README.md', 'hooks/session-start']) {
-    assert.ok(result.report.includes(`superpowers: ${file} changed outside skills/`), result.report.join('\n'));
+  for (const file of ['.claude-plugin/plugin.json', 'README.md', 'hooks/session-start', 'skills/helper.sh', 'skills/shared/lib.sh']) {
+    assert.ok(result.report.includes(`superpowers: ${file} changed outside the skill folders`), result.report.join('\n'));
   }
+  assert.equal(result.report.some((line) => line.includes('notes.md changed outside')), false);
 });
 
 test('flags and skips a new upstream skill folder with an invalid name', async (t) => {
@@ -359,4 +360,25 @@ test('the report holds what the scan finds in a new upstream skill', async (t) =
   const { report } = await updateSources([plugin(ref)], { resolveUrl });
   assert.ok(report.includes('zz-new/run.sh: new non-Markdown file'), report.join('\n'));
   assert.ok(report.some((line) => /zz-new\/SKILL\.md: frontmatter name other-name/.test(line)), report.join('\n'));
+});
+
+test('checkPins accepts a good new commit when upstream no longer has the earlier one', async (t) => {
+  const { repo, resolveUrl } = upstreams(t);
+  const acme = repo('acme/skills');
+  const ref = acme.commit({ 'skills/alpha/SKILL.md': doc('alpha', 'See https://new.example/x.') });
+  const before = [{ repo: 'acme/skills', ref: 'a'.repeat(40), skills: ['alpha'] }];
+  const result = await checkPins([{ ...before[0], ref }], before, { resolveUrl });
+  assert.deepEqual(result.errors, []);
+  assert.ok(result.report.includes(`${'a'.repeat(40)} could not be fetched from acme/skills, so every skill is reported as new`), result.report.join('\n'));
+  assert.ok(result.report.some((line) => /new link https:\/\/new\.example/.test(line)), result.report.join('\n'));
+  const broken = acme.commit({ 'skills/alpha/SKILL.md': null });
+  assert.deepEqual((await checkPins([{ ...before[0], ref: broken }], before, { resolveUrl })).errors, [`alpha does not exist in acme/skills at ${broken}`]);
+});
+
+test('checkPins checks the skills that stay when a name leaves a copied list', async (t) => {
+  const { repo, resolveUrl } = upstreams(t);
+  const ref = repo('acme/skills').commit({ 'skills/alpha/SKILL.md': '---\nname: alpha\ndescription: [\n---\nbody\n', 'skills/beta/SKILL.md': doc('beta') });
+  const before = [{ repo: 'acme/skills', ref, skills: ['alpha', 'beta'] }];
+  const { errors } = await checkPins([{ ...before[0], skills: ['alpha'] }], before, { resolveUrl });
+  assert.deepEqual(errors, ['alpha/SKILL.md: frontmatter is not valid YAML']);
 });

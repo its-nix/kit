@@ -17,7 +17,8 @@ export function pluginCommands(agent, { plugin, ref }, { commit, prefix }) {
   const claudeRefresh = ['claude', 'plugin', 'marketplace', 'update', MARKETPLACE];
   const claudeInstall = ['claude', 'plugin', 'install', `${name}@${MARKETPLACE}`, '--scope', 'user'];
   const grokInstall = ['grok', 'plugin', 'install', `${plugin}@${ref}`, '--trust'];
-  const checkout = ['git', '-C', vendor, 'checkout', '--detach', ref];
+  // Git overwrites ignored files by default; they can be the user's.
+  const checkout = ['git', '-C', vendor, 'checkout', '--no-overwrite-ignore', '--detach', ref];
   const codex = [
     ['codex', 'plugin', 'marketplace', 'add', NIXKIT],
     ['codex', 'plugin', 'marketplace', 'upgrade', MARKETPLACE],

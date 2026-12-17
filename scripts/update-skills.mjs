@@ -158,9 +158,9 @@ function updateCopy(entry, resolveUrl, report) {
 
 const compareLink = (repo, from, to) => `https://github.com/${repo}/compare/${from}...${to}`;
 
-// Paths outside skills/ that were added, removed or changed; the plugin also ships hooks and code.
-function changedOutsideSkills(directory, from, to) {
-  const outside = (commit) => new Map(listFiles(directory, commit).filter((file) => !file.path.startsWith('skills/'))
+// Paths outside the skill folders that were added, removed or changed; the plugin also ships hooks and code.
+function changedOutsideSkills(directory, from, to, folders) {
+  const outside = (commit) => new Map(listFiles(directory, commit).filter((file) => !folders.some((folder) => file.path.startsWith(`${folder}/`)))
     .map((file) => [file.path, `${file.mode} ${file.oid}`]));
   const before = outside(from);
   const after = outside(to);
@@ -183,8 +183,8 @@ function updatePlugin(plugin, copied, resolveUrl, report) {
       report.push('update the copy in skills/pre-push-review/code-reviewer.md: the upstream review template changed');
       flagged = true;
     }
-    for (const file of changedOutsideSkills(directory, plugin.ref, head)) {
-      report.push(`${short}: ${file} changed outside skills/`);
+    for (const file of changedOutsideSkills(directory, plugin.ref, head, [...beforeFolders.values(), ...afterFolders.values()])) {
+      report.push(`${short}: ${file} changed outside the skill folders`);
       flagged = true;
     }
     for (const name of plugin.skills) {
@@ -259,17 +259,23 @@ export async function checkPins(sources, base, { resolveUrl }) {
   for (const entry of pins(sources)) {
     const old = basePins.find(({ repo, path: folder }) => repo === entry.repo && folder === entry.path);
     const known = new Set(old?.skills);
-    // A plugin installs every upstream skill, so dropping a name from its list needs a check as well.
-    const sameList = entry.skills.every((name) => known.has(name)) && (!entry.plugin || known.size === entry.skills.length);
+    const sameList = known.size === entry.skills.length && entry.skills.every((name) => known.has(name));
     if (old?.ref === entry.ref && sameList) continue;
-    const commits = [...new Set([old?.ref, entry.ref].filter(Boolean))];
-    withCommits(resolveUrl(entry.repo), commits, (directory) => {
+    withCommits(resolveUrl(entry.repo), [entry.ref], (directory) => {
+      // Upstream can rewrite its history. That must not stop a move to a commit it does have.
+      let comparable = Boolean(old);
+      if (old && old.ref !== entry.ref) {
+        try { git(directory, ['fetch', '-q', '--depth', '1', 'origin', old.ref]); } catch {
+          comparable = false;
+          report.push(`${old.ref} could not be fetched from ${entry.repo}, so every skill is reported as new`);
+        }
+      }
       const root = entry.plugin ? 'skills' : entry.path ?? '';
       const read = (commit) => {
         const files = listFiles(directory, commit, root);
         return { files, folders: entry.plugin ? pluginSkillFolders(files) : copySkillFolders(directory, files) };
       };
-      const before = old && read(old.ref);
+      const before = comparable ? read(old.ref) : null;
       const after = read(entry.ref);
       for (const name of entry.skills) {
         const folder = after.folders.get(name);

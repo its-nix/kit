@@ -1096,8 +1096,9 @@ const claudeRecords = () => path.join(claudeDirectory(), 'plugins/installed_plug
 const grokRecords = () => path.join(options.prefix, '.grok/installed-plugins/registry.json');
 const claudeRecord = () => fileJson(claudeRecords())?.plugins?.['superpowers@nixkit']?.find?.(({ scope }) => scope === 'user');
 // Grok's own list of installed plugins. A plugin that is turned off stays in it.
-const grokRecord = () => Object.entries(fileJson(grokRecords())?.repos ?? {})
-  .find(([, repo]) => /^https:\/\/github\.com\/obra\/superpowers(?:\.git)?$/.test(repo?.kind?.url));
+const grokSuperpowers = () => Object.entries(fileJson(grokRecords())?.repos ?? {})
+  .filter(([, repo]) => /^https:\/\/github\.com\/obra\/superpowers(?:\.git)?$/.test(repo?.kind?.url));
+const grokRecord = () => grokSuperpowers()[0];
 
 // Claude Code and Grok must uninstall before they install another commit. Keeps a copy of the plugin folder
 // and of the agent's records about it, and returns the step that puts them back.
@@ -1109,15 +1110,26 @@ function keepInstalled(agent) {
     ? [[claudeRecords(), 'plugins', 'superpowers@nixkit'], [path.join(claudeDirectory(), 'settings.json'), 'enabledPlugins', 'superpowers@nixkit']]
     : [[grokRecords(), 'repos', found[0]]];
   const values = entries.map(([file, group, key]) => fileJson(file)?.[group]?.[key]);
-  if (typeof folder !== 'string' || !lstat(folder)?.isDirectory()) return { restore: () => false, discard: () => {} };
+  if (typeof folder !== 'string' || !lstat(folder)?.isDirectory()) return null;
+  const earlier = claude ? [] : grokSuperpowers().map(([key]) => key);
   checkSafeDestination(folder);
   const store = fs.mkdtempSync(path.join(os.tmpdir(), 'nixkit-plugin-'));
   const copy = (from, to) => fs.cpSync(from, to, { recursive: true, verbatimSymlinks: true });
   copy(folder, path.join(store, 'plugin'));
   return {
+    store,
     discard: () => fs.rmSync(store, { recursive: true, force: true }),
     restore: () => {
-      if (claude ? claudeRecord() : grokRecord()) return false;
+      // Grok names each installation, so a failed one can leave its own folder and record.
+      for (const [key] of claude ? [] : grokSuperpowers().filter(([name]) => !earlier.includes(name))) {
+        const json = fileJson(grokRecords());
+        delete json.repos[key];
+        atomicWrite(grokRecords(), `${JSON.stringify(json, null, 2)}\n`, 'plugin record', checkSafeDestination, portableMode(lstat(grokRecords())));
+        const partial = path.join(path.dirname(grokRecords()), key);
+        if (path.dirname(partial) !== path.dirname(grokRecords())) continue;
+        checkSafeDestination(partial);
+        fs.rmSync(partial, { recursive: true, force: true });
+      }
       checkSafeDestination(folder);
       fs.rmSync(folder, { recursive: true, force: true });
       copy(path.join(store, 'plugin'), folder);
@@ -1127,7 +1139,6 @@ function keepInstalled(agent) {
         json[group] = { ...json[group], [key]: values[index] };
         atomicWrite(file, `${JSON.stringify(json, null, 2)}\n`, 'plugin record', checkSafeDestination, lstat(file) ? portableMode(lstat(file)) : 0o600);
       });
-      return true;
     },
   };
 }
@@ -1135,11 +1146,24 @@ function keepInstalled(agent) {
 function runPluginCommands(agent, commands) {
   const executes = options.apply && process.env.NIXKIT_PLUGIN_RUNNER !== 'echo';
   const kept = executes && commands.some((argv) => argv.includes('uninstall')) ? keepInstalled(agent) : null;
-  try { for (const argv of commands) runPluginCommand(agent, argv); }
-  catch (error) {
-    if (kept?.restore()) error.message += `; put the earlier Superpowers back for ${agent}`;
+  let removing = false;
+  try {
+    for (const argv of commands) {
+      removing ||= argv.includes('uninstall');
+      runPluginCommand(agent, argv);
+    }
+  } catch (error) {
+    if (kept && removing) {
+      try { kept.restore(); } catch (problem) {
+        error.message += `; could not put the earlier Superpowers back for ${agent} (${problem.message}). Its copy is in ${kept.store}`;
+        throw error;
+      }
+      error.message += `; put the earlier Superpowers back for ${agent}`;
+    }
+    kept?.discard();
     throw error;
-  } finally { kept?.discard(); }
+  }
+  kept?.discard();
 }
 
 // The commit of a Git checkout, or '' when it cannot be read.

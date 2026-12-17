@@ -18,7 +18,7 @@ const codex = [
 const grokInstall = ['grok', 'plugin', 'install', `obra/superpowers@${ref}`, '--trust'];
 const claudeInstall = ['claude', 'plugin', 'install', 'superpowers@nixkit', '--scope', 'user'];
 const opencodeAdd = ['opencode', 'plugin', 'add', `superpowers@git+https://github.com/obra/superpowers.git#${ref}`];
-const pinned = ['git', '-C', vendor, 'checkout', '--detach', ref];
+const pinned = ['git', '-C', vendor, 'checkout', '--no-overwrite-ignore', '--detach', ref];
 
 // Per agent: not installed, at another commit, and at the approved commit. Each was run against the real
 // CLI in a throwaway home, except Hermes, whose security scan blocks the plugin. `claude plugin update`

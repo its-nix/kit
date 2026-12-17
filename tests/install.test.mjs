@@ -1698,7 +1698,7 @@ test('--plugins moves the AGY clone to the approved commit and leaves it alone o
   const vendor = path.join(f.prefix, '.gemini/config/vendor/superpowers');
   const head = checkout(vendor, 'https://github.com/obra/superpowers');
   const run = () => f.run(['--plugins', '--agent', 'agy', '--prefix', f.prefix]);
-  assert.match(run().stdout, new RegExp(`^run: git -C .+ checkout --detach ${pluginEntry.ref}$`, 'm'));
+  assert.match(run().stdout, new RegExp(`^run: git -C .+ checkout --no-overwrite-ignore --detach ${pluginEntry.ref}$`, 'm'));
   setPluginRef(f, head);
   assert.doesNotMatch(run().stdout, /^run:/m);
 });
@@ -1752,6 +1752,84 @@ test('--plugins puts the earlier plugin back when its replacement fails to insta
     // Only NixKit's entry goes back; a change that was made meanwhile stays.
     assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { ...JSON.parse(record), added: 1 });
   }
+});
+
+// A replacement that fails after it has already written its own files and record.
+function partialReplacement(t, agent, afterInstall = () => '') {
+  const f = pluginFixture(t);
+  const grok = agent === 'grok';
+  const [outer, key, partial] = grok ? ['repos', 'superpowers-5993746a', 'superpowers-11111111'] : ['plugins', 'superpowers@nixkit', 'superpowers@nixkit'];
+  const parent = path.join(f.prefix, grok ? '.grok/installed-plugins' : '.claude/plugins/cache/nixkit/superpowers');
+  const folder = path.join(parent, grok ? key : '7.0.0');
+  const broken = grok ? path.join(parent, partial) : folder;
+  const file = path.join(f.prefix, grok ? '.grok/installed-plugins/registry.json' : '.claude/plugins/installed_plugins.json');
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, 'README.md'), 'earlier');
+  const recordAt = (commit) => JSON.parse(grok ? grokRegistry('https://github.com/obra/superpowers', commit)
+    : JSON.stringify({ plugins: { [key]: [{ scope: 'user', gitCommitSha: commit, installPath: folder }] } }));
+  const record = recordAt('b'.repeat(40));
+  fs.writeFileSync(file, JSON.stringify(record));
+  f.mock(grok ? 'grok' : 'claude', { body: `const file = ${JSON.stringify(file)};
+  if (process.argv.includes('uninstall')) { fs.rmSync(${JSON.stringify(folder)}, { recursive: true }); fs.writeFileSync(file, '{}'); }
+  if (process.argv.includes('install')) {
+    fs.mkdirSync(${JSON.stringify(broken)}, { recursive: true });
+    fs.writeFileSync(${JSON.stringify(path.join(broken, 'README.md'))}, 'half');
+    fs.writeFileSync(file, JSON.stringify({ ${outer}: { '${partial}': ${JSON.stringify(recordAt(pluginEntry.ref)[outer][key])} } }));
+    ${afterInstall(file)}
+    process.exit(42);
+  }\n` });
+  const result = f.run(['--plugins', '--apply', '--agent', agent, '--prefix', f.prefix]);
+  assert.notEqual(result.status, 0);
+  return { folder, broken, records: () => JSON.parse(fs.readFileSync(file, 'utf8'))[outer], earlier: record[outer], result };
+}
+
+test('--plugins puts the earlier plugin back when the failed replacement left a record', (t) => {
+  for (const agent of ['grok', 'claude-code']) {
+    const { folder, broken, records, earlier, result } = partialReplacement(t, agent);
+    assert.match(result.stderr, /put the earlier Superpowers back/, agent);
+    assert.equal(fs.readFileSync(path.join(folder, 'README.md'), 'utf8'), 'earlier', agent);
+    assert.equal(broken !== folder && fs.existsSync(broken), false, agent);
+    assert.deepEqual(records(), earlier, agent);
+  }
+});
+
+test('--plugins keeps its copy of the earlier plugin and names it when it cannot put it back', (t) => {
+  const { result } = partialReplacement(t, 'grok', (file) => `fs.rmSync(file); fs.mkdirSync(file); fs.writeFileSync(file + '/x', '');`);
+  const store = /could not put the earlier Superpowers back.*copy is in (\S+)/.exec(result.stderr)?.[1];
+  assert.ok(store, result.stderr);
+  t.after(() => fs.rmSync(store, { recursive: true, force: true }));
+  assert.match(result.stderr, /grok failed \(42\)/);
+  assert.equal(fs.readFileSync(path.join(store, 'plugin/README.md'), 'utf8'), 'earlier');
+});
+
+test('--plugins never overwrites an ignored file when it moves the AGY clone', (t) => {
+  const f = pluginFixture(t); f.mock('agy');
+  const url = 'https://github.com/obra/superpowers';
+  const upstream = path.join(f.prefix, 'upstream');
+  const vendor = path.join(f.prefix, '.gemini/config/vendor/superpowers');
+  const before = checkout(upstream, url);
+  const git = (cwd, ...args) => {
+    const result = spawnSync('git', ['-C', cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.org', ...args], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  fs.mkdirSync(path.dirname(vendor), { recursive: true });
+  git(f.prefix, 'clone', '-q', upstream, vendor);
+  git(vendor, 'remote', 'set-url', 'origin', url);
+  const notes = 'skills/mine/notes.local';
+  for (const [folder, text] of [[upstream, 'upstream'], [vendor, 'mine']]) {
+    fs.mkdirSync(path.join(folder, 'skills/mine'), { recursive: true });
+    fs.writeFileSync(path.join(folder, notes), text);
+  }
+  fs.appendFileSync(path.join(vendor, '.git/info/exclude'), '*.local\n');
+  git(upstream, 'add', '-A'); git(upstream, 'commit', '-qm', 'Ship the file');
+  setPluginRef(f, git(upstream, 'rev-parse', 'HEAD'));
+  fs.writeFileSync(path.join(f.prefix, '.gitconfig'), `[url "file://${upstream}"]\n\tinsteadOf = ${url}\n`);
+  const result = f.run(['--plugins', '--apply', '--agent', 'agy', '--prefix', f.prefix]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /git failed/);
+  assert.equal(fs.readFileSync(path.join(vendor, notes), 'utf8'), 'mine');
+  assert.equal(git(vendor, 'rev-parse', 'HEAD'), before);
 });
 
 test('--plugins never moves an installed Hermes plugin past its security scan', (t) => {
