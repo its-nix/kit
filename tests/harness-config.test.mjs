@@ -58,7 +58,7 @@ for (const [agent, { file, absent, unrelated }] of Object.entries(cases)) {
     if (agent === 'claude-code' || agent === 'opencode') {
       assert.equal(JSON.parse(text).theme, 'dark');
     } else if (agent === 'agy') {
-      assert.deepEqual(JSON.parse(text).entries[0], { path: 'mine', exclude: [] });
+      assert.deepEqual(JSON.parse(text).entries, [{ path: 'mine', exclude: [] }, { path: 'vendor/superpowers/skills', exclude: ['writing-skills'] }]);
       assert.deepEqual(JSON.parse(text).inherits, [{ path: '~/team/skills.json' }]);
     } else {
       assert.ok(text.startsWith(unrelated));
