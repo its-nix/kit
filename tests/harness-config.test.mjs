@@ -43,8 +43,8 @@ const cases = {
   },
   agy: {
     file: `${prefix}/.gemini/config/skills.json`,
-    absent: `${JSON.stringify([{ path: 'vendor/superpowers/skills', exclude: ['writing-skills'] }], null, 2)}\n`,
-    unrelated: `${JSON.stringify([{ path: 'mine', exclude: [] }], null, 2)}\n`,
+    absent: `${JSON.stringify({ entries: [{ path: 'vendor/superpowers/skills', exclude: ['writing-skills'] }] }, null, 2)}\n`,
+    unrelated: `${JSON.stringify({ inherits: [{ path: '~/team/skills.json' }], entries: [{ path: 'mine', exclude: [] }] }, null, 2)}\n`,
   },
 };
 
@@ -58,7 +58,8 @@ for (const [agent, { file, absent, unrelated }] of Object.entries(cases)) {
     if (agent === 'claude-code' || agent === 'opencode') {
       assert.equal(JSON.parse(text).theme, 'dark');
     } else if (agent === 'agy') {
-      assert.deepEqual(JSON.parse(text)[0], { path: 'mine', exclude: [] });
+      assert.deepEqual(JSON.parse(text).entries, [{ path: 'mine', exclude: [] }, { path: 'vendor/superpowers/skills', exclude: ['writing-skills'] }]);
+      assert.deepEqual(JSON.parse(text).inherits, [{ path: '~/team/skills.json' }]);
     } else {
       assert.ok(text.startsWith(unrelated));
     }
@@ -279,13 +280,20 @@ test('nothing turned off leaves every config as it is, apart from what loads the
     assert.deepEqual(JSON.stringify(render(agent, render(agent, unrelated).text, empty).text).includes('writing-skills'), false);
   }
   assert.equal(render('grok', render('grok', cases.grok.unrelated).text, empty).text, cases.grok.unrelated);
-  assert.deepEqual(JSON.parse(render('agy', null, empty).text), [{ path: 'vendor/superpowers/skills', exclude: [] }]);
+  assert.deepEqual(JSON.parse(render('agy', null, empty).text), { entries: [{ path: 'vendor/superpowers/skills', exclude: [] }] });
   assert.deepEqual(JSON.parse(render('opencode', null, empty).text), { plugins: ['superpowers@git+https://github.com/obra/superpowers.git#' + 'a'.repeat(40)] });
 });
 
 test('a JSON config that already says the right thing keeps its own formatting', () => {
   const current = '{"permissions":{"deny":["Skill(superpowers:writing-skills)"]},\n\n"theme":"dark"}';
   assert.equal(render('claude-code', current).text, current);
+});
+
+test('agy: repairs the bare list that NixKit wrote before, which AGY rejects', () => {
+  const current = JSON.stringify([{ path: 'mine' }, { path: 'vendor/superpowers/skills', exclude: [] }]);
+  assert.deepEqual(JSON.parse(render('agy', current).text), {
+    entries: [{ path: 'mine' }, { path: 'vendor/superpowers/skills', exclude: ['writing-skills'] }],
+  });
 });
 
 test('hermes: adds its block after comments and a plain document marker', () => {
