@@ -1353,10 +1353,10 @@ function planPlugins(plugin) {
     const kept = keep.filter((destination) => !seen.has(destination)).map(keptWarning);
     let retired = remove.filter((destination) => !seen.has(destination));
     for (const destination of [...keep, ...remove]) seen.add(destination);
-    // Not yet confirmed in AGY itself: that it loads the skills named in its personal skills.json. So links in
-    // the folder AGY reads stay, also when another agent shares that folder.
+    // AGY's command line loads the skills named in its personal skills.json, but its app is not confirmed yet.
+    // So links in the folder AGY reads stay, also when another agent shares that folder.
     const forAgy = retired.filter((destination) => path.dirname(destination) === skillDirectory('agy'));
-    kept.push(...forAgy.map((destination) => `kept ${destination}: remove it once AGY lists this skill from vendor/superpowers`));
+    kept.push(...forAgy.map((destination) => `kept ${destination}: remove it once both AGY's command line and its app list this skill from vendor/superpowers`));
     retired = retired.filter((destination) => !forAgy.includes(destination));
     retired = retired.filter((destination) => {
       const waiting = agent === 'hermes' ? [] : waitingReaders(path.dirname(destination));
