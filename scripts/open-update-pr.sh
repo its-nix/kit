@@ -28,14 +28,14 @@ fi
 git switch -c "$branch"
 git commit -m "Move skill pins forward" -- sources.json .claude-plugin/marketplace.json .agents/plugins/marketplace.json
 git push --force-with-lease="refs/heads/$branch:$old" origin "HEAD:refs/heads/$branch"
+# GitHub holds the tests of a pull request that a workflow opens until a person approves them.
+printf '\nBefore merging: read the changes, then approve the waiting tests at the bottom of this pull request.\n' >> "$REPORT"
 pr="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number')"
 if [ -n "$pr" ]; then
   gh pr edit "$pr" --body-file "$REPORT"
 else
   pr="$(gh pr create --base main --head "$branch" --title "Move skill pins forward" --body-file "$REPORT")"
 fi
-# GitHub runs nothing for a pull request that a workflow opens, so start the required checks here.
-gh workflow run ci.yml --ref "$branch"
 if [ "$FLAGGED" = "true" ]; then
   gh label create needs:review --force --color d93f0b --description "Needs a human review"
   gh pr edit "$pr" --add-label needs:review

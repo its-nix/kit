@@ -21,7 +21,8 @@ function fixture(t) {
   };
   fs.mkdirSync(path.join(base, 'bin'));
   fs.mkdirSync(work);
-  fs.writeFileSync(path.join(base, 'bin/gh'), '#!/bin/sh\necho "$*" >> "$CALLS"\n', { mode: 0o755 });
+  // Records each call, and the pull request text it would send.
+  fs.writeFileSync(path.join(base, 'bin/gh'), '#!/bin/sh\necho "$*" >> "$CALLS"\nfor last; do :; done\n[ -f "$last" ] && cat "$last" >> "$CALLS"\nexit 0\n', { mode: 0o755 });
   fs.writeFileSync(env.REPORT, 'report\n');
   fs.writeFileSync(env.CALLS, '');
   git('init', '-q', '--bare', '../origin.git');
@@ -60,7 +61,9 @@ test('a retry on the same day replaces the branch while only the bot has committ
   f.git('fetch', '-q', 'origin', ref);
   for (const file of ['sources.json', ...marketplaces]) assert.equal(f.git('show', `FETCH_HEAD:${file}`), 'new 2');
   assert.match(f.calls(), /pr create --base main /);
-  assert.match(f.calls(), /workflow run ci\.yml/);
+  // GitHub does not count a run that the job starts, so a person approves the one GitHub prepares.
+  assert.doesNotMatch(f.calls(), /workflow run/);
+  assert.match(f.calls(), /^report\n\nBefore merging: .*approve.*tests/m);
 });
 
 test('a retry after that day\'s branch was merged starts again', (t) => {
