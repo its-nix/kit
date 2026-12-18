@@ -2444,3 +2444,48 @@ test('--plugins does not overwrite a config edited while it runs', (t) => {
   assert.match(result.stderr, /config\.toml changed while it was being updated/);
   assert.equal(fs.readFileSync(config, 'utf8'), 'edited\n');
 });
+
+test('a Python cache made by running a skill is removed instead of counting as an edit', (t) => {
+  const f = fixture(t);
+  const args = ['--apply', '--agent', 'codex', '--prefix', f.prefix];
+  assert.equal(f.run([...args, '--offline']).status, 0);
+  const cache = path.join(f.skill, '__pycache__');
+  fs.mkdirSync(cache, { recursive: true });
+  fs.writeFileSync(path.join(cache, 'tool.cpython-313.pyc'), 'bytecode');
+  const result = f.run([...args, '--offline']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout + result.stderr, /Removed Python cache .*sample-skill\/__pycache__/);
+  assert.equal(fs.existsSync(cache), false);
+});
+
+test('a moved pin replaces a cached skill whose only change is a Python cache', (t) => {
+  const f = movedPinFixture(t);
+  fs.mkdirSync(path.join(f.skill, '__pycache__'));
+  fs.writeFileSync(path.join(f.skill, '__pycache__/tool.cpython-313.pyc'), 'bytecode');
+  const result = f.run(f.args);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(f.lockText()).skills['sample-skill'].ref, '2'.repeat(40));
+});
+
+test('a Python cache next to a real edit still stops the installer and is kept', (t) => {
+  const f = movedPinFixture(t);
+  fs.mkdirSync(path.join(f.skill, '__pycache__'));
+  fs.writeFileSync(path.join(f.skill, '__pycache__/tool.cpython-313.pyc'), 'bytecode');
+  fs.writeFileSync(f.document, 'my edit');
+  const result = f.run(f.args);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Content hash mismatch for sample-skill/);
+  assert.equal(fs.existsSync(path.join(f.skill, '__pycache__/tool.cpython-313.pyc')), true);
+  assert.equal(f.lockText(), f.oldLock);
+});
+
+test('a preview leaves a Python cache in place', (t) => {
+  const f = fixture(t);
+  assert.equal(f.run(['--apply', '--agent', 'codex', '--prefix', f.prefix, '--offline']).status, 0);
+  const cache = path.join(f.skill, '__pycache__');
+  fs.mkdirSync(cache);
+  fs.writeFileSync(path.join(cache, 'tool.cpython-313.pyc'), 'bytecode');
+  const result = f.run(['--agent', 'codex', '--prefix', f.prefix, '--offline']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.existsSync(path.join(cache, 'tool.cpython-313.pyc')), true);
+});

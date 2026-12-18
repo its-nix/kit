@@ -224,7 +224,7 @@ function portableMode(entry) { return entry.mode & 0o777; }
 
 // Versioned, length-delimited serialization of paths, types, portable modes,
 // file lengths/digests, and symlink targets. Root metadata is included too.
-function directoryHash(directory) {
+function directoryHash(directory, { skip = () => false } = {}) {
   const hash = createHash('sha256');
   hash.update('nixkit-directory-hash-v2\0');
   function record(type, relative, entry, payload = null) {
@@ -238,6 +238,7 @@ function directoryHash(directory) {
       const absolute = path.join(current, name);
       const child = relative ? `${relative}/${name}` : name;
       const entry = fs.lstatSync(absolute);
+      if (skip(name, entry)) continue;
       if (entry.isDirectory()) { record(1, child, entry); visit(absolute, child); }
       else if (entry.isFile()) {
         const bytes = fs.readFileSync(absolute);
@@ -250,6 +251,26 @@ function directoryHash(directory) {
   record(1, '', fs.lstatSync(directory));
   visit(directory);
   return hash.digest('hex');
+}
+
+// Python writes __pycache__ folders when a skill's scripts run. When they are the only difference from
+// the lock, remove them: Python rebuilds them from the checked sources. Any other difference still fails.
+const isPythonCache = (name, entry) => name === '__pycache__' && entry.isDirectory();
+function dropPythonCaches(directory, expected) {
+  if (directoryHash(directory) === expected || directoryHash(directory, { skip: isPythonCache }) !== expected) return;
+  const caches = [];
+  (function find(current) {
+    for (const name of fs.readdirSync(current)) {
+      const absolute = path.join(current, name);
+      const entry = fs.lstatSync(absolute);
+      if (isPythonCache(name, entry)) caches.push(absolute);
+      else if (entry.isDirectory()) find(absolute);
+    }
+  })(directory);
+  for (const cache of caches) {
+    fs.rmSync(cache, { recursive: true });
+    console.log(`Removed Python cache ${cache}`);
+  }
 }
 
 function validateSkillTree(directory, name) {
@@ -448,6 +469,7 @@ function outdatedSkills(names, sourceBySkill, skillsRoot, lock) {
     const { repo } = sourceBySkill.get(name);
     if (repo !== entry.repo) fail(`Provenance mismatch: ${name} now comes from ${repo} instead of ${entry.repo}. Review it, move ${directory} aside and rerun.`);
     validateSkillTree(directory, name);
+    dropPythonCaches(directory, entry.sha256);
     if (directoryHash(directory) !== entry.sha256) fail(`Content hash mismatch for ${name}: its source moved, but the cached skill was edited. Move ${directory} aside and rerun.`);
     return true;
   });
@@ -464,6 +486,7 @@ function validateIntegrity(names, sourceBySkill, skillsRoot, lock) {
     if (!sameProvenance(entry, source)) fail(`Integrity/provenance metadata mismatch for ${name}: expected ${sourceLabel(source)}.`);
     const directory = path.join(skillsRoot, name);
     validateSkillTree(directory, name);
+    dropPythonCaches(directory, entry.sha256);
     const actual = directoryHash(directory);
     if (entry.sha256 !== actual) fail(`Content hash mismatch for ${name}: cached skill does not match its integrity lock.`);
   }
