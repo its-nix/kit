@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
@@ -48,14 +48,17 @@ function target(url, ref, intended) {
 }
 
 // At most two review rounds per registered change, and a third only when a fix added new behaviour.
-// A passing review starts a new count, so later work on the branch gets its own rounds.
-function rejectedRounds(url, ref, requirements) {
+// Receipts carry a sequence number per branch, written under the branch lock, so the order never
+// depends on the clock. A passing review starts a new count, so later work on the branch gets its own rounds.
+function rounds(url, ref, requirements) {
   const decisions = join(state, 'decisions');
   const receipts = (existsSync(decisions) ? readdirSync(decisions) : []).filter(name => /^[a-f0-9]{64}$/.test(name))
-    .map(name => ({ ...load(join(decisions, name)), at: statSync(join(decisions, name), { bigint: true }).mtimeNs }))
-    .filter(receipt => { const id = parseIdentity(receipt.identity); return id.url === url && id.ref === ref && id.requirements === requirements; });
-  const lastPass = receipts.filter(receipt => receipt.passed === true).reduce((latest, receipt) => receipt.at > latest ? receipt.at : latest, -1n);
-  return receipts.filter(receipt => receipt.passed === false && receipt.at > lastPass).length;
+    .map(name => load(join(decisions, name)))
+    .filter(receipt => { const id = parseIdentity(receipt.identity); return id.url === url && id.ref === ref; });
+  const seq = receipt => Number.isSafeInteger(receipt.seq) ? receipt.seq : 0;
+  const current = receipts.filter(receipt => parseIdentity(receipt.identity).requirements === requirements);
+  const lastPass = Math.max(-1, ...current.filter(receipt => receipt.passed === true).map(seq));
+  return { next: Math.max(0, ...receipts.map(seq)) + 1, rejected: current.filter(receipt => receipt.passed === false && seq(receipt) > lastPass).length };
 }
 
 async function check(url, ref, head, old, thirdRound = false) {
@@ -83,10 +86,6 @@ async function check(url, ref, head, old, thirdRound = false) {
     console.error('Reused independent review for ' + head);
     return;
   }
-  const rounds = rejectedRounds(url, ref, spec.requirements);
-  if (rounds >= (thirdRound ? 3 : 2))
-    throw new Error(rounds + ' review rounds rejected ' + ref + '. Show the open findings to the owner, who decides whether to push without a pass.' +
-      (thirdRound ? '' : ' If a fix added new behaviour, run gate.mjs review once with --third-round.'));
   const diff = git(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--binary', '--submodule=short', '--ignore-submodules=none', '--no-relative', start, head, '--']);
   if (!diff.trim()) throw new Error('Nothing to review: the branch has no net change against its base (empty or self-cancelling commits)');
   if (/^GIT binary patch$/m.test(diff)) throw new Error('Change cannot be reviewed completely: it contains a binary patch');
@@ -95,18 +94,25 @@ async function check(url, ref, head, old, thirdRound = false) {
   const prompt = template.replaceAll('[BASE_SHA]', start).replaceAll('[HEAD_SHA]', head)
     .replaceAll('[DESCRIPTION]', 'Outgoing changes for ' + ref).replaceAll('[PLAN_OR_REQUIREMENTS]', () => spec.requirements) + diff;
   mkdirSync(dirname(receipt), { recursive: true, mode: 0o700 });
-  const lock = receipt + '.pending';
+  // One lock per branch, so two reviews of different heads can't both use the last round.
+  const lock = join(dirname(receipt), hash(JSON.stringify([url, ref])) + '.pending');
   try { mkdirSync(lock, { mode: 0o700 }); } catch (error) {
     if (error.code === 'EEXIST') throw new Error('Review already in progress. If its process exited, remove ' + lock);
     throw error;
   }
+  let seq;
   try {
     if (existsSync(receipt)) throw new Error('Concurrent review completed; retry the push');
+    const { next, rejected } = rounds(url, ref, spec.requirements);
+    if (rejected >= (thirdRound ? 3 : 2))
+      throw new Error(rejected + ' review rounds rejected ' + ref + '. Show the open findings to the owner, who decides whether to push without a pass.' +
+        (rejected === 2 && !thirdRound ? ' If a fix added new behaviour, run gate.mjs review once with --third-round.' : ''));
+    seq = next;
     const result = await review(prompt, builders, head);
-    save(receipt, { identity, reviewer: result.model, passed: true });
+    save(receipt, { identity, reviewer: result.model, passed: true, seq });
     console.error(result.report);
   } catch (error) {
-    if (error.rejected) save(receipt, { identity, passed: false, report: error.message });
+    if (error.rejected) save(receipt, { identity, passed: false, report: error.message, seq });
     throw error;
   } finally {
     rmdirSync(lock);
@@ -146,7 +152,7 @@ async function run([action, remote, branch, base, requirements, ...rest]) {
   } else if (action === 'review') {
     const options = [base, requirements, ...rest].filter(arg => arg !== undefined);
     const unknown = options.find(arg => arg !== '--third-round');
-    if (unknown) throw new Error('Unknown option ' + unknown + '; review takes only --third-round');
+    if (unknown !== undefined) throw new Error('Unknown option ' + JSON.stringify(unknown) + '; review takes only --third-round');
     const ref = 'refs/heads/' + branch;
     const head = command(['rev-parse', '--verify', ref]);
     await check(urlFor(remote), ref, head, '0'.repeat(head.length), options.includes('--third-round'));

@@ -81,8 +81,8 @@ test('the review brief carries the template, every blocking rule and the severit
   assert.match(readFileSync(new URL('../skills/pre-push-review/LICENSE-superpowers', import.meta.url), 'utf8'), /MIT License[\s\S]*Jesse Vincent/);
 });
 
-import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -584,7 +584,7 @@ exit 1
   assert.equal(readFileSync(join(root, 'prompt'), 'utf8'), 'review prompt');
 });
 
-test('two rejected rounds stop the review, and a third runs only when asked for once', t => {
+test('two rejected rounds stop the review, and a third runs only when asked for once', async t => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'nixkit-rounds-test-')));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const src = join(home, 'src');
@@ -599,10 +599,18 @@ test('two rejected rounds stop the review, and a third runs only when asked for 
   const git = (...args) => run('git', args);
   const cmd = (...args) => run(process.execPath, [gate, ...args]);
   const file = (path, content, mode) => writeFileSync(join(home, path), content, { mode });
-  file('bin/claude', '#!/bin/sh\ncat > /dev/null\necho call >> "$HOME/calls"\ncat "$HOME/response"\n', 0o755);
+  // The reviewer waits while the file "hold" exists, so a test can keep one review running.
+  file('bin/claude', '#!/bin/sh\ncat > /dev/null\necho call >> "$HOME/calls"\nwhile [ -f "$HOME/hold" ]; do sleep 0.05; done\ncat "$HOME/response"\n', 0o755);
   const verdict = answer => file('response', response('claude-sonnet-5-5', '**Ready to merge?** ' + answer).map(row => JSON.stringify(row)).join('\n'));
-  const calls = () => readFileSync(join(home, 'calls'), 'utf8').split('\n').filter(Boolean).length;
+  const calls = () => existsSync(join(home, 'calls')) ? readFileSync(join(home, 'calls'), 'utf8').split('\n').filter(Boolean).length : 0;
   const add = name => { file('src/' + name, name + '\n'); git('add', '--', name); git('commit', '-m', name); };
+  const rejectTwice = (branch, names) => {
+    verdict('With fixes');
+    for (const name of names) {
+      assert.throws(() => cmd('review', 'origin', branch), /Review requires attention/);
+      add(name);
+    }
+  };
   git('init', '-b', 'main');
   git('config', 'user.name', 'fixture');
   git('config', 'user.email', 'fixture@localhost');
@@ -620,12 +628,11 @@ test('two rejected rounds stop the review, and a third runs only when asked for 
   file('requirements', 'Add the requested fixtures.');
   add('one');
   cmd('register', 'origin', 'feature', 'main', join(home, 'requirements'), id);
-  verdict('With fixes');
-  assert.throws(() => cmd('review', 'origin', 'feature'), /Review requires attention/);
-  add('fix-one');
-  assert.throws(() => cmd('review', 'origin', 'feature'), /Review requires attention/);
+  // An empty argument does not hide an unknown option.
+  assert.throws(() => cmd('review', 'origin', 'feature', '', '--fourth'), /Unknown option/);
+  assert.equal(calls(), 0);
+  rejectTwice('feature', ['fix-one', 'fix-two']);
   assert.equal(calls(), 2);
-  add('fix-two');
   verdict('Yes');
   // The limit holds for a push as well as for review, and no model is asked a third time.
   assert.throws(() => git('push', 'origin', 'feature'), /2 review rounds rejected refs\/heads\/feature.*--third-round/s);
@@ -637,25 +644,40 @@ test('two rejected rounds stop the review, and a third runs only when asked for 
   add('fix-three');
   verdict('Yes');
   assert.throws(() => cmd('review', 'origin', 'feature', '--third-round'), /3 review rounds rejected/);
+  // After three rounds, the message no longer offers a third.
+  assert.throws(() => cmd('review', 'origin', 'feature'), error => /3 review rounds rejected/.test(error.message) && !/--third-round/.test(error.message));
   assert.equal(calls(), 3);
-  assert.throws(() => cmd('review', 'origin', 'feature', '--fourth'), /Unknown option --fourth/);
-  // A passing review starts a new count for the work after it.
+  assert.throws(() => cmd('review', 'origin', 'feature', '--fourth'), /Unknown option "--fourth"/);
+
+  // A passing review starts a new count, even when the clock moved back before it was saved.
   git('switch', '-c', 'next', 'main');
   add('two');
   cmd('register', 'origin', 'next', 'main', join(home, 'requirements'), id);
-  verdict('With fixes');
-  for (const name of ['fix-a', 'fix-b']) {
-    assert.throws(() => cmd('review', 'origin', 'next'), /Review requires attention/);
-    add(name);
-  }
+  rejectTwice('next', ['fix-a', 'fix-b']);
   verdict('Yes');
   cmd('review', 'origin', 'next', '--third-round');
+  const stateRoot = join(home, '.local/state/nixkit/pre-push-review');
+  const decisions = join(stateRoot, readdirSync(stateRoot)[0], 'decisions');
+  // The earlier rejections now look newer than the pass, as after the clock was set back.
+  for (const name of readdirSync(decisions).filter(name => !name.endsWith('.pending')))
+    if (JSON.parse(readFileSync(join(decisions, name), 'utf8')).passed === false) utimesSync(join(decisions, name), new Date('2100-01-01'), new Date('2100-01-01'));
   add('later');
-  verdict('With fixes');
-  assert.throws(() => cmd('review', 'origin', 'next'), /Review requires attention/);
-  add('later-fix');
-  assert.throws(() => cmd('review', 'origin', 'next'), /Review requires attention/);
-  add('later-fix-2');
+  rejectTwice('next', ['later-fix', 'later-fix-2']);
   assert.throws(() => cmd('review', 'origin', 'next'), /2 review rounds rejected refs\/heads\/next/);
   assert.equal(calls(), 8);
+
+  // Two reviews of one branch never run at once, even for different heads.
+  git('switch', '-c', 'busy', 'main');
+  add('three');
+  cmd('register', 'origin', 'busy', 'main', join(home, 'requirements'), id);
+  verdict('With fixes');
+  file('hold', '');
+  const first = spawn(process.execPath, [gate, 'review', 'origin', 'busy'], { cwd: src, env, stdio: 'ignore' });
+  const done = new Promise(resolve => first.on('exit', resolve));
+  while (calls() < 9) await new Promise(resolve => setTimeout(resolve, 20));
+  add('three-fix');
+  assert.throws(() => cmd('review', 'origin', 'busy'), /Review already in progress/);
+  rmSync(join(home, 'hold'));
+  assert.equal(await done, 1);
+  assert.equal(calls(), 9);
 });
