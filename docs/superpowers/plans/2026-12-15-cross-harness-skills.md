@@ -219,7 +219,7 @@ Expected: PASS.
 
 - [ ] **Step 5: Smoke test on this Mac.** Run `./install.sh --plugins --agent codex` with no `--apply`. Expected: it prints the codex commands and `~/.codex/config.toml`, and nothing changes. Do not run `--apply` on the real home without the user's go-ahead.
 
-- [ ] **Step 5b: Recheck the AGY personal entry (spec open item 1).** Until this check passes, `--plugins` keeps the old AGY links. Apply `--plugins --agent agy --prefix <empty test home>`, ask the user to sign in there with `HOME=<empty test home> agy login`, then ask `agy` in that home to list skills whose names contain `brainstorming`. Expected: one entry, from `<empty test home>/.gemini/config/vendor/superpowers/skills`. Repeat the check in AGY's app, then add one Superpowers name to `disabled`, rerun `--plugins --agent agy`, and check that both the command line and the app hide it. Only when all of this passes, let the installer remove AGY links like the others. (2026-12-18: the command-line listing passed in the real home; the app and `exclude` checks are still open, so the installer keeps the AGY links.) If none loads, stop and report. Do not switch AGY to a plugin install, because plugin skills ignore `exclude`.
+- [ ] **Step 5b: Recheck the AGY personal entry (spec open item 1).** Until this check passes, `--plugins` keeps the old AGY links. Apply `./install.sh --apply --plugins --agent agy --prefix "<empty test home>"`, ask the user to sign in there with `HOME=<empty test home> agy login`, then ask `agy` in that home to list skills whose names contain `brainstorming`. Expected: one entry, from `<empty test home>/.gemini/config/vendor/superpowers/skills`. Repeat the check in AGY's app, then add one Superpowers name to `disabled`, rerun `./install.sh --apply --plugins --agent agy --prefix "<empty test home>"`, and check that both the command line and the app hide it. Only when all of this passes, let the installer remove AGY links like the others. (2026-12-18: the command-line listing passed in the real home; the app and `exclude` checks are still open, so the installer keeps the AGY links.) If none loads, stop and report. Do not switch AGY to a plugin install, because plugin skills ignore `exclude`.
 
 - [ ] **Step 6: Commit** `install.mjs tests/install.test.mjs` with the message "Add the --plugins action".
 
@@ -302,7 +302,7 @@ Use `git ls-remote <url> HEAD` for HEAD. For each changed repo, fetch the old an
 
 ### Task 8: Merge policy decision (stop and ask)
 
-The ruleset on `main` requires a PR, both CI checks, and extra approval for unattributed changes. PRs opened with `GITHUB_TOKEN` do not start CI runs. Automatic merging therefore needs a permission change, and the user has to decide it.
+The ruleset on `main` requires a PR, both CI checks, and extra approval for unattributed changes. PRs opened with `GITHUB_TOKEN` start CI only after a person approves the waiting run (see "Tasks 7 and 8" below). Automatic merging therefore needs a permission change, and the user has to decide it.
 
 - [ ] **Step 1: Ask the user to choose one option, and do nothing until they answer.**
   - **A. Human merge (no change).** The bot opens the PR and a person merges it. This is what Task 7 ships.
@@ -352,7 +352,7 @@ These replace the matching text in the tasks.
 
 **Task 3, plugin commands**
 
-- Codex runs the same commands every time, because they can repeat. Grok's own registry file shows whether the plugin is installed. OpenCode gets `opencode plugin add` with the approved commit. Since Superpowers was pinned, it does not update by itself: the installer runs the same command again after `ref` moves. The installer reads no TOML to decide this.
+- Codex runs the same commands whenever the approved commit is not yet installed and turned on, because they can repeat; otherwise it runs none. Grok's own registry file shows whether the plugin is installed. OpenCode gets `opencode plugin add` with the approved commit. Since Superpowers was pinned, it does not update by itself: the installer runs the same command again after `ref` moves. The installer reads no TOML to decide this.
 - Step 5 found no reason to drop Grok's own commands. `grok plugin install obra/superpowers --trust` works in a home without Claude Code, so Grok keeps them.
 - Commands run in the home that `--prefix` names. A plugin that is turned off counts as missing and is turned back on.
 - Hermes commands run in the profile that `--prefix` names. The Hermes security scan blocks Superpowers today. NixKit does not override it. Old copies stay, and a new profile has no Superpowers skills; the spec describes both cases.
@@ -408,4 +408,5 @@ These replace the matching text in the tasks.
 - Claude Code and Grok remove the old version before they install a new one. If the install fails, NixKit puts the old version back, or prints where its copy is when it cannot.
 - Hermes moves an installed plugin only with `--force`, which skips its scan, so NixKit stops and prints the command.
 - AGY reads `skills.json` as an object with an `entries` list. NixKit rewrites a bare list from an earlier version into that form (PR #37).
+- Run the installer from an up-to-date `main`. Claude Code and Codex install the commit named in the marketplace files on GitHub's `main`, while the turned-off names come from the local `sources.json`.
 - What still needs a person: a Codex, Grok or Hermes config with its own skills settings gets the printed names by hand, and `--instructions` does not cover Hermes.

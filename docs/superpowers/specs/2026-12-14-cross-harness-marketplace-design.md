@@ -57,7 +57,7 @@ The gstack `office-hours` questioning text is rewritten into `grilling` guidance
 
 ### 1. Superpowers: a whole plugin at the approved commit
 
-Claude Code, Codex, OpenCode and Grok install Superpowers from upstream through their own plugin systems. AGY uses a local checkout, and the Hermes scan blocks the plugin today. Each one installs the commit in `ref`, never a newer one; the daily PR moves `ref`. Few of its skills are turned off, so harnesses that can't turn off single plugin skills lose little.
+Claude Code, Codex, OpenCode and Grok install Superpowers from upstream through their own plugin systems. AGY uses a local checkout, and the Hermes scan blocks the plugin today. Each one installs the commit in `ref`, never a newer one; the daily PR moves `ref`. Run the installer from an up-to-date `main`: Claude Code and Codex take the commit from the marketplace files on GitHub's `main`, while the turned-off names come from the local `sources.json`, so a stale checkout could install a new skill without turning it off. Few of its skills are turned off, so harnesses that can't turn off single plugin skills lose little.
 
 | Harness | Install | Updates |
 | --- | --- | --- |
