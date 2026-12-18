@@ -61,11 +61,11 @@ Claude Code, Codex, OpenCode and Grok install Superpowers from upstream through 
 
 | Harness | Install | Updates |
 | --- | --- | --- |
-| Claude Code | NixKit marketplace entry with `source: github` at the approved commit | When the installer runs `--plugins` again after `ref` moved: it removes the old version and installs the new one, and puts the old one back if that fails. `autoUpdate` is not set |
+| Claude Code | NixKit marketplace entry with `source: github` at the approved commit | When the installer runs `--plugins` again after `ref` moved: it removes the old version and installs the new one. If that fails, it puts the old one back, or prints where its copy is when it cannot. `autoUpdate` is not set |
 | Codex | NixKit marketplace entry at the approved commit | When the installer runs `--plugins` again (`codex plugin marketplace upgrade`, then `codex plugin add`). It takes the commit from the marketplace file on `main` |
 | OpenCode | `opencode plugin add` with the Git URL and the approved commit | When the installer runs `--plugins` again after `ref` moved. A pinned entry does not update by itself. NixKit never runs `opencode plugin update`, which needs a background service that may belong to another home |
-| Hermes | `hermes plugins install obra/superpowers --enable`. Tested 2026-12-16: the Hermes security scan blocks it, and NixKit does not override the scan. See [Hermes while the scan blocks](#hermes-while-the-scan-blocks) | Hermes moves an installed plugin only with `--force`, which skips its scan, so NixKit stops and prints the command for a person to decide |
-| Grok | `grok plugin install obra/superpowers@<ref> --trust`. Tested 2026-12-16 in a home without Claude Code | When the installer runs `--plugins` again after `ref` moved: it removes the old version and installs the new one, and puts the old one back if that fails |
+| Hermes | `hermes plugins install obra/superpowers --ref <ref> --enable`. Tested 2026-12-16: the Hermes security scan blocks it, and NixKit does not override the scan. See [Hermes while the scan blocks](#hermes-while-the-scan-blocks) | Hermes moves an installed plugin only with `--force`, which skips its scan, so NixKit stops and prints the command for a person to decide |
+| Grok | `grok plugin install obra/superpowers@<ref> --trust`. Tested 2026-12-16 in a home without Claude Code | When the installer runs `--plugins` again after `ref` moved: it removes the old version and installs the new one. If that fails, it puts the old one back, or prints where its copy is when it cannot |
 | AGY | A local checkout inside `~/.gemini/config/` at the approved commit, listed in `skills.json` as `{"entries": [{"path": "vendor/superpowers/skills", "exclude": [...]}]}` (not a plugin). AGY rejects the whole file when `entries` is missing and the file is a bare list. Git plugin installs are copies with no update command, and plugin skills ignore `exclude` | `git fetch` and a detached checkout of `ref`, when the installer runs `--plugins` again. The daily job runs in GitHub Actions and changes no machine |
 
 #### Hermes while the scan blocks
@@ -89,7 +89,7 @@ A scheduled GitHub Action runs once a day:
 
 The repository setting "Allow GitHub Actions to create and approve pull requests" must be on. Without it the job pushes the branch and fails.
 
-The daily job also moves the Superpowers `ref`, and flags any Superpowers file that changed outside `skills/`, such as hooks, because the plugin installs those too.
+The daily job also moves the Superpowers `ref`, together with the same commit in both marketplace files (`.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`), which Claude Code and Codex install from. A test fails if the three differ. The job also flags any Superpowers file that changed outside `skills/`, such as hooks, because the plugin installs those too.
 
 If findings need a person but no commit moved, for example because a listed skill was deleted upstream, there is no PR. The run fails instead, and GitHub notifies whoever last edited the schedule. The run's summary page shows the same report that a PR would hold.
 
@@ -117,7 +117,7 @@ The installer translates it into each harness's own config:
 | OpenCode | `permissions` deny rule for the skill; wildcards work | None. Tested: hides plugin skills from the model, and loading one fails with "Permission denied" |
 | Hermes | `skills.disabled: [superpowers:<name>]` per profile | Exact names only |
 | Grok | `[skills] disabled = [...]` in `~/.grok/config.toml` | User scope only |
-| AGY | `exclude` on the Superpowers entry in `~/.gemini/config/skills.json` | Tested: per-entry `exclude` works. Top-level `exclude` does not hide plugin skills, so Superpowers is not installed as an AGY plugin. No wildcards |
+| AGY | `exclude` on the Superpowers entry in `~/.gemini/config/skills.json` | Tested in a workspace `skills.json`: per-entry `exclude` works. Not yet confirmed for the personal file or the app ([open item 1](#open-items)). Top-level `exclude` does not hide plugin skills, so Superpowers is not installed as an AGY plugin. No wildcards |
 
 NixKit owns every Claude Code rule that starts with `Skill(superpowers:`, every OpenCode `skill` rule for a Superpowers skill, and the AGY entry for its Superpowers folder. Each run rewrites them from `sources.json`, so a rule of that kind added by hand does not last; add the name to `disabled` instead. Every other setting is left alone. In Codex, Grok and Hermes, NixKit owns only its marked block, and writes it only when a skill is turned off.
 
