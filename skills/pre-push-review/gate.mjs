@@ -47,7 +47,21 @@ function target(url, ref, intended) {
   return { branch, sha };
 }
 
-async function check(url, ref, head, old) {
+// At most two review rounds per registered change, and a third only when a fix added new behaviour.
+// Receipts carry a sequence number per branch, written under the branch lock, so the order never
+// depends on the clock. A passing review starts a new count, so later work on the branch gets its own rounds.
+function rounds(url, ref, requirements) {
+  const decisions = join(state, 'decisions');
+  const receipts = (existsSync(decisions) ? readdirSync(decisions) : []).filter(name => /^[a-f0-9]{64}$/.test(name))
+    .map(name => load(join(decisions, name)))
+    .filter(receipt => { const id = parseIdentity(receipt.identity); return id.url === url && id.ref === ref; });
+  const seq = receipt => Number.isSafeInteger(receipt.seq) ? receipt.seq : 0;
+  const current = receipts.filter(receipt => parseIdentity(receipt.identity).requirements === requirements);
+  const lastPass = Math.max(-1, ...current.filter(receipt => receipt.passed === true).map(seq));
+  return { next: Math.max(0, ...receipts.map(seq)) + 1, rejected: current.filter(receipt => receipt.passed === false && seq(receipt) > lastPass).length };
+}
+
+async function check(url, ref, head, old, thirdRound = false) {
   if (!oid.test(head) || !oid.test(old)) throw new Error('Invalid outgoing ref update');
   if (/^0+$/.test(head)) return;
   if (!ref.startsWith('refs/heads/')) throw new Error('Only branch updates have review evidence');
@@ -80,18 +94,25 @@ async function check(url, ref, head, old) {
   const prompt = template.replaceAll('[BASE_SHA]', start).replaceAll('[HEAD_SHA]', head)
     .replaceAll('[DESCRIPTION]', 'Outgoing changes for ' + ref).replaceAll('[PLAN_OR_REQUIREMENTS]', () => spec.requirements) + diff;
   mkdirSync(dirname(receipt), { recursive: true, mode: 0o700 });
-  const lock = receipt + '.pending';
+  // One lock per branch, so two reviews of different heads can't both use the last round.
+  const lock = join(dirname(receipt), hash(JSON.stringify([url, ref])) + '.pending');
   try { mkdirSync(lock, { mode: 0o700 }); } catch (error) {
     if (error.code === 'EEXIST') throw new Error('Review already in progress. If its process exited, remove ' + lock);
     throw error;
   }
+  let seq;
   try {
     if (existsSync(receipt)) throw new Error('Concurrent review completed; retry the push');
+    const { next, rejected } = rounds(url, ref, spec.requirements);
+    if (rejected >= (thirdRound ? 3 : 2))
+      throw new Error(rejected + ' review rounds rejected ' + ref + '. Show the open findings to the owner, who decides whether to push without a pass.' +
+        (rejected === 2 && !thirdRound ? ' If a fix added new behaviour, run gate.mjs review once with --third-round.' : ''));
+    seq = next;
     const result = await review(prompt, builders, head);
-    save(receipt, { identity, reviewer: result.model, passed: true });
+    save(receipt, { identity, reviewer: result.model, passed: true, seq });
     console.error(result.report);
   } catch (error) {
-    if (error.rejected) save(receipt, { identity, passed: false, report: error.message });
+    if (error.rejected) save(receipt, { identity, passed: false, report: error.message, seq });
     throw error;
   } finally {
     rmdirSync(lock);
@@ -129,9 +150,12 @@ async function run([action, remote, branch, base, requirements, ...rest]) {
       throw new Error('Begin the implementation session with a clean checkout');
     save(file, { since, base, requirements: readFileSync(requirements, 'utf8'), sessions });
   } else if (action === 'review') {
+    const options = [base, requirements, ...rest].filter(arg => arg !== undefined);
+    const unknown = options.find(arg => arg !== '--third-round');
+    if (unknown !== undefined) throw new Error('Unknown option ' + JSON.stringify(unknown) + '; review takes only --third-round');
     const ref = 'refs/heads/' + branch;
     const head = command(['rev-parse', '--verify', ref]);
-    await check(urlFor(remote), ref, head, '0'.repeat(head.length));
+    await check(urlFor(remote), ref, head, '0'.repeat(head.length), options.includes('--third-round'));
   } else if (action === 'attest') {
     // Print the passing review of the branch head as one line for the PR description and launch receipts.
     // Only receipts for the current registration, contributing models and reviewer template count, and they must agree.
