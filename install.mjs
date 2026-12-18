@@ -224,7 +224,7 @@ function portableMode(entry) { return entry.mode & 0o777; }
 
 // Versioned, length-delimited serialization of paths, types, portable modes,
 // file lengths/digests, and symlink targets. Root metadata is included too.
-function directoryHash(directory) {
+function directoryHash(directory, { skip = () => false } = {}) {
   const hash = createHash('sha256');
   hash.update('nixkit-directory-hash-v2\0');
   function record(type, relative, entry, payload = null) {
@@ -238,6 +238,7 @@ function directoryHash(directory) {
       const absolute = path.join(current, name);
       const child = relative ? `${relative}/${name}` : name;
       const entry = fs.lstatSync(absolute);
+      if (skip(name, entry, absolute)) continue;
       if (entry.isDirectory()) { record(1, child, entry); visit(absolute, child); }
       else if (entry.isFile()) {
         const bytes = fs.readFileSync(absolute);
@@ -250,6 +251,31 @@ function directoryHash(directory) {
   record(1, '', fs.lstatSync(directory));
   visit(directory);
   return hash.digest('hex');
+}
+
+// Python writes __pycache__ folders when a skill's scripts run. When folders that hold only bytecode
+// are the only difference from the lock, remove them: Python rebuilds them from the checked sources.
+// Any other difference, or a cache folder holding anything else, still fails the hash check.
+function bytecodeOnly(absolute) {
+  return fs.readdirSync(absolute).every((name) => name.endsWith('.pyc') && fs.lstatSync(path.join(absolute, name)).isFile());
+}
+function dropPythonCaches(directory, expected) {
+  if (directoryHash(directory) === expected) return;
+  const caches = [];
+  const skip = (name, entry, absolute) => {
+    if (name !== '__pycache__' || !entry.isDirectory() || !bytecodeOnly(absolute)) return false;
+    caches.push(absolute);
+    return true;
+  };
+  if (directoryHash(directory, { skip }) !== expected) return;
+  for (const cache of caches) {
+    assertRepositoryMutationPath(cache, 'Python cache');
+    const entry = fs.lstatSync(cache);
+    if (!entry.isDirectory() || !bytecodeOnly(cache)) fail(`Python cache changed during cleanup: ${cache}`);
+    for (const name of fs.readdirSync(cache)) fs.unlinkSync(path.join(cache, name));
+    fs.rmdirSync(cache);
+    console.log(`Removed Python cache ${cache}`);
+  }
 }
 
 function validateSkillTree(directory, name) {
@@ -448,6 +474,7 @@ function outdatedSkills(names, sourceBySkill, skillsRoot, lock) {
     const { repo } = sourceBySkill.get(name);
     if (repo !== entry.repo) fail(`Provenance mismatch: ${name} now comes from ${repo} instead of ${entry.repo}. Review it, move ${directory} aside and rerun.`);
     validateSkillTree(directory, name);
+    dropPythonCaches(directory, entry.sha256);
     if (directoryHash(directory) !== entry.sha256) fail(`Content hash mismatch for ${name}: its source moved, but the cached skill was edited. Move ${directory} aside and rerun.`);
     return true;
   });
@@ -464,6 +491,7 @@ function validateIntegrity(names, sourceBySkill, skillsRoot, lock) {
     if (!sameProvenance(entry, source)) fail(`Integrity/provenance metadata mismatch for ${name}: expected ${sourceLabel(source)}.`);
     const directory = path.join(skillsRoot, name);
     validateSkillTree(directory, name);
+    dropPythonCaches(directory, entry.sha256);
     const actual = directoryHash(directory);
     if (entry.sha256 !== actual) fail(`Content hash mismatch for ${name}: cached skill does not match its integrity lock.`);
   }
@@ -583,6 +611,7 @@ function createOwnedObject(journal, base, target, create) {
 
 // Moves a cached skill aside so recovery can put it back. The intent is journaled before the move.
 function retireCached(journal, target, expectedHash) {
+  dropPythonCaches(target, expectedHash);
   const identity = plannedRenameIdentity(target);
   // The fetch took a while; an edit made meanwhile must not be replaced.
   if (identity.treeSha256 !== expectedHash) fail(`Content hash mismatch for ${path.basename(target)}: it changed while its new revision was fetched. Move it aside and rerun.`);
