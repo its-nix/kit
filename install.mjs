@@ -238,7 +238,7 @@ function directoryHash(directory, { skip = () => false } = {}) {
       const absolute = path.join(current, name);
       const child = relative ? `${relative}/${name}` : name;
       const entry = fs.lstatSync(absolute);
-      if (skip(name, entry)) continue;
+      if (skip(name, entry, absolute)) continue;
       if (entry.isDirectory()) { record(1, child, entry); visit(absolute, child); }
       else if (entry.isFile()) {
         const bytes = fs.readFileSync(absolute);
@@ -253,22 +253,27 @@ function directoryHash(directory, { skip = () => false } = {}) {
   return hash.digest('hex');
 }
 
-// Python writes __pycache__ folders when a skill's scripts run. When they are the only difference from
-// the lock, remove them: Python rebuilds them from the checked sources. Any other difference still fails.
-const isPythonCache = (name, entry) => name === '__pycache__' && entry.isDirectory();
+// Python writes __pycache__ folders when a skill's scripts run. When folders that hold only bytecode
+// are the only difference from the lock, remove them: Python rebuilds them from the checked sources.
+// Any other difference, or a cache folder holding anything else, still fails the hash check.
+function bytecodeOnly(absolute) {
+  return fs.readdirSync(absolute).every((name) => name.endsWith('.pyc') && fs.lstatSync(path.join(absolute, name)).isFile());
+}
 function dropPythonCaches(directory, expected) {
-  if (directoryHash(directory) === expected || directoryHash(directory, { skip: isPythonCache }) !== expected) return;
+  if (directoryHash(directory) === expected) return;
   const caches = [];
-  (function find(current) {
-    for (const name of fs.readdirSync(current)) {
-      const absolute = path.join(current, name);
-      const entry = fs.lstatSync(absolute);
-      if (isPythonCache(name, entry)) caches.push(absolute);
-      else if (entry.isDirectory()) find(absolute);
-    }
-  })(directory);
+  const skip = (name, entry, absolute) => {
+    if (name !== '__pycache__' || !entry.isDirectory() || !bytecodeOnly(absolute)) return false;
+    caches.push(absolute);
+    return true;
+  };
+  if (directoryHash(directory, { skip }) !== expected) return;
   for (const cache of caches) {
-    fs.rmSync(cache, { recursive: true });
+    assertRepositoryMutationPath(cache, 'Python cache');
+    const entry = fs.lstatSync(cache);
+    if (!entry.isDirectory() || !bytecodeOnly(cache)) fail(`Python cache changed during cleanup: ${cache}`);
+    for (const name of fs.readdirSync(cache)) fs.unlinkSync(path.join(cache, name));
+    fs.rmdirSync(cache);
     console.log(`Removed Python cache ${cache}`);
   }
 }
@@ -606,6 +611,7 @@ function createOwnedObject(journal, base, target, create) {
 
 // Moves a cached skill aside so recovery can put it back. The intent is journaled before the move.
 function retireCached(journal, target, expectedHash) {
+  dropPythonCaches(target, expectedHash);
   const identity = plannedRenameIdentity(target);
   // The fetch took a while; an edit made meanwhile must not be replaced.
   if (identity.treeSha256 !== expectedHash) fail(`Content hash mismatch for ${path.basename(target)}: it changed while its new revision was fetched. Move it aside and rerun.`);

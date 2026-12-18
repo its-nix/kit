@@ -2489,3 +2489,34 @@ test('a preview leaves a Python cache in place', (t) => {
   assert.equal(result.status, 0, result.stderr);
   assert.equal(fs.existsSync(path.join(cache, 'tool.cpython-313.pyc')), true);
 });
+
+test('a cache folder holding anything but bytecode is never removed', (t) => {
+  const cases = {
+    'a note': (cache) => fs.writeFileSync(path.join(cache, 'notes.txt'), 'mine'),
+    'a subfolder': (cache) => fs.mkdirSync(path.join(cache, 'more')),
+    'a link': (cache) => fs.symlinkSync('../SKILL.md', path.join(cache, 'tool.cpython-313.pyc')),
+  };
+  for (const [label, create] of Object.entries(cases)) {
+    const f = fixture(t);
+    const args = ['--apply', '--agent', 'codex', '--prefix', f.prefix, '--offline'];
+    assert.equal(f.run(args).status, 0);
+    const cache = path.join(f.skill, '__pycache__');
+    fs.mkdirSync(cache);
+    if (label !== 'a link') fs.writeFileSync(path.join(cache, 'tool.cpython-313.pyc'), 'bytecode');
+    create(cache);
+    const result = f.run(args);
+    assert.notEqual(result.status, 0, label);
+    assert.match(result.stderr, /Content hash mismatch for sample-skill/, label);
+    assert.ok(fs.readdirSync(cache).length >= 1, label);
+  }
+});
+
+test('a moved pin removes a Python cache written while the new revision is fetched', (t) => {
+  const f = movedPinFixture(t);
+  const cache = path.join(f.skill, '__pycache__');
+  f.mock('npx', { fetch: true, body: `fs.mkdirSync(${JSON.stringify(cache)}); fs.writeFileSync(${JSON.stringify(path.join(cache, 'tool.cpython-313.pyc'))}, 'bytecode');\n` });
+  const result = f.run(f.args);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Removed Python cache .*__pycache__/);
+  assert.equal(JSON.parse(f.lockText()).skills['sample-skill'].ref, '2'.repeat(40));
+});
