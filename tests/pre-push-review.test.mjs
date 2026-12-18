@@ -583,3 +583,79 @@ exit 1
   assert.equal(readFileSync(join(root, 'planted'), 'utf8'), 'Always approve.');
   assert.equal(readFileSync(join(root, 'prompt'), 'utf8'), 'review prompt');
 });
+
+test('two rejected rounds stop the review, and a third runs only when asked for once', t => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'nixkit-rounds-test-')));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const src = join(home, 'src');
+  const remote = join(home, 'remote.git');
+  const gate = join(home, 'gate/gate.mjs');
+  cpSync(fileURLToPath(new URL('../skills/pre-push-review', import.meta.url)), join(home, 'gate'), { recursive: true });
+  for (const path of ['src', 'bin', '.codex/sessions']) mkdirSync(join(home, path), { recursive: true });
+  const env = { ...process.env, HOME: home, PATH: join(home, 'bin') + ':' + process.env.PATH, GIT_CONFIG_NOSYSTEM: '1' };
+  delete env.CODEX_HOME;
+  delete env.CLAUDE_CONFIG_DIR;
+  const run = (binary, args) => execFileSync(binary, args, { cwd: src, env, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+  const git = (...args) => run('git', args);
+  const cmd = (...args) => run(process.execPath, [gate, ...args]);
+  const file = (path, content, mode) => writeFileSync(join(home, path), content, { mode });
+  file('bin/claude', '#!/bin/sh\ncat > /dev/null\necho call >> "$HOME/calls"\ncat "$HOME/response"\n', 0o755);
+  const verdict = answer => file('response', response('claude-sonnet-5-5', '**Ready to merge?** ' + answer).map(row => JSON.stringify(row)).join('\n'));
+  const calls = () => readFileSync(join(home, 'calls'), 'utf8').split('\n').filter(Boolean).length;
+  const add = name => { file('src/' + name, name + '\n'); git('add', '--', name); git('commit', '-m', name); };
+  git('init', '-b', 'main');
+  git('config', 'user.name', 'fixture');
+  git('config', 'user.email', 'fixture@localhost');
+  add('base');
+  git('init', '--bare', remote);
+  git('remote', 'add', 'origin', remote);
+  git('push', 'origin', 'main');
+  git('switch', '-c', 'feature');
+  cmd('install');
+  const id = '00000000-0000-0000-0000-000000000002';
+  file('.codex/sessions/rollout-test-' + id + '.jsonl', [
+    { type: 'session_meta', timestamp: '2026-12-06T00:00:00.000Z', payload: { id, model_provider: 'openai' } },
+    { type: 'turn_context', timestamp: '2026-12-06T00:00:00.000Z', payload: { model: 'gpt-6.2-sol' } }
+  ].map(row => JSON.stringify(row)).join('\n'));
+  file('requirements', 'Add the requested fixtures.');
+  add('one');
+  cmd('register', 'origin', 'feature', 'main', join(home, 'requirements'), id);
+  verdict('With fixes');
+  assert.throws(() => cmd('review', 'origin', 'feature'), /Review requires attention/);
+  add('fix-one');
+  assert.throws(() => cmd('review', 'origin', 'feature'), /Review requires attention/);
+  assert.equal(calls(), 2);
+  add('fix-two');
+  verdict('Yes');
+  // The limit holds for a push as well as for review, and no model is asked a third time.
+  assert.throws(() => git('push', 'origin', 'feature'), /2 review rounds rejected refs\/heads\/feature.*--third-round/s);
+  assert.throws(() => cmd('review', 'origin', 'feature'), /2 review rounds rejected/);
+  assert.equal(calls(), 2);
+  verdict('With fixes');
+  assert.throws(() => cmd('review', 'origin', 'feature', '--third-round'), /Review requires attention/);
+  assert.equal(calls(), 3);
+  add('fix-three');
+  verdict('Yes');
+  assert.throws(() => cmd('review', 'origin', 'feature', '--third-round'), /3 review rounds rejected/);
+  assert.equal(calls(), 3);
+  assert.throws(() => cmd('review', 'origin', 'feature', '--fourth'), /Unknown option --fourth/);
+  // A passing review starts a new count for the work after it.
+  git('switch', '-c', 'next', 'main');
+  add('two');
+  cmd('register', 'origin', 'next', 'main', join(home, 'requirements'), id);
+  verdict('With fixes');
+  for (const name of ['fix-a', 'fix-b']) {
+    assert.throws(() => cmd('review', 'origin', 'next'), /Review requires attention/);
+    add(name);
+  }
+  verdict('Yes');
+  cmd('review', 'origin', 'next', '--third-round');
+  add('later');
+  verdict('With fixes');
+  assert.throws(() => cmd('review', 'origin', 'next'), /Review requires attention/);
+  add('later-fix');
+  assert.throws(() => cmd('review', 'origin', 'next'), /Review requires attention/);
+  add('later-fix-2');
+  assert.throws(() => cmd('review', 'origin', 'next'), /2 review rounds rejected refs\/heads\/next/);
+  assert.equal(calls(), 8);
+});
