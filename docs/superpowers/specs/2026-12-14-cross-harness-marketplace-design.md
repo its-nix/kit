@@ -219,7 +219,7 @@ The contract version, the risk rules and the check commands come from the base c
 
 In NixKit, skills, `rules/` and `AGENTS.md` are never low: they are Markdown, but they change how agents behave. *(call)*
 
-**What blocks.** Critical and Important findings block. Minor findings become one follow-up issue. This is the severity rule Nix OS decided on 2026-12-15 (O5), with Superpowers' "Important" read as its "high". A blocking finding names the file, the line and the input that fails. In a proving review it also carries the command and its output, and the author reruns that command before acting on it. A proving review that finds nothing still names the fact that makes the change safe and the run that shows it. There are at most two rounds, and a third only when a fix added new behaviour.
+**What blocks.** Only Critical findings block. Important and Minor findings are printed with the passing review and become follow-ups. The owner decided this on 2026-12-18, replacing the rule Nix OS decided on 2026-12-15 (O5): of 603 rejected reviews, 556 had only Important findings and 21 had none that blocked. A blocking finding names the file, the line and the input that fails. In a proving review it also carries the command and its output, and the author reruns that command before acting on it. A proving review that finds nothing still names the fact that makes the change safe and the run that shows it. There are at most two rounds, and a third only when a fix added new behaviour.
 
 ### Who reviews
 

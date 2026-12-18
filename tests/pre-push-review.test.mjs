@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { reviewBrief } from '../skills/pre-push-review/brief.mjs';
 import { assessment, openCodeAssessment, review, reviewerOrder } from '../skills/pre-push-review/reviewer.mjs';
+import { passing } from '../skills/pre-push-review/verdict.mjs';
 
 const response = (model, text, result = text) => [
   { type: 'assistant', message: { model, content: [{ type: 'text', text }] } },
@@ -69,11 +70,26 @@ test('prefers a vendor that did not build the change and never offers a builder 
   assert.deepEqual(reviewerOrder(['gpt-6.2-sol', 'gpt-6.3-astra']), ['claude', 'opencode']);
 });
 
+test('only a Critical issue blocks: Important findings pass as follow-ups', () => {
+  const report = (critical, verdict) => '### Issues\n\n#### Critical (Must Fix)\n' + critical
+    + '\n\n#### Important (Should Fix)\n- `a.mjs:3` misses a test.\n\n### Assessment\n\n**Ready to merge?** ' + verdict;
+  for (const none of ['None found.', 'None.', '_None._', '**None** in the patch.'])
+    assert.doesNotThrow(() => passing(report(none, 'With fixes')), none);
+  assert.doesNotThrow(() => passing(report('None found.', 'Yes')));
+  const bug = '- `a.mjs:9` deletes the user\'s file.';
+  for (const verdict of ['With fixes', 'Yes', 'No'])
+    assert.throws(() => passing(report(bug, verdict)), { rejected: true }, verdict);
+  assert.throws(() => passing(report('None found.', 'No')), { rejected: true });
+  // Without a Critical section, With fixes can't show that nothing Critical was found.
+  assert.throws(() => passing('**Ready to merge?** With fixes'), { rejected: true });
+});
+
 test('the review brief carries the template, every blocking rule and the severity rule', () => {
   const brief = reviewBrief();
   for (const part of ['[DESCRIPTION]', '[PLAN_OR_REQUIREMENTS]', '[BASE_SHA]', '[HEAD_SHA]', '### R-1 ', '### R-2 ', '### R-3 ', '### R-4 '])
     assert.ok(brief.includes(part), part);
-  assert.match(brief, /Answer Yes when there are no Critical or Important issues/);
+  assert.match(brief, /Only Critical issues block the push/);
+  assert.match(brief, /Answer No when there is a Critical issue/);
   assert.match(brief, /file, the line and the input that fails/);
   // Every reviewer gets this text unchanged, so a receipt's hash covers all of the fixed instructions.
   assert.match(brief, /committed files are in the current directory, or under tree\//);
