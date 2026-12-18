@@ -1,17 +1,17 @@
 # Cross-harness NixKit design
 
 > [!WARNING]
-> The installer is built on branch `feat/cross-harness-skills` and the daily update job on `feat/daily-skill-updates`; both await merge. Of the [Review gate and quality contract](#review-gate-and-quality-contract), only step 1 of its build order is built (PR #30). Items marked **open** need research or a decision before implementation.
+> The installer and the daily update job are merged (PRs #33, #35 to #38). Of the [Review gate and quality contract](#review-gate-and-quality-contract), only step 1 of its build order is built (PR #30). Items marked **open** need research or a decision before implementation.
 
-NixKit gives every harness the same curated set of skills, which stays current with upstream. Superpowers is the main stack and is linked as a whole plugin. A few skills come from Matt Pocock and pstack, through a pinned list. A daily job opens a PR to move the pins. One file in NixKit, `sources.json`, drives both paths and every harness's config.
+NixKit gives every harness the same curated set of skills, and a daily PR moves them to newer upstream versions after a person reviews it. Superpowers is the main stack and is installed as a whole plugin, held at the commit the owner last approved. A few skills come from Matt Pocock and pstack, through a pinned list. A daily job opens a PR to move the pins. One file in NixKit, `sources.json`, drives both paths and every harness's config.
 
 ## Goals and non-goals
 
 Goals:
 
 - The same skills and the same behaviour on Claude Code, Codex, OpenCode, Hermes, AGY and Grok.
-- Upstream updates arrive without manual work.
-- Only hand-picked skills are active. Pinned copies meet this goal. The live Superpowers link does not yet. OpenCode and Grok update it themselves, and on the other harnesses `--plugins` installs the newest upstream version. `observed` in `sources.json` records what the daily job last saw and does not limit what gets installed. So a new upstream skill can load before NixKit turns it off. The gap closes on a machine only when the daily PR is merged, the checkout is updated and `./install.sh --apply --plugins` has run there. If a Codex, Grok or Hermes config there has its own skills settings, the user must also add the printed names by hand. See [open item 6](#open-items).
+- Upstream updates arrive as a daily PR. The only manual work is reviewing and merging it, then running the installer.
+- Only hand-picked skills are active. Since 2026-12-17 Superpowers is held at the approved commit, the `ref` of its plugin entry in `sources.json`, on every harness. A new upstream skill, or an edit to a skill that is already on, reaches a machine only after a person merges the daily PR, updates the checkout and runs `./install.sh --apply --plugins` there. If a Codex, Grok or Hermes config there has its own skills settings, the user must also add the printed names by hand.
 - Each step of the work has one owning skill, or several that run one after the other.
 - The leanest setup that works everywhere.
 
@@ -55,18 +55,18 @@ The gstack `office-hours` questioning text is rewritten into `grilling` guidance
 
 ## Two delivery paths
 
-### 1. Superpowers: a linked whole plugin
+### 1. Superpowers: a whole plugin at the approved commit
 
-Claude Code, Codex, OpenCode and Grok install Superpowers from upstream through their own plugin systems. AGY uses a local checkout, and the Hermes scan blocks the plugin today. Updates come straight from upstream. Few of its skills are turned off, so harnesses that can't turn off single plugin skills lose little.
+Claude Code, Codex, OpenCode and Grok install Superpowers from upstream through their own plugin systems. AGY uses a local checkout, and the Hermes scan blocks the plugin today. Each one installs the commit in `ref`, never a newer one; the daily PR moves `ref`. Run the installer from an up-to-date `main`: Claude Code and Codex take the commit from the marketplace files on GitHub's `main`, while the turned-off names come from the local `sources.json`, so a stale checkout could install a new skill without turning it off. Few of its skills are turned off, so harnesses that can't turn off single plugin skills lose little.
 
 | Harness | Install | Updates |
 | --- | --- | --- |
-| Claude Code | NixKit marketplace entry with `source: github`, no `version` | When the installer runs `--plugins` again (`claude plugin update`); `autoUpdate` is not set |
-| Codex | NixKit marketplace entry | When the installer runs `--plugins` again (`codex plugin marketplace upgrade`, then `codex plugin add`) |
-| OpenCode | `plugins: ["superpowers@git+https://github.com/obra/superpowers.git"]` | OpenCode checks every 24 h. NixKit runs `opencode plugin add` once and never `opencode plugin update`, which needs a background service that may belong to another home |
-| Hermes | `hermes plugins install obra/superpowers --enable`. Tested 2026-12-16: the Hermes security scan blocks it, and NixKit does not override the scan. See [Hermes while the scan blocks](#hermes-while-the-scan-blocks) | `hermes plugins update`, when the installer runs `--plugins` again |
-| Grok | `grok plugin install obra/superpowers --trust`. Tested 2026-12-16 in a home without Claude Code | At session start |
-| AGY | A local checkout inside `~/.gemini/config/`, listed as a `skills.json` entry (not a plugin). Git plugin installs are copies with no update command, and plugin skills ignore `exclude` | `git pull --ff-only`, when the installer runs `--plugins` again. The daily job runs in GitHub Actions and changes no machine |
+| Claude Code | NixKit marketplace entry with `source: github` at the approved commit | When the installer runs `--plugins` again after `ref` moved: it removes the old version and installs the new one. If that fails, it puts the old one back, or prints where its copy is when it cannot. `autoUpdate` is not set |
+| Codex | NixKit marketplace entry at the approved commit | When the installer runs `--plugins` again (`codex plugin marketplace upgrade`, then `codex plugin add`). It takes the commit from the marketplace file on `main` |
+| OpenCode | `opencode plugin add` with the Git URL and the approved commit | When the installer runs `--plugins` again after `ref` moved. A pinned entry does not update by itself. NixKit never runs `opencode plugin update`, which needs a background service that may belong to another home |
+| Hermes | `hermes plugins install obra/superpowers --ref <ref> --enable`. Tested 2026-12-16: the Hermes security scan blocks it, and NixKit does not override the scan. See [Hermes while the scan blocks](#hermes-while-the-scan-blocks) | Hermes moves an installed plugin only with `--force`, which skips its scan, so NixKit stops and prints the command for a person to decide |
+| Grok | `grok plugin install obra/superpowers@<ref> --trust`. Tested 2026-12-16 in a home without Claude Code | When the installer runs `--plugins` again after `ref` moved: it removes the old version and installs the new one. If that fails, it puts the old one back, or prints where its copy is when it cannot |
+| AGY | A local checkout inside `~/.gemini/config/` at the approved commit, listed in `skills.json` as `{"entries": [{"path": "vendor/superpowers/skills", "exclude": [...]}]}` (not a plugin). AGY rejects the whole file when `entries` is missing and the file is a bare list. Git plugin installs are copies with no update command, and plugin skills ignore `exclude` | `git fetch` and a detached checkout of `ref`, when the installer runs `--plugins` again. The daily job runs in GitHub Actions and changes no machine |
 
 #### Hermes while the scan blocks
 
@@ -84,10 +84,12 @@ A scheduled GitHub Action runs once a day:
 
 1. Finds the latest upstream commit for each listed skill. It skips skills in this repository and the `its-nix/kit` snapshots: those are pinned to a reviewed commit that the installer, the manifest and the tests also name, so a person moves them by the steps in the README.
 2. If a skill's content changed, moves its commit in `sources.json` and runs the [checks](#checks).
-3. Opens a PR with the findings and a compare link, and starts CI on its branch. GitHub runs nothing by itself for a PR that a workflow opens.
+3. Opens a PR with the findings and a compare link. GitHub holds the PR's tests until a person with write access approves them at the bottom of the PR, because the workflow token opened it. The two required checks then run once.
 4. Leaves the PR for a person to merge. Merging without a person is a later decision (Task 8 of the plan).
 
 The repository setting "Allow GitHub Actions to create and approve pull requests" must be on. Without it the job pushes the branch and fails.
+
+The daily job also moves the Superpowers `ref`, together with the same commit in both marketplace files (`.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`), which Claude Code and Codex install from. A test fails if the three differ. The job also flags any Superpowers file that changed outside `skills/`, such as hooks, because the plugin installs those too.
 
 If findings need a person but no commit moved, for example because a listed skill was deleted upstream, there is no PR. The run fails instead, and GitHub notifies whoever last edited the schedule. The run's summary page shows the same report that a PR would hold.
 
@@ -115,7 +117,7 @@ The installer translates it into each harness's own config:
 | OpenCode | `permissions` deny rule for the skill; wildcards work | None. Tested: hides plugin skills from the model, and loading one fails with "Permission denied" |
 | Hermes | `skills.disabled: [superpowers:<name>]` per profile | Exact names only |
 | Grok | `[skills] disabled = [...]` in `~/.grok/config.toml` | User scope only |
-| AGY | `exclude` on the Superpowers entry in `~/.gemini/config/skills.json` | Tested: per-entry `exclude` works. Top-level `exclude` does not hide plugin skills, so Superpowers is not installed as an AGY plugin. No wildcards |
+| AGY | `exclude` on the Superpowers entry in `~/.gemini/config/skills.json` | Tested in a workspace `skills.json`: per-entry `exclude` works. Not yet confirmed for the personal file or the app ([open item 1](#open-items)). Top-level `exclude` does not hide plugin skills, so Superpowers is not installed as an AGY plugin. No wildcards |
 
 NixKit owns every Claude Code rule that starts with `Skill(superpowers:`, every OpenCode `skill` rule for a Superpowers skill, and the AGY entry for its Superpowers folder. Each run rewrites them from `sources.json`, so a rule of that kind added by hand does not last; add the name to `disabled` instead. Every other setting is left alone. In Codex, Grok and Hermes, NixKit owns only its marked block, and writes it only when a skill is turned off.
 
@@ -123,7 +125,7 @@ If a Codex, Grok or Hermes config already has skills settings of its own, NixKit
 
 Turning off a Superpowers skill hides it, but the Superpowers bootstrap tells the model where the skill files are, so a model can still read one directly. So whoever merges a PR that turns a skill off first adds its name to `AGENTS.md`, in that PR, as not to be used. The daily report reminds them. Until that text reaches a machine, a model there can still open the hidden skill's file.
 
-NixKit's `AGENTS.md` reaches an agent's global instructions only through `./install.sh --apply --instructions --agent <name>`, which links to the checkout's file, so later changes follow the checkout. If an agent already has a different global instruction file, that command stops without changing it, and the user adds the line there by hand. The PR that turns the skill on again also removes its name from `AGENTS.md`, and users remove any line they added by hand.
+NixKit's `AGENTS.md` reaches an agent's global instructions only through `./install.sh --apply --instructions --agent <name>`, which links to the checkout's file, so later changes follow the checkout. That command does not cover Hermes: there the user adds the line to the profile's instructions by hand. If an agent already has a different global instruction file, that command stops without changing it, and the user adds the line there by hand. The PR that turns the skill on again also removes its name from `AGENTS.md`, and users remove any line they added by hand.
 
 A skill that owns a step can't just be turned off: CI fails until `ownership.json` names another active owner for the step, or none. Change both files in one PR.
 
@@ -207,7 +209,7 @@ Each stage runs only if the one before it passed.
 2. **Run the checks.** The gate runs the repository's declared commands on the exact commit being pushed. A failing check stops the push before any model is called. These commands run the code under review, so they run in the same isolation as a proving review (see [Who reviews](#who-reviews)). The base commit's contract sets the permissions, never the change itself.
 3. **Review**, according to the tier.
 
-The contract version, the risk rules and the check commands come from the base commit, so a change can't weaken its own gate. A change to `quality.json` or the CI workflows is high, and runs both the old and the new check commands. The base commit's command can still run weakened tests, so the contract also names the files its checks consist of: test files, lint rules and check scripts. A change that only adds such a file keeps its tier. A change that edits or deletes one is at least medium, so a model reviews it, and the gate also runs the base version of those files against the new code. This base run is the one exception to "a failing check stops the push": a change of behaviour can make an old test fail. Then the author must give a reason in the PR description, and the reviewer gets the failure and that reason and decides. Without a reason the push stops. A failure of the change's own checks, or of a base file that the change didn't edit or delete, always stops it. A repository's first adoption PR has no base contract, so it is high too. Its checks run under the gate's built-in permissions, which come from the installed NixKit release and not from the PR: the isolation described in [Who reviews](#who-reviews), with no network and no exceptions. If the new contract asks for more, the owner approves that PR, and the wider permissions count from the next one.
+The contract version, the risk rules and the check commands come from the base commit, so a change can't weaken its own gate. A change to `quality.json` or the CI workflows is high, and runs both the old and the new check commands. The base commit's command can still run weakened tests, so the contract also names the files its checks consist of: test files, lint rules and check scripts. A change that only adds such a file keeps its tier. A change that edits or deletes one is at least medium, so a model reviews it, and the gate also runs the base version of those files against the new code. This base run is the one exception to "a failing check stops the push": a change of behaviour can make an old test fail. Then the author must give a reason in the PR description, or, on a first push that has no PR yet, in the requirements registered with the gate, and the reviewer gets the failure and that reason and decides. Without a reason the push stops. A failure of the change's own checks, or of a base file that the change didn't edit or delete, always stops it. A repository's first adoption PR has no base contract, so it is high too. Its checks run under the gate's built-in permissions, which come from the installed NixKit release and not from the PR: the isolation described in [Who reviews](#who-reviews), with no network and no exceptions. If the new contract asks for more, the owner approves that PR, and the wider permissions count from the next one.
 
 | Tier | Example | Review |
 | --- | --- | --- |
@@ -338,19 +340,19 @@ They live in `rules/` and stay under the 12 KB limit.
 
 ## Open items
 
-1. Confirm that a relative `skills.json` entry in the personal `~/.gemini/config/` works the way the workspace test did. An absolute path outside the workspace did not load in testing. Until it is confirmed, `--plugins` keeps old AGY links, and prints them so a person can remove them later. AGY may then list a skill twice. It needs a signed-in AGY, so a person has to run the check.
+1. Confirm that a relative `skills.json` entry in the personal `~/.gemini/config/` works the way the workspace test did, in AGY's command line and its app, and that an `exclude`d skill stays hidden in both. **Command line confirmed 2026-12-18:** it lists the 15 Superpowers skills once. The app and the `exclude` check are still open. Until they pass, `--plugins` keeps old AGY links, and prints them so a person can remove them later. AGY may then list a skill twice. It needs a signed-in AGY, so a person has to run the check.
 2. The owners for retro and browser QA.
 3. Grok's native X tools and AGY's YouTube and Nano Banana tools. Verify in each CLI.
 4. Which media-buying skills pass a security review.
 5. How to tone down the Superpowers bootstrap so NixKit rules and skills take precedence, without forking.
-6. Whether to pin Superpowers to the commit that was last approved, and let the daily PR move it. This would close the gap named in the goals, at the cost of live updates. The owner decides.
+6. **Decided 2026-12-17:** Superpowers is held at the commit that was last approved, and the daily PR moves it. This gives up live updates.
 
 ## Migration
 
 An existing home keeps old Superpowers links until they can go safely, and an old link shows a skill even when the plugin's copy is turned off:
 
 - Links in `~/.agents/skills` go only when Codex, OpenCode, Pi and Grok are selected in the same run, because all four read that folder. An upgrade of Codex alone leaves them.
-- Old AGY links stay until [open item 1](#open-items) is confirmed.
+- Old AGY links stay until [open item 1](#open-items) is confirmed for AGY's app as well as its command line. The check must also show that an `exclude`d skill is hidden in both.
 - The cached copies in the NixKit checkout stay, and agents started in that checkout find them. Once the current home no longer links to them, the installer prints the command that removes them. Run it only when no other home links to them either.
 
 So a skill is off in a home only when its old link is gone too. The plan lists the upgrade steps.
