@@ -249,7 +249,8 @@ def fetch_media(url: str, run_dir: Path, *, duration: str | int | float | None =
     output = str(run_dir / "media.%(ext)s")
     try:
         result = run_media_download(
-            [*common_args(client), "--match-filters", f"duration <= {MAX_MEDIA_DURATION_SECONDS}",
+            [*common_args(client), "--match-filters",
+             f"duration <= {MAX_MEDIA_DURATION_SECONDS}",
              "--max-filesize", str(_max_bytes), "--no-write-subs", "--no-write-auto-subs", "-f",
              "bv*[height<=720]+ba/b[height<=720]", "--merge-output-format", "mp4", "-o", output, "--", url],
             run_dir, timeout=1800, max_bytes=_max_bytes, poll_interval=_poll_interval,

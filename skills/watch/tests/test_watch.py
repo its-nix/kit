@@ -56,7 +56,7 @@ class DownloadTests(unittest.TestCase):
 
     def test_blocked_on_both_clients_stays_blocked(self):
         blocked = argparse.Namespace(returncode=1, stdout="", stderr="Sign in to confirm you're not a bot")
-        late = argparse.Namespace(returncode=1, stdout="", stderr="Video unavailable in embeds")
+        late = argparse.Namespace(returncode=1, stdout="", stderr="HTTP Error 403: Forbidden")
         with patch.object(download, "run", side_effect=[blocked, late]) as called:
             with self.assertRaises(download.AcquisitionError) as raised:
                 download.metadata("https://youtu.be/x")
@@ -844,6 +844,17 @@ class ControlsTests(unittest.TestCase):
             self.assertEqual(json.loads((bundle / "status.json").read_text())["status"], "BLOCKED")
             self.assertTrue((bundle / "metadata.json").is_file())
             self.assertIn("Provide an existing local video file", (bundle / "report.txt").read_text())
+
+    def test_execute_passes_the_fallback_client_to_media_and_records_it(self):
+        for raw, expected in (({"title": "t", "duration": 10, download.CLIENT_KEY: "web_embedded"}, "web_embedded"),
+                              ({"title": "t", "duration": 10}, None)):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as directory, \
+                 patch.object(watch, "metadata", return_value=raw), \
+                 patch.object(watch, "fetch_media", side_effect=download.AcquisitionError("connection reset")) as media:
+                status, _ = watch.execute(self.args("https://youtu.be/x", directory))
+                self.assertEqual(media.call_args.kwargs["client"], expected)
+                written = json.loads((Path(status["run_dir"]) / "metadata.json").read_text())
+                self.assertEqual(written.get("player_client"), expected)
 
     def test_untyped_blocked_text_is_not_acquisition_provenance(self):
         with tempfile.TemporaryDirectory() as directory, \
