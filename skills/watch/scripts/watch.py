@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse, json, tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
-from download import AcquisitionError, fetch_caption, fetch_media, metadata, validate_youtube_url
+from download import CLIENT_KEY, AcquisitionError, fetch_caption, fetch_media, metadata, validate_youtube_url
 from frames import extract, parse_time
 from local_whisper import transcribe
 from runtime import write_json
@@ -54,6 +54,8 @@ def execute(args: argparse.Namespace) -> tuple[dict, int]:
             try:
                 raw = metadata(args.source)
                 info = {k: raw.get(k) for k in ("title", "uploader", "duration", "webpage_url", "id")}
+                if raw.get(CLIENT_KEY):
+                    info["player_client"] = raw[CLIENT_KEY]
                 try:
                     caption, track = fetch_caption(args.source, raw, run_dir, args.language)
                     if caption:
@@ -72,7 +74,8 @@ def execute(args: argparse.Namespace) -> tuple[dict, int]:
 
                 if not (transcript_only and cues):
                     try:
-                        media = fetch_media(args.source, run_dir, duration=raw.get("duration"))
+                        media = fetch_media(args.source, run_dir, duration=raw.get("duration"),
+                                            client=raw.get(CLIENT_KEY))
                         media_acquired = media is not None
                     except AcquisitionError as exc:
                         message = str(exc)
