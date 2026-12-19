@@ -32,6 +32,53 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual(cmd[-2:], ["--", "https://youtu.be/x"])
         self.assertEqual(cmd[cmd.index("--proxy") + 1], "")
 
+    def test_blocked_metadata_retries_once_with_the_embedded_client(self):
+        blocked = argparse.Namespace(returncode=1, stdout="", stderr="Sign in to confirm you're not a bot")
+        ok = argparse.Namespace(returncode=0, stdout=json.dumps({"id": "x"}), stderr="")
+        with patch.object(download, "run", side_effect=[blocked, ok]) as called:
+            value = download.metadata("https://youtu.be/x")
+        self.assertEqual(value[download.CLIENT_KEY], "web_embedded")
+        first, second = (c.args[0] for c in called.call_args_list)
+        self.assertNotIn("--extractor-args", first)
+        self.assertEqual(second[second.index("--extractor-args") + 1], "youtube:player_client=web_embedded")
+        for flag in ("--no-cookies", "--no-cookies-from-browser", "--no-remote-components"):
+            self.assertIn(flag, second)
+        self.assertEqual(second[second.index("--proxy") + 1], "")
+        self.assertEqual(second[-2:], ["--", "https://youtu.be/x"])
+
+    def test_ordinary_metadata_failure_is_not_retried(self):
+        failure = argparse.Namespace(returncode=1, stdout="", stderr="connection reset")
+        with patch.object(download, "run", return_value=failure) as called:
+            with self.assertRaises(download.AcquisitionError) as raised:
+                download.metadata("https://youtu.be/x")
+        self.assertFalse(raised.exception.blocked)
+        self.assertEqual(called.call_count, 1)
+
+    def test_blocked_on_both_clients_stays_blocked(self):
+        blocked = argparse.Namespace(returncode=1, stdout="", stderr="Sign in to confirm you're not a bot")
+        late = argparse.Namespace(returncode=1, stdout="", stderr="Video unavailable in embeds")
+        with patch.object(download, "run", side_effect=[blocked, late]) as called:
+            with self.assertRaises(download.AcquisitionError) as raised:
+                download.metadata("https://youtu.be/x")
+        self.assertTrue(raised.exception.blocked)
+        self.assertIn("not a bot", str(raised.exception))
+        self.assertEqual(called.call_count, 2)
+
+    def test_captions_and_media_use_the_client_that_answered(self):
+        info = {"subtitles": {"en": [{}]}, download.CLIENT_KEY: "web_embedded"}
+        with tempfile.TemporaryDirectory() as directory, patch.object(download, "run") as called:
+            called.return_value = argparse.Namespace(returncode=0, stdout="", stderr="")
+            download.fetch_caption("https://youtu.be/x", info, Path(directory))
+        cmd = called.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("--extractor-args") + 1], "youtube:player_client=web_embedded")
+        with resolved_temporary_directory() as run_dir, \
+             patch.object(download, "run_media_download") as media:
+            media.return_value = argparse.Namespace(returncode=1, stdout="", stderr="connection reset")
+            with self.assertRaises(download.AcquisitionError):
+                download.fetch_media("https://youtu.be/x", run_dir, client="web_embedded")
+        cmd = media.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("--extractor-args") + 1], "youtube:player_client=web_embedded")
+
     def test_caption_prefers_manual_and_language(self):
         info = {"subtitles": {"fr": [{}], "en": [{}]}, "automatic_captions": {"en": [{}]}}
         self.assertEqual(download.select_caption(info), {"kind": "manual", "language": "en"})

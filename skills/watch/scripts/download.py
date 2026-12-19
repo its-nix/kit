@@ -34,6 +34,12 @@ BLOCKED_PHRASES = (
 MAX_MEDIA_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
 MAX_MEDIA_DURATION_SECONDS = 4 * 60 * 60  # 4 hours
 
+# YouTube's embedded player, still anonymous: no cookies, login, proxy or remote components. Tried
+# once, only when the default clients meet the anonymous-access gate, which YouTube applies to an
+# IP address after bulk downloads. Every later call for that video uses the same client.
+FALLBACK_CLIENT = "web_embedded"
+CLIENT_KEY = "_watch_player_client"
+
 
 class AcquisitionError(RuntimeError):
     """An anonymous yt-dlp acquisition failure with trusted classification."""
@@ -149,12 +155,13 @@ def validate_youtube_url(value: str) -> str:
     return value
 
 
-def common_args() -> list[str]:
-    return ["yt-dlp", "--ignore-config", "--no-update", "--no-playlist", "--no-cache-dir", "--no-cookies",
+def common_args(client: str | None = None) -> list[str]:
+    args = ["yt-dlp", "--ignore-config", "--no-update", "--no-playlist", "--no-cache-dir", "--no-cookies",
             "--no-cookies-from-browser", "--proxy", "", "--socket-timeout", "15",
             "--retries", "1", "--fragment-retries", "1", "--extractor-retries", "1", "--no-plugin-dirs",
             "--no-exec", "--no-remote-components", "--js-runtimes", "node",
             "--use-extractors", "youtube"]
+    return [*args, "--extractor-args", f"youtube:player_client={client}"] if client else args
 
 
 def _blocked(message: str) -> bool:
@@ -185,9 +192,23 @@ def select_caption(info: dict, language: str = "auto") -> dict | None:
 
 
 def metadata(url: str) -> dict:
+    """The video's metadata. When the default clients are blocked, one retry with
+    ``FALLBACK_CLIENT``; the client that answered is kept under ``CLIENT_KEY``."""
     validate_youtube_url(url)
     try:
-        result = run([*common_args(), "--dump-single-json", "--skip-download", "--", url])
+        return _metadata(url, None)
+    except AcquisitionError as exc:
+        if not exc.blocked:
+            raise
+        try:
+            return _metadata(url, FALLBACK_CLIENT)
+        except AcquisitionError:
+            raise exc from None
+
+
+def _metadata(url: str, client: str | None) -> dict:
+    try:
+        result = run([*common_args(client), "--dump-single-json", "--skip-download", "--", url])
     except RuntimeError as exc:
         raise AcquisitionError(str(exc)) from exc
     if result.returncode:
@@ -195,6 +216,8 @@ def metadata(url: str) -> dict:
     value = json.loads(result.stdout)
     if not isinstance(value, dict) or value.get("entries") is not None:
         raise AcquisitionError("yt-dlp returned non-video metadata")
+    if client:
+        value[CLIENT_KEY] = client
     return value
 
 
@@ -204,7 +227,7 @@ def fetch_caption(url: str, info: dict, run_dir: Path, language: str = "auto") -
     output = str(run_dir / "caption.%(ext)s")
     switch = "--write-subs" if track["kind"] == "manual" else "--write-auto-subs"
     try:
-        result = run([*common_args(), "--skip-download", switch, "--sub-langs", track["language"],
+        result = run([*common_args(info.get(CLIENT_KEY)), "--skip-download", switch, "--sub-langs", track["language"],
                       "--sub-format", "vtt", "-o", output, "--", url])
     except RuntimeError as exc:
         raise AcquisitionError(str(exc)) from exc
@@ -215,7 +238,7 @@ def fetch_caption(url: str, info: dict, run_dir: Path, language: str = "auto") -
 
 
 def fetch_media(url: str, run_dir: Path, *, duration: str | int | float | None = None,
-                _max_bytes: int = MAX_MEDIA_BYTES, _poll_interval: float = 0.1) -> Path:
+                client: str | None = None, _max_bytes: int = MAX_MEDIA_BYTES, _poll_interval: float = 0.1) -> Path:
     if duration is not None:
         try:
             seconds = float(duration)
@@ -226,7 +249,7 @@ def fetch_media(url: str, run_dir: Path, *, duration: str | int | float | None =
     output = str(run_dir / "media.%(ext)s")
     try:
         result = run_media_download(
-            [*common_args(), "--match-filters", f"duration <= {MAX_MEDIA_DURATION_SECONDS}",
+            [*common_args(client), "--match-filters", f"duration <= {MAX_MEDIA_DURATION_SECONDS}",
              "--max-filesize", str(_max_bytes), "--no-write-subs", "--no-write-auto-subs", "-f",
              "bv*[height<=720]+ba/b[height<=720]", "--merge-output-format", "mp4", "-o", output, "--", url],
             run_dir, timeout=1800, max_bytes=_max_bytes, poll_interval=_poll_interval,
